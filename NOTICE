@@ -1,0 +1,109 @@
+# Third-party notices — xllama
+
+This file is an attribution list for the packages xllama distributes.
+It is **not** legal advice. Verify licence texts against the versions
+actually shipped in each release (`uwp/packages.config`, `vendor/*/SHA256SUMS`,
+submodule pin). Redistributed runtime licence texts also ship in the MSIX
+under `licenses/`.
+
+## xllama
+
+Copyright (c) Gianluca Mazza and contributors.
+Licensed under the MIT License — see `LICENSE`.
+
+## Pithos.X (MIT — selected contract and visual design, adapted)
+
+Copyright (c) 2026 benmaster82.
+Licensed under the MIT License (upstream commit `39f9b6f`, 25/11/2026).
+Source: https://github.com/benmaster82/Pithos
+
+The MIT permission below covers only Pithos **code/design** reused by xllama:
+the additive chat API contract (SSE field names such as `reasoning_content`,
+`content_to_reasoning`, `timings`, `usage.prompt_tokens_details.cached_tokens`,
+`return_progress`, numeric `error.code`), the request-level reasoning
+precedence, the TV screen's hierarchy/palette/log-follow behaviour, and the
+idea of one WinRT-free chat dispatcher shared by HTTP and the TV. The TV mark
+design is by the same author; xllama keeps its own name and assets. The full
+MIT text is reproduced here because this attribution lives in the repository
+root; no **prebuilt** Pithos binary is shipped. Pithos source adapted into
+`src/bridge/pithos/` (P1/P2) and the bytecode generated from
+`shaders/pithos/*.hlsl` are covered by this same MIT notice.
+
+Adapted (idea, not copied code): the in-process `server_local_chat` pattern
+becomes a local dispatcher over the existing `SessionHub`; the `PCache`
+conversation cache maps onto `KvStore` + `prefix_snapshot`; `--api-key` becomes
+`LocalState\api-key.txt` (never argv or log); `--reasoning` becomes
+`ReasoningDecision`; the persistent-state UAV, causal gather and two-pass
+prefill idea informed the fused shortconv in the ggml/D3D12 path (C8), whose
+state layout stays ggml's `[canal][k]`.
+
+**Ported from Pithos under this MIT notice (P1/P2):** the D3D12 forward path
+and Q4_K/Q6_K kernels now live in `src/bridge/pithos/` as a parity backend,
+opt-in behind `LocalState\pithos-backend.flag`; the ggml `supports_op` path
+remains the default fallback. This supersedes the earlier note that said the
+Pithos D3D12 path and kernels were not copied.
+
+**Not copied:** Pithos's Winsock listener and blocking mutex, its permissive
+CORS, its audio/voice paths, its `pithos_main` process entry, and
+`/v1/tools/call` (no child processes on Xbox). Garlic is GPL-3.0:
+only its published technique is referenced, **no Garlic code is copied**
+(copyleft would contaminate the MSIX). xbAI has **no license** (`license:
+null`): zero lines were taken from it, it is only a negative performance
+reference. LLAMA-DX / ggml-vulkan are MIT algorithm references, not copied
+binaries.
+
+**Pithos model weights are NOT MIT.** The Pithos README licenses the engine
+under MIT and the weights under the LFM Open License v1.0; xllama does not
+ship Pithos weights, and its catalogue weights keep their own per-model
+licences listed under "Models (not in the MSIX)" below.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## llama.cpp (ggml / GGUF inference)
+
+Copyright (c) 2023-2026 The ggml authors
+Licensed under the MIT License.
+Licence text: LICENSES/llama.cpp-LICENSE (submodule pin).
+Source: https://github.com/ggml-org/llama.cpp
+(shipped as a git submodule; static link into the UWP binary).
+
+## Models (not in the MSIX)
+
+Default and catalogue models are downloaded at runtime from the project
+`models-v1` release and/or Hugging Face. Each catalogue entry’s licence
+(e.g. LFM Open License; Apache-2.0 for Qwen2.5-Coder-0.5B, Qwen2.5-Coder-1.5B,
+Qwen3.5-0.8B, and Qwen3-1.7B) applies to the weights;
+see `uwp/models/manifest.json` and any `LICENSE` file next to the asset.
+Qwen2.5-Coder-3B-Instruct: Qwen Research License (non-commercial). Benchmarked only; not distributed or offered in the model list.
+
+SD-Turbo: This Stability AI Model is licensed under the Stability AI Community License, Copyright © Stability AI Ltd. All Rights Reserved. Powered by Stability AI. Source: https://huggingface.co/stabilityai/sd-turbo. Modified by xllama: converted to ONNX (fp16) for on-device inference. No fine-tuning or retraining was performed.
+
+SmolLM2: Apache-2.0. Author: HuggingFaceTB. Source: https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct. Modified by xllama: converted to ONNX int4 (`smollm2-360m-cpu-int4`) and ONNX fp16 with RMSNorm nodes decomposed into primitive ops for DirectML (`smollm2-360m-dml-fp16-v2`); upstream revision not recorded.
+
+SmolLM2-1.7B: Apache-2.0. Author: HuggingFaceTB. Source: https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct. Modified by xllama: converted to ONNX int4 (`smollm2-1.7b-cpu-int4`); upstream revision not recorded. The model-card licence check used Hugging Face revision 31b70e2e869a7173562077fd711b654946d38674; that is the licence check, not the conversion input.
+
+Qwen3.5-0.8B: Apache-2.0. Author: Qwen (Alibaba Cloud). Source: https://huggingface.co/Qwen/Qwen3.5-0.8B. GGUF quantisation: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF. Redistributed unchanged by xllama; quantized by unsloth.
+
+## Other
+
+CppWinRT NuGet projections and VCLibs are Microsoft redistributables required
+by the UWP packaging story; see AppxManifest `PackageDependency` and NuGet
+licences.

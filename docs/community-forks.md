@@ -1,0 +1,758 @@
+# Community forks
+
+What the public forks of xllama contain, what was taken, and why the rest was
+not. Reviewed on 2026-10-14 against `main` (llama.cpp `d812350`). Each verdict
+names its evidence and what would reopen it. Two independent agent reviews
+(Codex, Grok) challenged the first draft; their corrections are folded in below.
+vetax-by and EgbertJiang were reviewed on 2026-11-15 against `main` `289b51b`
+by reading their diffs; nothing from either fork was built or run.
+All forks keep the MIT licence.
+
+| Fork                                                   | Taken                                                                                                                                   | Not taken                                                |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [SamirCharleston](#samircharleston-vision-spike)       | llama.cpp warnings on every load (credited in the commit)                                                                               | batch cap, repack opt-out, mmap revival, vision code     |
+| [bjoern2088](#bjoern2088-xbox-one-x)                   | hybrid-cache prefix snapshots (rebuilt in-tree, 2026-11-23)                                                                             | Xbox One X port                                          |
+| [http-hadi](#http-hadi-d3d12f)                         | evidence for [#273], [#274], [#275] and the [#313] design                                                                               | the vendored D3D12F backend                              |
+| miguelenes                                             | already in `main` (#261, `4100bc2`)                                                                                                     | —                                                        |
+| nyzxor, hjotha, mr-wfj                                 | —                                                                                                                                       | no commits ahead                                         |
+| [maxmorrison74](#maxmorrison74-xllama-on-steroids)     | optional debug dashboard idea (rebuilt in-tree)                                                                                         | rebrand, background, soundtrack, footer credit           |
+| [Chorss](#november-21-contributor-updates)             | opt-in F32 bias ADD on D3D12 ([#504](https://github.com/gianlucamazza/xllama/pull/504)); GGUF thread knob (rebuilt in-tree, 2026-11-23) | —                                                        |
+| [vetax-by](#vetax-by-demand-loaded-moe-experts)        | a data point for [#273] and the SSD assessment                                                                                          | the expert-loading runtime and its llama.cpp patches     |
+| [EgbertJiang](#egbertjiang-xbox-one-s)                 | Gemma 4 chat template (rebuilt in-tree, credited)                                                                                       | Xbox One S port, `/chat` page, second model root         |
+| [christopherbearman](#2026-11-23-d3d12-mmv-iq3-iq4-q5) | D3D12 MMV for IQ3_XXS, IQ4_XS, Q5_K (rebuilt in-tree, 2026-11-23); LCM scheduler (rebuilt in-tree, 2026-11-23)                          | browser chat UI                                          |
+| [xdrury-du](#xdrury-du-xbox-one-x)                     | —                                                                                                                                       | Xbox One X port, Ministral 3 3B profile, One X GPU probe |
+
+## 2026-11-23: interactive GGUF thread knob
+
+- **Chorss.** Opt-in LocalState `gguf_n_threads.txt` for interactive GGUF
+  sessions (rebuilt in-tree, 2026-11-23).
+
+## 2026-11-23: LCM scheduler
+
+- **Christopher Bearman.** Opt-in LCM diffusion scheduler (rebuilt in-tree,
+  2026-11-23).
+
+## 2026-11-23: D3D12 MMV for IQ3_XXS, IQ4_XS, Q5_K
+
+- **Christopher Bearman.** Extra D3D12 MMV weight types (rebuilt in-tree,
+  2026-11-23).
+
+## November 21 contributor updates
+
+- **Chorss.** The initial fork review on 2026-11-21 inspected
+  [`fe16c71`](https://github.com/Chorss/xllama/commit/fe16c71f9cf196d8130d9440e031e0c0c1e466a8)
+  against upstream `20418229`. The fork at that revision included opt-in
+  F32 projection bias ADD on D3D12. Chorss reported paired decode
+  measurements and logit parity on Series X from a build of `b81b676`.
+  Upstream checked the updated implementation on Series S before merging
+  it as [`31af4f0`](https://github.com/gianlucamazza/xllama/commit/31af4f05f35ae079623375c02ae9fe1cb326a5eb).
+  The [Series S acceptance record in PR #504](https://github.com/gianlucamazza/xllama/pull/504)
+  covers the console self-tests, bit-for-bit logit parity and the paired
+  campaign proposed in [#503](https://github.com/gianlucamazza/xllama/issues/503).
+- **Christopher Bearman.** The [pinned diff](https://github.com/gianlucamazza/xllama/compare/20418229eb7f0bfc9761524be062aba131700336...christopherbearman:bbf0104b7caa9096c48d014c3b983d0f98d29dce)
+  spans 25 commits ahead of upstream `20418229`. It adds quantized D3D12
+  shaders, a browser chat UI and an LCM diffusion scheduler. The
+  [contributor's notes](https://github.com/christopherbearman/xllama/blob/bbf0104b7caa9096c48d014c3b983d0f98d29dce/FORK-NOTES.md)
+  describe the Series X results and request queuing. This review covered
+  the source diff only. Upstream's LAN admission contract still applies to
+  upstream builds.
+- **vetax-by.** The [SSD MoE integration plan](superpowers/plans/2026-11-16-ssd-moe-upstream.md)
+  tracks Stan's contribution at `61bf63a`. His console report covers a
+  bounded CPU completion. The plan tracks full-checkpoint numerical parity
+  and console GPU correctness separately.
+
+## 2026-11-23: hybrid prefix snapshots
+
+- **bjoern2088.** Hybrid-cache prefix snapshots for LFM2 API prefill reuse
+  (rebuilt in-tree, 2026-11-23).
+
+## SamirCharleston: vision-spike
+
+Branch `vision-spike`, 18 commits on a July base, by Samir Charleston.
+
+**Taken: llama.cpp warnings on CPU-only loads** ([#345]). `main` installed a llama log
+callback only on the d3d12 path, after GPU init, so a CPU load's warnings went
+to llama's default stderr logger, which UWP never shows. `install_llama_log`
+(`src/bridge/llama_gpu.h`) now sets one non-throwing callback once, before the
+first load on every path (session, `run_inference`, device train). It is set
+exactly once because `llama_log_set` writes process-global llama and ggml state
+without a lock.
+
+**Not taken: `n_batch`/`n_ubatch` capped at `min(n_ctx, 512)` when unset.**
+
+- The pin already defaults `n_ubatch` to 512, and chat's compute reserve is
+  sized by it, so the cap buys chat nothing.
+- It would cost two things:
+  - Embeddings set `n_ubatch = n_batch` and truncate input to `n_batch`
+    (`src/bridge/session.cpp`), so `embed-bge-m3` would drop from 2048 to 512
+    input tokens.
+  - llama.cpp clamps an explicit `n_ubatch` to `n_batch`, so the cap would
+    silently disable the `--ubatch` and `bench_ubatch.txt` knob above 512
+    ([#172]).
+- Qwen2.5-Coder 1.5B already passes on the console
+  ([model-matrix.md](model-matrix.md)). The 3B console load is a historical
+  receipt (benchmark; model under a non-commercial research licence); that
+  model is not in the catalogue.
+- Reopen if a console load fails at context creation on `main`.
+
+**Not taken: `use_extra_bufts = false`.** It turns off llama.cpp's CPU repack
+buffers, which gave the measured GGUF prefill and load gains
+([benchmarks.md](benchmarks.md), PR #155). The fork's premise of a ~1.3 GB
+second buffer is wrong: repacked weights replace the CPU weight buffer. Without
+mmap there is one real transient cost. The repack buffer type is not host
+memory, so the loader stages each repacked tensor in its own read buffer before
+repacking it (`llama-model-loader.cpp`, one tensor at a time). That is the
+largest tensor, not a model copy. Reopen with a measured load peak that this
+staging pushes past the budget; the fix would then be bounded staging, not
+disabling repack.
+
+**Not taken: AppContainer mmap revival.**
+
+- It was measured with no load or peak benefit, and reverted
+  ([benchmarks.md](benchmarks.md), [uwp-constraints.md](uwp-constraints.md) §1).
+- Since repack (#155) the case is weaker still: repacked weights cannot live in
+  the mapping, so the mapping and the repack buffer would both be held.
+- Reopen with a specific new hypothesis and a measurement on today's load path.
+
+**Not taken as code: vision.**
+
+- The branch adds a MobileNetV2 DirectML probe, a SmolVLM-256M caption probe
+  through llama.cpp mtmd, `/v1/vision/caption`, and image context in chat.
+- [ROADMAP.md](../ROADMAP.md) closed the vision workstream (H16.7) at a desk
+  review. The reason was the surface budget: five new C++ surfaces against at
+  most one. It was not a measured capability failure, and this branch is that
+  ledger again.
+- SmolVLM-256M is a desk data point for [#275]. Reopen through a single new
+  input path with console numbers, not a larger demo.
+
+## bjoern2088: Xbox One X
+
+19 commits, by bjoern2088:
+
+- `/arch:SSE2` in place of AVX2;
+- the d3d12 shaders rebuilt as `cs_5_1` DXBC through fxc;
+- `dot4add_i8packed` replaced by a scalar multiply-add.
+
+No result on an Xbox One was published. See [positioning.md](positioning.md)
+for the project's current console targets.
+Taken into the shipping build, these flags
+would cost Series S its AVX2 CPU kernels and the SM 6.4 packed dot used by
+the measured GPU decode; a separate SKU would not, but it would be a second
+build to validate and maintain for a console the project does not target.
+Reopen if Xbox One becomes a goal, as a separate build lane.
+
+## http-hadi: D3D12F
+
+Branch `feat/d3d12-full` and its release branches vendor
+`koza-coder/llama.cpp-directx12` v0.2.7:
+
+- MIT, about 15k lines;
+- nearly every ggml op, including `MUL_MAT_ID`, SSM and flash attention;
+- a selector between it and `main`'s backend;
+- shaders baked in CI on WARP, the software rasterizer.
+
+The `ci-logs-*` branches are that CI's output: correctness and op coverage on
+WARP, including a 1-bit 27B model, MoE and hybrid architectures. There is no
+tok/s from a console. One model's perplexity differs from the CPU by 1.19%.
+Upstream has already moved one release on.
+
+**Not taken: the backend.** It would mean 15k lines of vendored code with only
+emulator evidence, a second GPU path beside the measured one, and shader
+baking that relies on WARP posing as an AMD GPU.
+
+**Used as design input for [#313].** Its tiled matmul dequantizes each weight
+once into groupshared memory, which is the fix #313 needs: today's prefill
+re-reads weights per column. It computes in float after dequantizing, though,
+while `main` ships int8 dot products held to rel ≤ 1e-5 against the CPU's q8
+path (Gate A in [gguf-gpu-decode.md](gguf-gpu-decode.md)). Both reviews
+recommended a multi-column int8 kernel in `main`'s own shaders, with these
+conditions:
+
+- same Gate A;
+- one column keeps the current GEMV, so decode does not move;
+- a prefill margin declared per model before measuring;
+- measured in the UI process.
+
+Its MoE and SSM kernels are evidence for [#273] and [#275], not a plan.
+
+## maxmorrison74: xllama-on-steroids
+
+Fork [xllama-on-steroids](https://github.com/maxmorrison74/xllama-on-steroids)
+and closed PR [#351](https://github.com/gianlucamazza/xllama/pull/351), by
+Max Morrison. The useful idea was an on-console view of the resident model,
+LAN activity, and inference statistics. That view is rebuilt in-tree as an
+**opt-in debug dashboard** (default off; chat UI unchanged when off; real
+readings only). Credit: `CHANGELOG.md`, `CONTRIBUTORS.md`.
+
+**Not taken:** the "Xllama on Steroids" rebrand (DisplayName, AppxManifest
+identity, version, workflow artifact names, README), the packaged background
+image, the soundtrack, or the footer signature. Process-wide compute admission
+from the same fork is a separate PR and is not required here.
+
+## vetax-by: demand-loaded MoE experts
+
+Branch `codex/ua50-ssd-moe` at `bfbd0f8`, 22 commits by vetax-by on 2026-11-14
+and 2026-11-15. It is based on `4db5152`, the source of package 1.7.0.1495, and
+keeps the llama.cpp pin `d812350`. Against `main` `289b51b` it is 23 ahead and
+12 behind.
+
+The fork runs a routed MoE checkpoint whose weight file is larger than the
+application's memory:
+
+- A provider is installed before tensor loading. Shared tensors stay resident;
+  the routed expert matrices are read on demand into a bounded cache (2 to 512
+  slots).
+- The CPU `MUL_MAT_ID` path takes an expert slice from that cache and holds it
+  until the worker threads finish.
+- Reads are overlapped Windows reads from a file held open for the whole
+  session, with a SHA-256 of that held file (BCrypt) before and after.
+- A `CpuExpertSession` sits in front of the ordinary factory in
+  `Session::create`, and `SessionHub` remembers a failed expert load so that it
+  is not retried automatically.
+- Headless developer modes, selected by flag files in LocalState, run one fixed
+  prompt and write a private result file.
+
+The change is carried as twelve ordered patches under `ua50/patch/`, locked by
+`ua50/PATCH-LOCK.json`. Five of them patch llama.cpp: the model loader,
+`llama-model.cpp`, `llama.cpp`, `ggml-alloc.c`, the ggml CPU backend, and a new
+`src/ua50/` directory. The fork's workflow checks out upstream `4db5152`
+separately and applies the patches there. The branch itself is not a build
+tree: `include/xllama/cpu_expert_session.h` includes
+`ua50/owned_expert_load.h`, which exists only after the llama.cpp patches are
+applied. The fork's tests and fakes are not published, and `tests/` is
+unchanged.
+
+**Evidence the fork publishes** (`docs/ua50-ssd-moe.md` in the fork):
+
+- Five manual Windows runs that compiled, linked and packaged, each linked from
+  that document.
+- One bounded generation on "a developer console"; the console family is not
+  named. The model was LFM2.5-24B-A2B Q4 on the CPU with one thread, a context
+  of at most 512 tokens, at most 384 sampled tokens and a two-slot cache. The
+  run produced a closed thinking section and a final text, then tore down
+  normally.
+- No tok/s, no peak working set, no raw log and no comparison with a resident
+  load. The cache A/B profiles were built and not run.
+
+The fork states its own limits: 4K to 8K context and 5 tok/s are goals, and it
+calls none of them demonstrated.
+
+**Not taken: the runtime.**
+
+- [#273] reopens only for a GGUF that runs on the current llama.cpp with no
+  fork. This is a port inside llama.cpp's loader and CPU backend, to be carried
+  across every pin bump.
+- [ssd-inference-assessment.md](ssd-inference-assessment.md) §5 waits for an
+  upstream streaming engine (llama.cpp PR #25294 or a successor). A private
+  port does not meet that condition.
+- No number exists to hold against the gate: peak working set, decode against
+  the dense peer and TTFT are all unmeasured.
+- The expert path buffers tokens until the turn ends, so it does not stream. It
+  refuses tools, KV reuse, LoRA and GPU layers. That is a second session type
+  beside the one resident session, with less than the product path offers.
+- `same_load` compares the `cpu_experts` pointer, so two equal opt-ins held in
+  different objects count as different loads.
+
+**Not taken: the signing lane.** `cpu-pilot-signing.yml` signs an update copy
+and a recovery copy of the fork's packages with a certificate generated on the
+hosted runner. Those packages are built from upstream sources at version
+1.7.0.0 and are not upstream releases; the fork's README says so.
+
+**Kept as a data point.** This is the first report of a model larger than RAM
+completing a turn on a console through explicit expert streaming. It is a
+third-party summary without raw data, so it changes no verdict in [#273] or in
+the SSD assessment.
+
+**Noted, no action.** The fork adds LFM2.5 A2B to the always-thinking families.
+`main` matches `a1b` only (`model_is_thinking`, `src/bridge/chat_prompt.cpp`).
+No A2B model is in the catalogue, so nothing is wrong today.
+
+Reopen with tok/s and peak working set from a named console, with raw logs, at
+the product `n_ctx`, against the dense peer in [#273]. A merged upstream
+streaming engine reopens it independently.
+
+## EgbertJiang: Xbox One S
+
+Branch `codex/xbox-one-s-compat` at `1e72e2d`: one commit, authored as "Codex"
+on 2026-11-08, on the v1.6.0.0 base `a13d237` with that base's llama.cpp pin
+`b29c606`. It is 125 commits behind `main`. Most of its 29,948 added lines are
+seven generated shader headers.
+
+The commit backports upstream's d3d12 ggml backend to the older pin; the fork
+names upstream `c7e7160` as its source. It then changes four things for a
+console without AVX2 and Shader Model 6.4:
+
+- `dot4add_i8packed` becomes four scalar signed-byte products
+  (`shaders/ggml_d3d12_common.hlsli`).
+- The shaders are compiled as `cs_5_1` DXBC with fxc at `/Od`, run through
+  Wine. The script checks the bytecode version and writes the real container
+  type into each header. [bjoern2088](#bjoern2088-xbox-one-x)'s headers did not
+  agree with their own build script; these do.
+- A `-CpuTarget AVX|Baseline` build option replaces the fixed `/arch:AVX2` in
+  the app and in ggml. The default stays AVX2.
+- Every D3D12 buffer is allocated 256 bytes larger. The comment says a One S
+  probe "lost the final logical DWORD" without the extra space.
+
+The same commit carries unrelated product changes: a browser chat page served
+at `/chat`, a service sidebar in the console UI, a `models-root.txt` file that
+points the app at a second model directory, and a Gemma 4 chat template.
+
+**Evidence the fork publishes** (its `docs/gguf-gpu-decode.md` and
+`patches/xbox-one-s/benchmark-summary.csv`). Package 1.6.0.1063 ran on an
+Xbox One S. All 14 backend selftests passed with a maximum relative error of
+about 2.61e-7. With a context of 512, 6 threads, `ubatch` 64 and 64 generated
+tokens:
+
+| Model                | CPU tok/s | GPU hybrid tok/s | GPU layers requested |
+| -------------------- | --------: | ---------------: | -------------------: |
+| LFM2.5-1.2B Q4_K_M   |     11.88 |            17.83 |                   99 |
+| LFM2.5-350M Q4_K_M   |     29.43 |            34.61 |                    1 |
+| Qwen 3.5 0.8B Q4_K_M |      9.94 |            10.09 |                   99 |
+
+These are the fork's numbers, not upstream measurements:
+
+- Each placement was run once. The Qwen CPU figure comes from an earlier build.
+- The device logs are private, and the CSV rows keep a hard-coded Series S host
+  label.
+- The package is a Linux cross-build. The fork says that Windows MSBuild and
+  the Linux CLI were not validated for this port. Upstream measures only the CI
+  MSVC package ([crossbuild-console.md](crossbuild-console.md)).
+
+**Not taken: the port.** The verdict is the one given for
+[bjoern2088](#bjoern2088-xbox-one-x). The product targets Series S, and the
+scalar dot and the `cs_5_1` shaders would replace kernels that the Series S
+numbers depend on. The fork does supply what that review said was missing, a
+result from an Xbox One. Reopen as a separate build lane if Xbox One becomes a
+goal.
+
+**Not taken: the unrelated product changes.** The `/chat` page adds a LAN
+surface over the non-streaming route. The sidebar is a UI redesign. A second
+model root is a product decision, not a compatibility fix. Each would need its
+own PR against current `main`.
+
+**Taken: the Gemma 4 chat template.** `chat_format_for` gave every Gemma id
+the Gemma 3 format, including the catalogue's `gemma4-e2b`. In the Gemma 4
+vocabulary `<start_of_turn>` is seven text tokens and `<|turn>` is one special
+token, so the model received no turn structure. `main` now selects `<|turn>` and
+`<turn|>` with a dedicated system turn for Gemma 4 ids, matching the
+`chat_template.jinja` of `google/gemma-4-E2B-it`. The fix is rebuilt in-tree
+with its own tests. Credit: `CHANGELOG.md`, `CONTRIBUTORS.md`.
+
+**Leads for `main`.** None is imported here; each needs its own check and PR.
+
+- **`EnsureModelAsync` returned nothing (fixed).** In `uwp/MainPage.cpp` the
+  function was declared `fire_and_forget` and contained no `co_await` or
+  `co_return`, so it was an ordinary function that ran off its end, which is
+  undefined behaviour. The fork reported a trap under Clang after model
+  provisioning and added `co_return`; `main` now does the same.
+- **`base64 -w0` is GNU-only.** `scripts/deploy.sh` and other scripts use it.
+  The fork pipes plain `base64` through `tr -d '\r\n'` so that deployment works
+  from macOS.
+- **Buffer tail.** `main` pads weight tensors by 16 bytes
+  (`weights_alloc_size`, `src/bridge/ggml_d3d12.cpp`) and the Series S
+  selftests pass. Check this first if a selftest loses a tail element on new
+  hardware, Series X included ([#374]).
+
+[#172]: https://github.com/gianlucamazza/xllama/issues/172
+[#273]: https://github.com/gianlucamazza/xllama/issues/273
+[#274]: https://github.com/gianlucamazza/xllama/issues/274
+[#275]: https://github.com/gianlucamazza/xllama/issues/275
+[#313]: https://github.com/gianlucamazza/xllama/issues/313
+[#345]: https://github.com/gianlucamazza/xllama/pull/345
+[#374]: https://github.com/gianlucamazza/xllama/issues/374
+[#479]: https://github.com/gianlucamazza/xllama/issues/479
+[#481]: https://github.com/gianlucamazza/xllama/issues/481
+
+## 2026-11-07 pinned re-review: bjoern2088
+
+Compared upstream `ea40b28deb5c9601863dd5b99709360b1bdee5bf` with
+`bjoern2088/main` at `43cbd38b70301fe6308db35af9be657f07624725`.
+Merge base: `ebc6a6eb18269576a78d9e3c78d678c509673de0`.
+`git rev-list --left-right --count` reports 57 upstream-only and 19 fork-only
+commits. These are ancestry counts, not a count of applicable improvements.
+No branch was imported or merged. No Xbox, D3D12, compiler or performance
+execution was performed during this review.
+
+### Exclusive commits (newest first)
+
+| Commit    | Scope                                                                    |
+| --------- | ------------------------------------------------------------------------ |
+| `43cbd38` | SM5.1-compatible reduction; 1D groupshared array, manual reduction steps |
+| `5ef051b` | fxc trivial-shader CI diagnostic                                         |
+| `780c53e` | fxc-compatible load helpers and sign extension                           |
+| `935e50b` | Find fxc.exe in SDK                                                      |
+| `47e7064` | Use fxc for DXBC targets                                                 |
+| `7ab471d` | CI cs_5_1 DXBC rebuild                                                   |
+| `6cf2224` | Shader script cs_5_1 DXBC rebuild                                        |
+| `5cce1c0` | Earlier CI cs_6_0 rebuild                                                |
+| `8e451ef` | Earlier script cs_6_0 rebuild                                            |
+| `279b0f2` | q6_k t128 generated header                                               |
+| `28271c6` | q6_k t64 generated header                                                |
+| `ffddd3f` | q4_k t128 generated header                                               |
+| `c69a347` | q4_k t64 generated header                                                |
+| `9c50a4e` | q4_0 t128 generated header                                               |
+| `538a1d8` | q4_0 t64 generated header                                                |
+| `3a93777` | get_rows_q6_k generated header                                           |
+| `184b515` | Common shader scalar dot and compatibility changes                       |
+| `10b1b5f` | xllama UWP AVX2 to SSE2                                                  |
+| `4512fab` | ggml UWP AVX2 to SSE2                                                    |
+
+### Technical verdict
+
+The fork is an Xbox One X compatibility experiment. It adds no multi-column
+weight reuse and no new quantization format. The existing upstream Q4_0/Q4_K/Q6_K
+kernels already use CPU-quantized q8 activations. `SV_GroupID.y` still selects one
+activation column; #313 is open and remains an independent optimization.
+
+The diff from the merge base touches 12 files: two UWP vcxproj files, the package
+build action, shader compiler script, common HLSL include, and seven generated
+headers. It replaces both UWP `/arch:AVX2` options with `/arch:SSE2`, replaces
+`dot4add_i8packed` by four signed scalar products, flattens the groupshared
+reduction array, manually enumerates the reduction steps, and double-loads
+aligned words in `ld32`/`xld32` even when the requested address is aligned.
+Those changes target compatibility, with potential Series S regressions that
+have not been measured here. They must not replace the shipping Series S lane.
+
+The seven checked-in headers all say `AUTO-GENERATED by compile_sm60.sh`,
+`cs_6_0`, and `bytes DXIL`. No `compile_sm60.sh` is tracked in that fork.
+Parsing the DXBC container chunk table of every header confirms a `DXIL` chunk
+in all seven blobs. Meanwhile the fork's current
+`scripts/compile-gpugemv-shader.sh` and CI action generate cs_5_1 through fxc.
+Therefore checked-in blobs and current regeneration instructions do not describe
+one reproducible shader build. The leading `DXBC` container magic alone does
+not distinguish legacy shader bytecode from a DXIL container. An import would
+require an explicit shader profile/backend identity and fresh artifact receipts.
+
+The present script also labels fxc output as `DXIL` and retains `_dxil` names.
+The CI discovers the newest installed fxc instead of pinning/recording a known
+compiler identity. A successful fxc compilation is a build result; it is not
+proof of console pipeline creation, numerical correctness, or speed.
+
+No new benchmark/result files differ from the merge base. Existing Series S
+receipts cannot validate a different ISA, shader model, compiler or Xbox One X.
+The prior decision in this document remains: no automatic import; reopen Xbox
+One only as a separately scoped build lane if it becomes a product goal.
+
+### Isolated experiment gates
+
+For #313, extend upstream's existing shaders and selftest instead of importing
+this compatibility branch. Preserve current one-column GEMV for decode; add a
+selectable tiled multi-column int8 path with an explicit fallback. The owning
+contract remains `docs/gguf-gpu-decode.md`; this review does not redefine its
+historical gate outcomes.
+
+Before any console comparison, require host emulation vs ggml q8 dot for all
+three types, 64/128 threads, columns 1/7/512, boundary rows, strides and invalid
+shape rejection. Run the existing console selftest with the declared Gate A
+(rel <= 1e-5; GET_ROWS bitwise); rerun H9 on the gate models and shipping UI
+process. Predeclare per-model prefill gain, acceptable decode noninferiority,
+TTFT and memory budgets before collecting any optimized result. Include short
+prompts so tiling overhead cannot disappear behind long-prompt averages.
+
+Record source include hashes, generated blob hashes, compiler version/binary
+hash, complete compile flags, entry point, profile, macro definitions, upstream
+and experiment SHAs, model hashes, package identity/hash, device family, timing
+scope, warmup, all raw repeats and failed/excluded runs. Compare randomized or
+alternating matched baseline/experiment arms with confidence intervals. Keep
+Series S, Series X and host analyses separate. Publish a negative or inconclusive
+result as such. Hardware absence blocks promotion and the stable release gate;
+it does not justify extrapolating host results.
+
+## Live public fork inventory, 2026-11-07
+
+The GitHub REST fork collection returned 10 public forks (all represented below). Branches were enumerated and comparisons pinned against upstream `ea40b28deb5c9601863dd5b99709360b1bdee5bf`. Ahead/behind are ancestry counts; squash-merged equivalents can remain ahead. Comparisons inspect commit subjects and changed-file scope; they do not imply full code or hardware validation.
+
+| Fork / branch                                                                           | SHA                                        | Ahead / behind |
+| --------------------------------------------------------------------------------------- | ------------------------------------------ | -------------- |
+| `weiting-tw/xllama` / `ccr-dc7c3963-oookvu`                                             | `c48a6aca6c733db6512afcd5f5018c5e13233509` | 1 / 9          |
+| `weiting-tw/xllama` / `main`                                                            | `da1aec40b84207b494f954c01ca5449783be90b8` | 0 / 9          |
+| `maxmorrison74/xllama-on-steroids` / `codex/process-compute-admission-macos-build`      | `02ae793efed85b1de7bc0e880aebb966355eaeb2` | 1 / 34         |
+| `maxmorrison74/xllama-on-steroids` / `codex/xllama-on-steroids-branding`                | `b8aad358b1b3f6a790a921a2c3aba38d7b664d57` | 17 / 34        |
+| `maxmorrison74/xllama-on-steroids` / `dependabot/submodules/version-updates-dd6c1a1710` | `ab41616326a785ef41445cc7c0a47b920989992c` | 1 / 34         |
+| `maxmorrison74/xllama-on-steroids` / `feat/floppylm-training`                           | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 71         |
+| `maxmorrison74/xllama-on-steroids` / `feat/moe-xbox-smoke-probe`                        | `5cba82fc1c69d39b6f4331fc43d8c0460b4f7fd9` | 22 / 34        |
+| `maxmorrison74/xllama-on-steroids` / `main`                                             | `574b492b4a158442bfe13e8100ab87286036af8a` | 2 / 34         |
+| `t91012696-glitch/xllama` / `feat/floppylm-training`                                    | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 71         |
+| `t91012696-glitch/xllama` / `main`                                                      | `d6593de281b5b0b0bfbd249ed153512772dc162c` | 1 / 34         |
+| `duranlisandro/xllama_matrix` / `build/head-20261016`                                   | `5271350761f75da6953a1644ea12f72e2bdd334f` | 0 / 34         |
+| `duranlisandro/xllama_matrix` / `fix/347-run-scoped-logs`                               | `8386256442fa7bdf299f608fc42253693ee3fc96` | 2 / 29         |
+| `duranlisandro/xllama_matrix` / `main`                                                  | `5271350761f75da6953a1644ea12f72e2bdd334f` | 0 / 34         |
+| `duranlisandro/xllama_matrix` / `pr/sse-chat-streaming`                                 | `6add2a55b18e0a28724c6bc88047a9350ebd177d` | 12 / 34        |
+| `http-hadi/xllama` / `feat/d3d12-full`                                                  | `750c20bc3df2637c7a11443c4a4cc038d7125373` | 8 / 57         |
+| `http-hadi/xllama` / `feat/floppylm-training`                                           | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 71         |
+| `http-hadi/xllama` / `gpu-for-all`                                                      | `3aecc96d9a1dd2af58de15e82cdfd30a7c49ae12` | 3 / 57         |
+| `http-hadi/xllama` / `gpu-only-fix`                                                     | `0bded61bb152c252718e2e6d4f056ab716caeff8` | 18 / 57        |
+| `http-hadi/xllama` / `main`                                                             | `ebc6a6eb18269576a78d9e3c78d678c509673de0` | 0 / 57         |
+| `http-hadi/xllama` / `package/d3d12f`                                                   | `0bded61bb152c252718e2e6d4f056ab716caeff8` | 18 / 57        |
+| `http-hadi/xllama` / `probe/no16`                                                       | `750c20bc3df2637c7a11443c4a4cc038d7125373` | 8 / 57         |
+| `http-hadi/xllama` / `probe/warp`                                                       | `33f4ce87651b0d060b2e75e37065a79e87380a2f` | 2 / 57         |
+| `http-hadi/xllama` / `release/d3d12f`                                                   | `750c20bc3df2637c7a11443c4a4cc038d7125373` | 8 / 57         |
+| `bjoern2088/xllama` / `main`                                                            | `43cbd38b70301fe6308db35af9be657f07624725` | 19 / 57        |
+| `hjotha/xllama-1` / `feat/floppylm-training`                                            | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 71         |
+| `hjotha/xllama-1` / `main`                                                              | `83cac358f0cf0a314220a28cb37eaac1509c245c` | 0 / 65         |
+| `SamirCharleston/xllama` / `main`                                                       | `4bad1d58d3c38dbab3d484e1dab5a611cc20c58e` | 0 / 99         |
+| `SamirCharleston/xllama` / `vision-spike`                                               | `c104faed1ff83d8efbf15908ad644d32d764f67c` | 18 / 99        |
+| `mr-wfj/xllama` / `main`                                                                | `4bad1d58d3c38dbab3d484e1dab5a611cc20c58e` | 0 / 99         |
+| `nyzxor/xllama` / `main`                                                                | `1b3ecbc4f1b1cc71aa9063bd2b8dd7fa9356ba7d` | 0 / 659        |
+
+- **weiting-tw/xllama:** Laya host feasibility spike; compare against upstream decision-model spike before any new issue/import. Host-only feasibility does not establish console support.
+- **maxmorrison74/xllama-on-steroids:** Branding/UI changes remain out of scope; compute-admission idea already rebuilt upstream. MoE/layer-streaming prototype and claimed Series X resource receipts need separate validation; no inference acceptance inferred.
+- **t91012696-glitch/xllama:** Exclusive main change hard-codes build_revision to 2000 instead of github.run_number; reject for upstream because it breaks per-build unique version stamping. Training branch matches upstream feature branch pin.
+- **duranlisandro/xllama_matrix:** Run-scoped logs and SSE work were already handled upstream; ancestry-exclusivity is not missing functionality after squash merges. Compare semantic deltas before opening duplicates.
+- **http-hadi/xllama:** D3D12F remains separate vendored backend with WARP/CI evidence; no console throughput established. Use tiled kernel ideas only after own q8 Gate A experiment.
+- **bjoern2088/xllama:** Compatibility-only Xbox One X experiment; not imported. Detailed pinned review above.
+- **hjotha/xllama-1:** Main has no exclusive commits; training branch matches upstream feature branch pin.
+- **SamirCharleston/xllama:** Existing vision-spike decision unchanged; load warnings already rebuilt upstream. No automatic import of context cap, repack or mmap changes.
+- **mr-wfj/xllama:** No exclusive commits; no action.
+- **nyzxor/xllama:** No exclusive commits; no action.
+
+http-hadi also has 36 `ci-logs-*` branches. Their tips were enumerated in the branch listing; these are diagnostic output lanes, not separate product candidates. No shader or console claim is inferred from their names.
+
+The maxmorrison74 `feat/moe-xbox-smoke-probe` branch (`5cba82fc1c69d39b6f4331fc43d8c0460b4f7fd9`) adds `bench/results/20261102T103941Z-series-x-streaming/`. Read-only inspection of `run.json` and `device-os-info.json` finds a declared Xbox Series X resource-probe run, package `GianlucaMazza.xllama_1.6.1.12_x64__pj67f1fcj4n14`, OS-info Platform `Xbox Series X`, and an explicit caveat that raw CSVs were hard-coded `xbox-series-s`. These are third-party fork receipts for RAM ceiling and disk bandwidth; they are not a test of upstream main, inference correctness, model load, console/API gates, or release candidate. Keep the raw labels and caveat intact. Request exact source/package hashes and rerun the upstream acceptance protocol before satisfying #374 or changing upstream hardware wording.
+
+## Inventory addendum, 2026-11-15
+
+The fork collection now returns 12 public forks. Two are new since the
+inventory above. Comparisons are pinned against upstream
+`289b51ba1147d8575de5245e81866955b7910ac0`.
+
+| Fork / branch                                    | SHA                                        | Ahead / behind |
+| ------------------------------------------------ | ------------------------------------------ | -------------- |
+| `vetax-by/xllama` / `codex/ua50-ssd-moe`         | `bfbd0f8436ae4dffb5e08c6c72f92dbbe6230877` | 23 / 12        |
+| `vetax-by/xllama` / `main`                       | `289b51ba1147d8575de5245e81866955b7910ac0` | 0 / 0          |
+| `EgbertJiang/xllama` / `codex/xbox-one-s-compat` | `1e72e2da6fafecc2ef8a5a7a3e23f52746430150` | 1 / 125        |
+| `EgbertJiang/xllama` / `main`                    | `24a622cdd19931270555ba9fc128b648f9998414` | 0 / 25         |
+
+- **vetax-by/xllama:** demand-loaded MoE experts on the CPU; not imported.
+  One of its 23 commits is upstream's own `4db5152`, counted as ahead because
+  `main` holds it as a squash. Review [above](#vetax-by-demand-loaded-moe-experts).
+- **EgbertJiang/xllama:** Xbox One S compatibility experiment; not imported.
+  Review [above](#egbertjiang-xbox-one-s).
+
+The ten forks listed on 2026-11-07 have no new commits. Their behind counts
+grew with `main`; their ahead counts and verdicts are unchanged.
+
+## Second pass, 2026-11-15
+
+A later check on the same day, against `main` `e12cf3d`. The collection
+returns 13 public forks. Two things changed; every other fork is at the
+commit recorded above.
+
+### EidonLabsInc: first Series X runs (PR #448)
+
+`EidonLabsInc/xllama` `main` at `08baa0c`, one commit, opened as
+[#448](https://github.com/gianlucamazza/xllama/pull/448) after
+[Discussion #434](https://github.com/gianlucamazza/xllama/discussions/434).
+It adds two CSVs and no code: 143 LAN-API wall-clock runs of package
+1.7.0.1495 on a Series X, for `lfm25-350m` and `lfm25-1.2b-instruct`.
+
+This is the first inference data from a Series X and the most useful fork
+contribution so far. It is not accepted evidence yet:
+
+- The rows are labelled `xbox-series-x`. `bench/README.md` requires
+  `xbox-series-x-declared` for an operator-declared device.
+- No Device Portal or OS receipt accompanies the rows, which the
+  [acceptance protocol](console-validation-runbook.md#independent-series-x-acceptance-374)
+  requires before they count as Series X evidence.
+- Two of the three SHA-256 values in the PR text are 66 and 85 hex digits
+  long, so they are not valid digests.
+- The canonical file leaves the rate columns empty (the runs are end-to-end
+  timings, which the contributor correctly keeps out of `decode_tok_s`), and
+  its `run_index` 1 to 3 repeats across batches. It must stay out of the
+  summary selectors.
+- The runs before and after the app was marked as a Game package differ by
+  about 2.4 times. The PR calls this a correlation; the cause is not
+  established.
+
+Not checked here: the raw records behind the CSVs, and anything on a Series X.
+Later the same day the owner accepted Series X as supported on the strength of
+these runs. The rows were imported with the `xbox-series-x-declared` label;
+the receipt and digests are still missing, so they remain a declaration and
+not a project measurement ([positioning.md](positioning.md#series-x)).
+
+### vetax-by: five more commits, verdict unchanged
+
+`codex/ua50-ssd-moe` moved from `bfbd0f8` to `385a4f5` (28 ahead, 26 behind).
+The new commits add a synchronous selected-expert GPU bridge inside the CPU
+graph and an adapter-identity probe, as three more patches (fifteen in
+total), plus signing-recipe changes. The fork still patches llama.cpp,
+reports no tok/s or peak memory, adds no tests and describes itself as
+compile and package only. None of the conditions for reopening it is met.
+
+### vetax-by: first Series S CPU results, 2026-11-16
+
+The branch head is now `61bf63a` (one more commit: a configurable
+single-turn CPU/hybrid generation API, Windows build only). In
+[Discussion #435](https://github.com/gianlucamazza/xllama/discussions/435)
+the author reports the first console runs of the streamed-expert path: a
+24B/A2B Q4_K_M MoE on a Series S, CPU only, one worker, the nonfused path
+and a 512-token context. The figures are the author's summary; no raw logs
+are in this repository.
+
+- A full single turn ends on the model's own EOS/EOT with a normal teardown;
+  repeated runs of one configuration give identical outputs and routes.
+- A 512-slot expert cache hits about 35 % of acquisitions (a 2-slot cache:
+  none) and cuts logical reads from about 213 to 138 GB. Time to the first
+  token falls from about 70 to 49 s; about 1.0 s per later token.
+- Highest sampled application memory about 2.01 GiB against the 5 GiB limit
+  (sampled, not a proven peak).
+- No full-checkpoint resident-versus-streamed logit comparison yet; the GPU
+  expert path is built but has not run on a console.
+- Console testing is paused: Developer Mode sign-in fails with `0x80004005` on the
+  author's Series S.
+
+Against the reopen conditions above: the console is now named, but the rate
+(about 1 tok/s) comes from a deliberately constrained configuration at a
+non-product `n_ctx`, the memory figure is sampled, and the raw logs are not
+published. The [#273] verdict and the SSD assessment are unchanged. It is a
+capacity result, a model larger than the app memory limit completing a turn,
+not a speed result against the dense peer. The maintainer reply agrees
+to start from the provider/cache foundation (#479) and to reproduce the CPU
+path on a project console.
+
+**Reproduced on a project console, same day.** The seventeen patches, built
+by this repository's CI and installed in place on a project Series S, gave
+the same turn with both cache profiles: identical tokens, 67.6 / 48.5 s to the
+first token, 0.72 / 1.00 tok/s, 0 / 39330 hits of 112176 requests
+([evidence](research/evidence/2026-11-16-moe-24b-console/README.md)). The
+author's figures stand; the #273 verdict is still unchanged, for the reasons
+above.
+
+## Inventory addendum, 2026-11-26
+
+The fork collection returns 18 public forks. Comparisons are pinned against
+upstream `8f95f9ccd9ba2abec0569ba4f7726428d0a87eb0`. The table lists every
+branch with commits ahead of it. http-hadi's `ci-logs-*` branches are left
+out, as on 2026-11-07. mr-wfj and nyzxor have no commits ahead.
+
+| Fork / branch                                                                           | SHA                                        | Ahead / behind |
+| --------------------------------------------------------------------------------------- | ------------------------------------------ | -------------- |
+| `christopherbearman/xllama` / `main`                                                    | `96d31a78bd31ef3b0edbeebc8a2adad8b4df7321` | 37 / 42        |
+| `UMEBOSHIISAN/xllama` / `cursor/decision-models-spike-8b6e`                             | `61751c1d505443802df2144f784dac9bff0e8692` | 4 / 159        |
+| `UMEBOSHIISAN/xllama` / `diag/c4-dispatch-timing`                                       | `89be43d48852f8823db52e549c5c4d04437dc5df` | 12 / 65        |
+| `UMEBOSHIISAN/xllama` / `feat/d3d12-dispatch-layer`                                     | `83cd7a755928e900e4b9388dbaa71f18d8ed8450` | 1 / 53         |
+| `UMEBOSHIISAN/xllama` / `feat/d3d12-multicolumn-prefill`                                | `773a284d3e697565d7edcf5b2eeb1b869d8e531f` | 10 / 75        |
+| `UMEBOSHIISAN/xllama` / `feat/d3d12-phase-counters`                                     | `9a96551df722255eb930e81781d9e6354c9702b4` | 6 / 105        |
+| `UMEBOSHIISAN/xllama` / `feat/floppylm-training`                                        | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 200        |
+| `UMEBOSHIISAN/xllama` / `fix/idle-loading-bar-animation`                                | `46c939520c8ba37b146b85034fe9dac20ec8c00f` | 1 / 96         |
+| `xdrury-du/xllama-xbox-one` / `codex/ministral3-one-x`                                  | `591209cfac93b203d18ff2ac98be54d6d174b4b7` | 3 / 51         |
+| `xdrury-du/xllama-xbox-one` / `codex/ministral-one-x-experiments`                       | `1591b43c153d9fec1d1e1223d2bb9147b984d8de` | 16 / 51        |
+| `xdrury-du/xllama-xbox-one` / `codex/one-x-gpu-probe`                                   | `dd840091fe4472e1875367dcd15a55b7cd23b5b8` | 4 / 51         |
+| `xdrury-du/xllama-xbox-one` / `codex/xbox-one-cpu-baseline`                             | `af4e5ba762c676526c9461153f85adc9f931486b` | 2 / 51         |
+| `tayhill1/xllama` / `fix/kv-benchmark-settings`                                         | `67d413ba5160fad7519173a8b1ca3d731c66df27` | 1 / 53         |
+| `Chorss/xllama` / `chore/claude-harness`                                                | `8c095c44f215b2e0ef200cba9621875d3f89668d` | 1 / 35         |
+| `Chorss/xllama` / `cursor/decision-models-spike-8b6e`                                   | `61751c1d505443802df2144f784dac9bff0e8692` | 4 / 159        |
+| `Chorss/xllama` / `docs/series-x-app-designation`                                       | `1e68fcd343b6ee6a34c750ff369cb873a099d310` | 5 / 55         |
+| `Chorss/xllama` / `feat/d3d12-bias-add-gpu`                                             | `6ed22c41f99566ba1fa3006539b0f0340e7dcbee` | 8 / 42         |
+| `Chorss/xllama` / `feat/d3d12-multicolumn-prefill`                                      | `773a284d3e697565d7edcf5b2eeb1b869d8e531f` | 10 / 75        |
+| `Chorss/xllama` / `feat/d3d12-perf`                                                     | `d67a8fa93758cd55ee0a4632d18b8ef943e34e95` | 29 / 35        |
+| `Chorss/xllama` / `feat/d3d12-phase-counters`                                           | `9a96551df722255eb930e81781d9e6354c9702b4` | 6 / 105        |
+| `Chorss/xllama` / `feat/d3d12-rope-gpu`                                                 | `de912137c74b26251046791f772ed55f9da17f3c` | 16 / 28        |
+| `Chorss/xllama` / `feat/floppylm-training`                                              | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 200        |
+| `Chorss/xllama` / `feat/session-threads-knob`                                           | `825c3a5ff588bd76dc3d875977797a19b64734fe` | 1 / 65         |
+| `Chorss/xllama` / `fix/idle-loading-bar-animation`                                      | `46c939520c8ba37b146b85034fe9dac20ec8c00f` | 1 / 96         |
+| `EidonLabsInc/xllama` / `main`                                                          | `04a5a5cb76ae3367206847daccb2c4387906ed1a` | 9 / 51         |
+| `vetax-by/xllama` / `codex/ua50-ssd-moe`                                                | `9b155911ca7e1364b659c8386eca9714d5bda8c5` | 56 / 111       |
+| `EgbertJiang/xllama` / `codex/xbox-one-s-compat`                                        | `1e72e2da6fafecc2ef8a5a7a3e23f52746430150` | 1 / 224        |
+| `weiting-tw/xllama` / `ccr-dc7c3963-oookvu`                                             | `c48a6aca6c733db6512afcd5f5018c5e13233509` | 1 / 138        |
+| `weiting-tw/xllama` / `seriesx-validation`                                              | `d42e60157d56ca2a663a70b1255ab4ffc41ce84f` | 2 / 72         |
+| `maxmorrison74/xllama-on-steroids` / `codex/process-compute-admission-macos-build`      | `02ae793efed85b1de7bc0e880aebb966355eaeb2` | 1 / 163        |
+| `maxmorrison74/xllama-on-steroids` / `codex/xllama-on-steroids-branding`                | `b8aad358b1b3f6a790a921a2c3aba38d7b664d57` | 17 / 163       |
+| `maxmorrison74/xllama-on-steroids` / `dependabot/submodules/version-updates-dd6c1a1710` | `ab41616326a785ef41445cc7c0a47b920989992c` | 1 / 163        |
+| `maxmorrison74/xllama-on-steroids` / `feat/floppylm-training`                           | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 200        |
+| `maxmorrison74/xllama-on-steroids` / `feat/moe-xbox-smoke-probe`                        | `5cba82fc1c69d39b6f4331fc43d8c0460b4f7fd9` | 22 / 163       |
+| `maxmorrison74/xllama-on-steroids` / `main`                                             | `574b492b4a158442bfe13e8100ab87286036af8a` | 2 / 163        |
+| `t91012696-glitch/xllama` / `feat/floppylm-training`                                    | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 200        |
+| `t91012696-glitch/xllama` / `main`                                                      | `d6593de281b5b0b0bfbd249ed153512772dc162c` | 1 / 163        |
+| `duranlisandro/xllama_matrix` / `fix/347-run-scoped-logs`                               | `8386256442fa7bdf299f608fc42253693ee3fc96` | 2 / 158        |
+| `duranlisandro/xllama_matrix` / `pr/sse-chat-streaming`                                 | `6add2a55b18e0a28724c6bc88047a9350ebd177d` | 12 / 163       |
+| `http-hadi/xllama` / `feat/d3d12-full`                                                  | `750c20bc3df2637c7a11443c4a4cc038d7125373` | 8 / 186        |
+| `http-hadi/xllama` / `feat/floppylm-training`                                           | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 200        |
+| `http-hadi/xllama` / `gpu-for-all`                                                      | `3aecc96d9a1dd2af58de15e82cdfd30a7c49ae12` | 3 / 186        |
+| `http-hadi/xllama` / `gpu-only-fix`                                                     | `0bded61bb152c252718e2e6d4f056ab716caeff8` | 18 / 186       |
+| `http-hadi/xllama` / `package/d3d12f`                                                   | `0bded61bb152c252718e2e6d4f056ab716caeff8` | 18 / 186       |
+| `http-hadi/xllama` / `probe/no16`                                                       | `750c20bc3df2637c7a11443c4a4cc038d7125373` | 8 / 186        |
+| `http-hadi/xllama` / `probe/warp`                                                       | `33f4ce87651b0d060b2e75e37065a79e87380a2f` | 2 / 186        |
+| `http-hadi/xllama` / `release/d3d12f`                                                   | `750c20bc3df2637c7a11443c4a4cc038d7125373` | 8 / 186        |
+| `bjoern2088/xllama` / `jarvis-fast`                                                     | `6b559031911ee88fddc8e9614787de8f5baa1db5` | 22 / 186       |
+| `bjoern2088/xllama` / `jarvis-snapshot`                                                 | `77b4701c32afbc396100bf70f1bf98685c69130a` | 20 / 186       |
+| `bjoern2088/xllama` / `main`                                                            | `43cbd38b70301fe6308db35af9be657f07624725` | 19 / 186       |
+| `hjotha/xllama-1` / `feat/floppylm-training`                                            | `ba0ebcedb385aca2e9646cec65b3a11fc7b6db89` | 8 / 200        |
+| `SamirCharleston/xllama` / `vision-spike`                                               | `c104faed1ff83d8efbf15908ad644d32d764f67c` | 18 / 228       |
+
+What changed since the passes above:
+
+- **christopherbearman:** `main` moved from `bbf0104` to `96d31a7`.
+  The 11 code commits `99581b3`..`c9e7e6c` (2026-11-24 and 2026-11-25) are
+  under review in [#589](https://github.com/gianlucamazza/xllama/issues/589).
+  One of them, `d330574`, surfaced the LAN API bug filed as
+  [#591](https://github.com/gianlucamazza/xllama/issues/591). `96d31a7`
+  (2026-11-26) is docs and catalogue rows only.
+- **Chorss:** `feat/d3d12-rope-gpu` and `feat/d3d12-perf` moved on
+  2026-11-24 and are under review in
+  [#590](https://github.com/gianlucamazza/xllama/issues/590). Its
+  `feat/d3d12-phase-counters` and `feat/d3d12-multicolumn-prefill` hold
+  only upstream's own commits.
+- **UMEBOSHIISAN:** a fork created on 2026-11-20. Every branch ahead holds
+  only upstream's own commits (D3D12 diagnostic and prefill experiments,
+  shared with Chorss) or the `cursor/decision-models-spike-8b6e` spike. There is
+  no third-party code.
+- **xdrury-du:** a new fork, renamed `xllama-xbox-one`. See
+  [below](#xdrury-du-xbox-one-x).
+- **tayhill1** and **EidonLabsInc:** their branches ahead were merged as
+  [#489](https://github.com/gianlucamazza/xllama/pull/489) and
+  [#491](https://github.com/gianlucamazza/xllama/pull/491). They count as
+  ahead because `main` holds them as squashes.
+- **weiting-tw:** `seriesx-validation` (2026-11-15) adds an independent
+  Series X campaign under `bench/results/2026-11-15-series-x/` with a
+  device receipt, plus a Git Bash fix for the console harness. It was never
+  opened as a pull request, and nothing from it is imported. It would count
+  only through the
+  [Series X acceptance protocol](console-validation-runbook.md#independent-series-x-acceptance-374).
+- **vetax-by:** `codex/ua50-ssd-moe` is at `9b15591`, 56 ahead. It is
+  tracked by the
+  [MoE engineering program](superpowers/plans/2026-11-24-moe-engineering-program.md)
+  and [#479]–[#481], not here.
+
+The other forks are at the commits recorded above, and their verdicts are
+unchanged.
+
+### xdrury-du: Xbox One X
+
+Fork [xllama-xbox-one](https://github.com/xdrury-du/xllama-xbox-one), last
+pushed 2026-11-20. It has four `codex/*` branches:
+
+- `codex/xbox-one-cpu-baseline`: AVX CPU inference profile for the One X.
+- `codex/ministral3-one-x`
+  ([`591209c`](https://github.com/xdrury-du/xllama-xbox-one/commit/591209cfac93b203d18ff2ac98be54d6d174b4b7)):
+  a separate `manifest.xbox-one.json` with Gemma 3 270M and Ministral 3 3B
+  Instruct 2512 Q4_K_M (text only, 2 147 023 008 bytes, `n_ctx` 1024).
+- `codex/one-x-gpu-probe`
+  ([`dd84009`](https://github.com/xdrury-du/xllama-xbox-one/commit/dd840091fe4472e1875367dcd15a55b7cd23b5b8)):
+  a `/v1/diagnostics/gpu` route. It creates a feature level 11_0 D3D12
+  device, rejects a software adapter, runs one FXC-compiled `cs_5_0` FP32
+  64×64 mat-vec and compares every element with a CPU reference. Its own
+  [notes](https://github.com/xdrury-du/xllama-xbox-one/blob/codex/one-x-gpu-probe/docs/xbox-one-gpu-probe.md)
+  say a pass does not validate inference shaders, numerics or speed.
+- `codex/ministral-one-x-experiments`: 16 commits of follow-up experiments.
+
+Console validation of the One X build is marked pending in the fork. No
+result from an Xbox One is published. Not taken, for the same reason as
+[bjoern2088](#bjoern2088-xbox-one-x) and
+[EgbertJiang](#egbertjiang-xbox-one-s): the project does not target Xbox
+One. Reopen if Xbox One becomes a goal, as a separate build lane.
+
+## Distributed research inventory, 2026-11-27
+
+The [distributed program](research/distributed/README.md) enumerated the repository's [public direct forks](https://api.github.com/repos/gianlucamazza/xllama/forks?per_page=100) and their branch lists: 19 forks, 108 branch entries at inspection. The following heads were compared with [bc53c3d](https://github.com/gianlucamazza/xllama/commit/bc53c3d6dfb202db6a14d780643db6f9f262f8ea). This is a desk review of named branches, commit metadata, comparison files and existing qualification records. It did not execute fork binaries or establish the contents of every commit in every fork.
+
+| Fork head                                                                                                                   | Relevance to a distributed experiment                                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [vetax-by, 9b15591](https://github.com/vetax-by/xllama/commit/9b155911ca7e1364b659c8386eca9714d5bda8c5)                     | Local bounded SSD MoE and arithmetic diagnostics on its experiment branch. Reuse the existing Reader/parity/console contribution sequence; the word “worker” on a local branch is insufficient evidence of remote expert execution. |
+| [christopherbearman, 96d31a7](https://github.com/christopherbearman/xllama/commit/96d31a78bd31ef3b0edbeebc8a2adad8b4df7321) | Series X and local D3D12/kernel, client and recurrent-state experience. Review under [#589](https://github.com/gianlucamazza/xllama/issues/589) for per-node controls. A browser frontend does not shard a graph.                   |
+| [Chorss, de91213](https://github.com/Chorss/xllama/commit/de912137c74b26251046791f772ed55f9da17f3c)                         | Per-op timing, RoPE and self-test receipts can help attribute actual worker execution. [#590](https://github.com/gianlucamazza/xllama/issues/590) owns that review.                                                                 |
+| [bjoern2088, 6b55903](https://github.com/bjoern2088/xllama/commit/6b559031911ee88fddc8e9614787de8f5baa1db5)                 | Prefix snapshot/continuation cases can inform local session-affinity and recovery controls. A local snapshot does not establish portable KV migration.                                                                              |
+| [weiting-tw, d42e601](https://github.com/weiting-tw/xllama/commit/d42e60157d56ca2a663a70b1255ab4ffc41ce84f)                 | Independent single-node Series X receipt and a comparison methodology for the heterogeneous reference.                                                                                                                              |
+| [Tommy90Four, 16a58a9](https://github.com/Tommy90Four/xllama/commit/16a58a995ded56bc40e38a9e2234c490681d41b5)               | Default head was an ancestor of the review base, with zero commits ahead.                                                                                                                                                           |
+
+No reviewed head supplied a demonstrated multi-Xbox inference implementation. A discoverable branch with reproducible networked receipts would reopen this search. Existing contributors retain credit and their own issue owners.

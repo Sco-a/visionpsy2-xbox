@@ -1,0 +1,136 @@
+# Exercise the same usage requirements as an application linking the static core.
+add_executable(test-sdk-consumer test_sdk_consumer.cpp)
+target_link_libraries(test-sdk-consumer PRIVATE xllama)
+add_test(NAME test-sdk-consumer COMMAND test-sdk-consumer)
+
+include(FetchContent)
+
+FetchContent_Declare(
+    doctest
+    GIT_REPOSITORY https://github.com/doctest/doctest.git
+    GIT_TAG v2.4.11
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(doctest)
+
+add_executable(xllama-tests
+    test_main.cpp
+    test_cli.cpp
+    test_utf8.cpp
+    test_path.cpp
+    test_bench.cpp
+    test_session.cpp
+    test_kv_store.cpp
+    ../uwp/chat-history.cpp
+    test_chat_history.cpp
+    test_stability_attribution.cpp
+    test_routing_policy.cpp
+    test_cancel_policy.cpp
+    test_sampling.cpp
+    test_decode_loop.cpp
+    test_inference_progress.cpp
+    test_local_knob.cpp
+    test_chat_prompt.cpp
+    test_prompt_budget.cpp
+    test_session_spec.cpp
+    test_api_policy.cpp
+    test_api_sampling.cpp
+    test_http_framing.cpp
+    test_sse.cpp
+    test_stop_filter.cpp
+    test_tool_proposal.cpp
+    test_tool_budget.cpp
+    test_manifest_merge.cpp
+    test_membw.cpp
+    test_diskbw.cpp
+    test_gpubw.cpp
+    test_gpugemv.cpp
+    test_gpustep.cpp
+    test_ggml_d3d12.cpp
+    test_ramceil.cpp
+    test_model_provision.cpp
+    test_model_file_plan.cpp
+    test_moe_resident_operator.cpp
+    test_moe_streaming.cpp
+    test_moe_expert_cache.cpp
+    test_model_write.cpp
+    test_logit_parity.cpp
+    test_tensor_capture.cpp
+    test_training.cpp
+    test_device_train.cpp
+    test_json_utils.cpp
+    test_app_settings.cpp
+    test_model_sampling.cpp
+    test_preference_capture.cpp
+    test_prefix_snapshot.cpp
+    test_context_shift.cpp
+    test_memory_admission.cpp
+    test_granite_hybrid_snapshot.cpp
+    test_personalize.cpp
+    test_api_config.cpp
+    test_api_activity.cpp
+    test_api_discovery.cpp
+    test_api_ollama.cpp
+    test_reasoning_control.cpp
+    test_startup_progress.cpp
+    ../src/bridge/prefix_snapshot.cpp
+    test_session_residency.cpp
+    test_llama_patches.cpp
+    test_thinking_split.cpp
+    test_debug_dashboard.cpp
+    test_compute_admission.cpp
+    test_api_connection.cpp
+    test_api_failure.cpp
+    test_api_pull.cpp
+    test_embedding.cpp
+    test_autopilot.cpp
+    test_model_catalog.cpp
+    test_speculative.cpp
+    test_capture_probe.cpp
+)
+
+target_link_libraries(xllama-tests PRIVATE xllama doctest::doctest)
+
+# Diffusion tests use the vendored nlohmann/json to load golden vectors, and are
+# pointed at the in-repo golden file + CLIP tokenizer assets via compile defs.
+target_include_directories(xllama-tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/vendor)
+target_compile_definitions(xllama-tests PRIVATE
+    PARITY_GOLDEN_BIN="${CMAKE_CURRENT_SOURCE_DIR}/golden/logits-smol-short.bin"
+    LLAMA_TEMPLATES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/models/templates"
+    LLAMA_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../patches"
+    MANIFEST_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../uwp/models/manifest.json")
+
+add_test(NAME xllama-tests COMMAND xllama-tests)
+
+# Inject scripted llama_decode results only into this Linux executable.
+add_executable(test-decode-faults test_main.cpp test_decode_faults.cpp)
+target_link_libraries(test-decode-faults PRIVATE xllama doctest::doctest)
+foreach(symbol llama_decode llama_sampler_sample llama_vocab_is_eog llama_token_to_piece
+               llama_n_batch llama_get_memory llama_memory_seq_pos_max llama_memory_seq_rm
+               llama_synchronize llama_memory_clear llama_set_abort_callback)
+    target_link_options(test-decode-faults PRIVATE "LINKER:--wrap=${symbol}")
+endforeach()
+add_test(NAME test-decode-faults COMMAND test-decode-faults)
+
+# Isolate payload lifetime accounting from the main runner. The CI fixture is a tiny hybrid GGUF.
+add_executable(test-state-restore-memory test_state_restore_memory.cpp)
+target_link_libraries(test-state-restore-memory PRIVATE xllama)
+
+# Keep replacement operator new/delete for allocation-failure tests out of the shared test runner.
+add_executable(test-admission-allocation test_admission_allocation.cpp)
+target_compile_features(test-admission-allocation PRIVATE cxx_std_17)
+target_include_directories(test-admission-allocation PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(test-admission-allocation PRIVATE ggml-base)
+add_test(NAME test-admission-allocation COMMAND test-admission-allocation)
+
+# Invoked by run-cpu-smoke.py with a verified model and an independent oracle.
+add_executable(xllama-cpu-smoke cpu_smoke.cpp)
+target_include_directories(xllama-cpu-smoke PRIVATE ${PROJECT_SOURCE_DIR}/llama.cpp/vendor)
+target_link_libraries(xllama-cpu-smoke PRIVATE xllama)
+
+# run-cpu-smoke.py provides its pinned GGUF for this public Session regression.
+add_executable(test-context-admission test_context_admission.cpp)
+target_link_libraries(test-context-admission PRIVATE xllama)
+target_link_options(test-context-admission PRIVATE "LINKER:--wrap=llama_init_from_model"
+                    "LINKER:--wrap=_ZN6xllama19app_memory_limit_mbEv")

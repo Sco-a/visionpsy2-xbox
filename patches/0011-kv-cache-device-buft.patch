@@ -1,0 +1,35 @@
+xllama: let the backend hand the KV cache a device-local heap.
+
+D3D12_Host is CPU-snooped (custom L0 heap, write-back) and the attention
+kernels reread the whole K/V cache every token, so the reads run at roughly
+0.4x the DEFAULT heap. The D3D12 backend now exposes "xllama_kv_buft" through
+ggml_backend_reg_get_proc_address(); when the d3d12-kv-device.txt knob is on
+it returns a DEFAULT heap created with ALLOW_UNORDERED_ACCESS, which
+SET_ROWS/ROPE write and FLASH_ATTN reads. A backend without the proc (or with
+the knob off) keeps ggml_backend_dev_buffer_type(dev), i.e. today's behavior.
+Runs after 0003; both touch llama-kv-cache.cpp in unrelated regions.
+
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -217,6 +217,21 @@
+             auto * dev = model.dev_layer(il);
+             buft = ggml_backend_dev_buffer_type(dev);
+ 
++            // xllama: the backend may offer a device-local heap for the KV
++            // cache (DEFAULT + UAV). D3D12_Host is CPU-snooped and reads at
++            // roughly 0.4x for the attention kernels, which reread the cache
++            // every token. Null keeps the backend default.
++            if (auto * reg = ggml_backend_dev_backend_reg(dev)) {
++                using kv_buft_fn = ggml_backend_buffer_type_t (*)();
++                auto fn = reinterpret_cast<kv_buft_fn>(
++                    ggml_backend_reg_get_proc_address(reg, "xllama_kv_buft"));
++                if (fn != nullptr) {
++                    if (auto * kv_buft = fn()) {
++                        buft = kv_buft;
++                    }
++                }
++            }
++
+             dev_name = ggml_backend_dev_name(dev);
+         }
+ 

@@ -1,0 +1,27 @@
+diff --git a/tools/mtmd/clip.cpp b/tools/mtmd/clip.cpp
+index 50fb6c4..13950cc 100644
+--- a/tools/mtmd/clip.cpp
++++ b/tools/mtmd/clip.cpp
+@@ -10,6 +10,12 @@
+ #include "ggml-backend.h"
+ #include "gguf.h"
+ 
++#ifdef _WIN32
++// xllama: the mmproj weights are immutable, so the D3D12 backend can place
++// them on the DEFAULT heap instead of the CPU-snooped host heap.
++extern "C" ggml_backend_buffer_type_t xllama_clip_weights_buft(ggml_backend_buffer_type_t fallback);
++#endif
++
+ #include <algorithm>
+ #include <cassert>
+ #include <cmath>
+@@ -3640,6 +3646,9 @@ struct clip_model_loader {
+ 
+             // alloc memory and offload data
+             ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(ctx_clip.backend);
++#ifdef _WIN32
++            buft = xllama_clip_weights_buft(buft);
++#endif
+             ctx_clip.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_clip.ctx_data.get(), buft));
+             ggml_backend_buffer_set_usage(ctx_clip.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+             // read the weight from file

@@ -1,0 +1,196 @@
+cmake_minimum_required(VERSION 3.22)
+project(xllama LANGUAGES CXX C)
+
+# ------------------------------------------------------------------
+# Options
+# ------------------------------------------------------------------
+set(XLLAMA_TARGET "linux" CACHE STRING "Build target: linux or uwp")
+set_property(CACHE XLLAMA_TARGET PROPERTY STRINGS linux uwp)
+
+option(XLLAMA_BUILD_TESTS    "Build unit tests" OFF)
+option(XLLAMA_ENABLE_ASAN    "Enable AddressSanitizer" OFF)
+option(XLLAMA_ENABLE_UBSAN   "Enable UndefinedBehaviourSanitizer" OFF)
+option(XLLAMA_BUILD_PROBES   "Build benchmarking probes (membw, diskbw, gpubw, gpugemv, gpustep, ramceil)" ON)
+
+# ------------------------------------------------------------------
+# Target selection
+# ------------------------------------------------------------------
+if(XLLAMA_TARGET STREQUAL "uwp")
+    message(FATAL_ERROR
+        "XLLAMA_TARGET=uwp is not supported via CMake directly.\n"
+        "UWP packaging requires MSVC and the Windows SDK.\n"
+        "On Windows, run: .\\scripts\\build-uwp.ps1\n"
+        "See docs/uwp-constraints.md for details.")
+endif()
+
+if(NOT XLLAMA_TARGET STREQUAL "linux")
+    message(FATAL_ERROR "Unknown XLLAMA_TARGET '${XLLAMA_TARGET}'. Valid values: linux, uwp.")
+endif()
+
+message(STATUS "xllama: building for target=linux")
+
+# ------------------------------------------------------------------
+# llama.cpp sub-project
+# ------------------------------------------------------------------
+# ISA baseline. The old LLAMA_NATIVE/LLAMA_AVX2/... spellings are inert here:
+# llama.cpp maps deprecated vars only when truthy, and the AVX2/F16C/FMA ones
+# have no GGML_* mapping at all — set the GGML_* vars directly.
+option(XLLAMA_NATIVE_OPT "Tune ggml for the build host CPU (-march=native) instead of portable AVX2" OFF)
+if(XLLAMA_NATIVE_OPT)
+    set(GGML_NATIVE       ON  CACHE BOOL "" FORCE)
+else()
+    set(GGML_NATIVE       OFF CACHE BOOL "" FORCE)
+    set(GGML_AVX2         ON  CACHE BOOL "" FORCE)
+    set(GGML_F16C         ON  CACHE BOOL "" FORCE)
+    set(GGML_FMA          ON  CACHE BOOL "" FORCE)
+endif()
+set(LLAMA_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_EXAMPLES  ON  CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_SERVER    OFF CACHE BOOL "" FORCE)
+# Host tooling (LoRA merge, quantize, …). Subdirectory mode defaults these OFF
+# (LLAMA_STANDALONE=OFF); force ON so scripts/lora-spike can build llama-export-lora.
+set(LLAMA_BUILD_COMMON    ON  CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TOOLS     ON  CACHE BOOL "" FORCE)
+
+# Every build compiles the patched pin (patches/README.md): host tests must run
+# the llama.cpp source the console ships. Configure checks, never applies, so
+# the submodule is only modified by an explicit scripts/apply-llama-patches.sh.
+file(GLOB XLLAMA_LLAMA_PATCHES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/patches/0*-*.patch")
+execute_process(
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/apply-llama-patches.sh" --check
+    RESULT_VARIABLE XLLAMA_PATCH_CHECK
+    OUTPUT_VARIABLE XLLAMA_PATCH_CHECK_OUT
+    ERROR_VARIABLE XLLAMA_PATCH_CHECK_OUT)
+if(NOT XLLAMA_PATCH_CHECK EQUAL 0)
+    message(FATAL_ERROR "${XLLAMA_PATCH_CHECK_OUT}"
+                        "llama.cpp patches are not applied. Run: scripts/apply-llama-patches.sh")
+endif()
+message(STATUS "${XLLAMA_PATCH_CHECK_OUT}")
+
+# Set directory options before creating targets so llama-common, llama and the
+# ggml C/C++ backends receive the same instrumentation as their callers.
+if(XLLAMA_ENABLE_ASAN OR XLLAMA_ENABLE_UBSAN)
+    add_compile_options(-fno-omit-frame-pointer)
+endif()
+if(XLLAMA_ENABLE_ASAN)
+    add_compile_options(-fsanitize=address)
+    add_link_options(-fsanitize=address)
+endif()
+if(XLLAMA_ENABLE_UBSAN)
+    add_compile_options(-fsanitize=undefined)
+    add_link_options(-fsanitize=undefined)
+endif()
+
+add_subdirectory(llama.cpp)
+
+# ------------------------------------------------------------------
+# xllama library (shared between CLI and UWP)
+# ------------------------------------------------------------------
+add_library(xllama STATIC
+    src/bridge/inference.cpp
+    src/bridge/session.cpp
+    src/bridge/prefix_snapshot.cpp
+    src/bridge/embedding.cpp
+    src/bridge/kv_store.cpp
+    src/bridge/bench.cpp
+    src/bridge/platform.cpp
+    src/bridge/path_utils.cpp
+    src/bridge/local_knob.cpp
+    src/bridge/app_settings.cpp
+    src/bridge/model_sampling.cpp
+    src/bridge/utf8_utils.cpp
+    src/bridge/chat_prompt.cpp
+    src/bridge/prompt_budget.cpp
+    src/bridge/memory_admission.cpp
+    src/bridge/api_discovery.cpp
+    src/bridge/api_ollama.cpp
+    src/bridge/reasoning_control.cpp
+    src/bridge/thinking_split.cpp
+    src/bridge/tool_budget.cpp
+    src/bridge/moe_streaming.cpp
+    src/bridge/http_framing.cpp
+    src/bridge/sse.cpp
+    src/bridge/stop_sequence_filter.cpp
+    src/bridge/tool_transcript.cpp
+    src/bridge/tool_request.cpp
+    src/bridge/tool_template.cpp
+    src/bridge/vision_session.cpp
+    src/bridge/cli.cpp
+    src/bridge/training.cpp
+    src/bridge/device_train.cpp
+    src/bridge/preference_capture.cpp
+    src/bridge/personalize.cpp
+    src/bridge/autopilot.cpp
+    src/bridge/capture_probe.cpp
+    src/bridge/d3d12_compute.cpp
+    src/bridge/ggml_d3d12.cpp
+)
+
+# Optional benchmarking probes (membw, diskbw, gpubw, gpugemv, gpustep, ramceil)
+if(XLLAMA_BUILD_PROBES)
+    target_sources(xllama PRIVATE
+        src/bridge/membw.cpp
+        src/bridge/diskbw.cpp
+        src/bridge/gpubw.cpp
+        src/bridge/gpugemv.cpp
+        src/bridge/gpustep.cpp
+        src/bridge/ramceil.cpp
+    )
+endif()
+
+target_compile_features(xllama PUBLIC cxx_std_17)
+
+target_include_directories(xllama PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# The d3d12 ggml backend implements ggml-backend-impl.h, which ggml keeps internal.
+if(WIN32)
+    target_include_directories(xllama PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/ggml/src)
+endif()
+# AOT DXIL blobs for Phase 15 gpubw (#211) / gpugemv (#228); host builds do not link D3D12.
+target_include_directories(xllama PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/generated
+)
+
+# llama-common renders and parses GGUF chat templates for client-side tool
+# proposals. The HTTP server stays off: this is not llama.cpp/tools/server.
+# llama-common is listed first so its references to libllama resolve.
+target_link_libraries(xllama PRIVATE llama-common PUBLIC llama)
+
+target_compile_definitions(xllama PUBLIC
+    XLLAMA_LINUX=1
+    XLLAMA_USE_LLAMA=1
+    XLLAMA_DEVICE_TRAIN=1
+)
+
+# ------------------------------------------------------------------
+# xllama-cli
+# ------------------------------------------------------------------
+add_executable(xllama-cli src/main.cpp)
+
+target_link_libraries(xllama-cli PRIVATE xllama)
+
+target_compile_options(xllama-cli PRIVATE
+    -fno-omit-frame-pointer
+)
+
+set_target_properties(xllama-cli PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ------------------------------------------------------------------
+# Install
+# ------------------------------------------------------------------
+install(TARGETS xllama-cli xllama
+    RUNTIME DESTINATION bin
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+)
+
+# ------------------------------------------------------------------
+# Tests
+# ------------------------------------------------------------------
+if(XLLAMA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+message(STATUS "xllama: xllama-cli target configured — build with: cmake --build . -j")

@@ -1,0 +1,15 @@
+<Project>
+  <!-- Release builds embed debug info in each .obj (/Z7) instead of a shared
+       PDB (/Zi). MSVC compiler caches (sccache/ccache, used by the UWP CI)
+       cannot cache /Zi objects because every TU writes the same PDB; /Z7 makes
+       the output self-contained and cacheable. The linker still produces the
+       usual xllama.pdb from the embedded info, so crash symbols are unchanged.
+
+       Debug keeps the toolset default (/Zi) for edit-and-continue workflows. -->
+  <ItemDefinitionGroup Condition="'$(Configuration)' == 'Release' Or '$(Configuration)' == 'RelWithDebInfo'">
+    <ClCompile>
+      <DebugInformationFormat>OldStyle</DebugInformationFormat>
+    </ClCompile>
+  </ItemDefinitionGroup>
+
+</Project>

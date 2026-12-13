@@ -1,0 +1,165 @@
+# Shared UWP package build (dev or Store SKU). Used by build-uwp.yml so the
+# Store lane can be a separate job gated on workflow_dispatch without
+# duplicating the Windows steps. No local Windows VM required.
+name: build-uwp-package
+description: Restore deps, run build-uwp.ps1, upload MSIX
+inputs:
+  variant:
+    description: "llamacpp | unified"
+    required: true
+  store_sku:
+    description: "XLLAMA_STORE_SKU / AppxManifest.store.xml (true/false)"
+    required: false
+    default: "false"
+  artifact:
+    description: "actions/upload-artifact name"
+    required: true
+  build_revision:
+    description: "MSIX version Revision (usually github.run_number)"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Verify vcxproj source inventory (C7 placeholders and landed TUs)
+      # A missing ClCompile/ClInclude silently vanishes from a UWP build. Every
+      # literal path must exist or carry an Exists() guard; wildcards and $(...)
+      # generated paths are owned by scripts/check-uwp-sources.py instead.
+      shell: bash
+      run: |
+        python - <<'PY'
+        import xml.etree.ElementTree as ET
+        from pathlib import Path
+
+        ns = "{http://schemas.microsoft.com/developer/msbuild/2003}"
+        errors, checked = [], 0
+        for project in ("uwp/xllama.vcxproj", "uwp/llama-common-uwp.vcxproj"):
+            root = ET.parse(project).getroot()
+            for tag in ("ClCompile", "ClInclude"):
+                for item in root.iter(ns + tag):
+                    include = item.get("Include", "")
+                    if not include or "*" in include or "$(" in include:
+                        continue
+                    # The llama.cpp submodule is checked out later in this
+                    # action; check-uwp-sources.py validates those paths after
+                    # the checkout.
+                    if "llama.cpp" in include.replace("\\", "/"):
+                        continue
+                    checked += 1
+                    path = (Path(project).parent / include.replace("\\", "/")).resolve()
+                    if not path.is_file() and "Exists(" not in (item.get("Condition") or ""):
+                        errors.append(f"{project}: {tag} Include={include!r} has no file and no Exists() guard")
+        for error in errors:
+            print(f"::error::{error}")
+        if errors:
+            raise SystemExit(1)
+        print(f"vcxproj source inventory OK: {checked} literal items checked")
+        PY
+
+    - name: Set up compiler cache (sccache)
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+    - name: Prepare sccache cl wrapper
+      # MSBuild's CL task runs CLToolPath\CLToolExe. The wrapper forwards the
+      # real cl.exe through sccache; /Z7 (uwp/Directory.Build.props) makes the
+      # object files self-contained and cacheable across fresh checkouts.
+      shell: pwsh
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (-not (Test-Path $vswhere)) { Write-Error "vswhere.exe not found"; exit 1 }
+        # Pick the NEWEST MSVC toolset, matching the one MSBuild's v143
+        # toolset selects. vswhere -find on cl.exe returned 14.29 first, and a
+        # 14.29 cl against the 14.44 STL headers fails with STL1001.
+        $cl = & $vswhere -latest -find "VC\Tools\MSVC\**\bin\HostX64\x64\cl.exe" |
+              Sort-Object -Descending | Select-Object -First 1
+        if (-not $cl) { Write-Error "cl.exe not found via vswhere"; exit 1 }
+        $scc = $env:SCCACHE_PATH
+        if (-not $scc) { $scc = "sccache.exe" }
+        $dir = Join-Path $env:RUNNER_TEMP "sccache-cl"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        # NOTE: sccache refuses /FU (the UWP target adds the WinRT .winmd even
+        # with CompileAsWinRT=false), so MSVC objects are not cacheable yet. The
+        # NuGet / vendor / DXIL caches still cut the build; revisit the /FU
+        # filter with a wrapper that keeps the compiler path intact.
+        $bat = "@echo off`r`n`"$scc`" `"$cl`" %*`r`n"
+        Set-Content -Path (Join-Path $dir "cl.bat") -Value $bat -Encoding ASCII
+        Write-Host "sccache wrapper: $dir\cl.bat -> $cl"
+        Write-Host "sccache binary:  $scc"
+
+    - name: Checkout llama.cpp submodule + apply AppContainer guards
+      if: inputs.variant == 'llamacpp' || inputs.variant == 'unified'
+      shell: bash
+      run: |
+        git submodule update --init --depth 1 llama.cpp
+        bash scripts/apply-llama-patches.sh
+        python scripts/check-uwp-sources.py
+
+    - name: Cache NuGet packages
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          uwp/packages
+          ~/.nuget/packages
+        key: nuget-${{ runner.os }}-${{ hashFiles('uwp/packages.config') }}
+        restore-keys: |
+          nuget-${{ runner.os }}-
+
+    - name: Restore NuGet packages
+      shell: pwsh
+      working-directory: uwp
+      run: nuget restore packages.config -PackagesDirectory packages -NonInteractive
+
+    - name: Cache D3D12 shader headers
+      id: dxil-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: shaders/generated
+        key: dxil-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1', 'scripts/build-uwp.ps1') }}
+
+    - name: Build UWP package
+      shell: pwsh
+      env:
+        SCCACHE_GHA_ENABLED: "true"
+        SCCACHE_BASEDIRS: ${{ github.workspace }}
+        XLLAMA_CCACHE_CL_DIR: ${{ runner.temp }}\sccache-cl
+        XLLAMA_DXIL_CACHED: ${{ steps.dxil-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+      run: |
+        $buildArgs = @{
+          Configuration = 'Release'
+          Platform      = 'x64'
+          Backend       = $('${{ inputs.variant }}' -eq 'unified' ? 'unified' : '${{ inputs.variant }}')
+          BuildRevision = [int]'${{ inputs.build_revision }}'
+        }
+        if ('${{ inputs.store_sku }}' -eq 'true') {
+          $buildArgs.StoreSku = $true
+        }
+        ./scripts/build-uwp.ps1 @buildArgs
+
+    - name: Fail if a model file is bundled in the MSIX
+      shell: pwsh
+      run: |
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $msix = Get-ChildItem -Recurse -Filter *.msix -Path uwp/AppPackages | Select-Object -First 1
+        if (-not $msix) { Write-Error "no .msix produced under uwp/AppPackages"; exit 1 }
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
+        try {
+          $bad = $zip.Entries | Where-Object {
+            $_.FullName -match '\.(gguf|onnx)$' -or $_.FullName -match '\.onnx\.data$'
+          }
+          if ($bad) {
+            $bad | ForEach-Object { Write-Error "bundled model file: $($_.FullName)" }
+            exit 1
+          }
+          Write-Host "MSIX $($msix.Name) bundles no model files."
+        } finally {
+          $zip.Dispose()
+        }
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: ${{ inputs.artifact }}
+        path: |
+          uwp/AppPackages/**/*.msix
+          uwp/AppPackages/**/*.appx
+          uwp/xllama-test.cer
+        retention-days: 14

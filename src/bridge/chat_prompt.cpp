@@ -1,0 +1,570 @@
+// Copyright (c) 2024 Gianluca Mazza
+// SPDX-License-Identifier: MIT
+
+#include "xllama/chat_prompt.h"
+
+#include "xllama/reasoning_control.h"
+#include "xllama/thinking_split.h"
+#include "xllama/tool_request.h"
+
+#include <algorithm>
+#include <cctype>
+#include <utility>
+
+namespace xllama {
+namespace {
+
+constexpr char kSmolLM3FrozenDate[] = "15 June 2025";
+constexpr auto kThinkOpen = kThinkOpenTag;
+constexpr auto kThinkClose = kThinkCloseTag;
+
+std::string empty_think_block() {
+    return std::string(kThinkOpen) + "\n\n" + std::string(kThinkClose);
+}
+
+std::string to_lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+void ltrim_inplace(std::string& s) {
+    size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i])))
+        ++i;
+    if (i > 0)
+        s.erase(0, i);
+}
+
+bool starts_with(const std::string& s, const std::string& prefix) {
+    return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
+}
+
+// Callers pass catalogue ids ("lfm25-350m"), filenames, or FULL paths (CLI -m).
+// Substring-match only the last path component: directory names must not select
+// a template — a repo/cache dir literally named "xllama" contains "llama" and
+// silently forced the Llama-3 template onto every model under it (LFM2.5 then
+// echoes <|eot_id|> as text instead of answering).
+std::string model_basename(const std::string& model_id) {
+    const size_t sep = model_id.find_last_of("/\\");
+    return sep == std::string::npos ? model_id : model_id.substr(sep + 1);
+}
+
+} // namespace
+
+bool model_is_qwen(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("qwen") != std::string::npos;
+}
+
+bool model_is_qwen3(const std::string& model_id) {
+    // Qwen3 / Qwen3.5 thinking models. Must NOT match Qwen2.5 / Qwen2.5-Coder
+    // (basename "qwen25-coder-1.5b", "Qwen2.5-Coder-…").
+    const std::string b = to_lower(model_basename(model_id));
+    return b.find("qwen3") != std::string::npos || b.find("qwen-3") != std::string::npos;
+}
+
+bool model_is_qwen35(const std::string& model_id) {
+    const std::string b = to_lower(model_basename(model_id));
+    for (const char* tag : {"qwen35", "qwen3.5", "qwen3_5", "qwen-3.5"})
+        if (b.find(tag) != std::string::npos)
+            return true;
+    return false;
+}
+
+bool model_is_gemma(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("gemma") != std::string::npos;
+}
+
+bool model_is_gemma4(const std::string& model_id) {
+    const std::string b = to_lower(model_basename(model_id));
+    return b.find("gemma4") != std::string::npos || b.find("gemma-4") != std::string::npos ||
+           b.find("gemma_4") != std::string::npos;
+}
+
+bool model_is_llama(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("llama") != std::string::npos;
+}
+
+bool model_is_phi(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("phi") != std::string::npos;
+}
+
+bool model_is_granite(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("granite") != std::string::npos;
+}
+
+bool model_is_olmoe(const std::string& model_id) {
+    const std::string b = to_lower(model_basename(model_id));
+    return b.find("olmoe") != std::string::npos || b.find("olmo-e") != std::string::npos ||
+           b.find("olmo_e") != std::string::npos;
+}
+
+bool model_is_smollm3(const std::string& model_id) {
+    const std::string b = to_lower(model_basename(model_id));
+    return b.find("smollm3") != std::string::npos || b.find("smol-lm3") != std::string::npos ||
+           b.find("smol_lm3") != std::string::npos;
+}
+
+bool model_is_smolvlm(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("smolvlm") != std::string::npos;
+}
+
+bool model_is_mistral(const std::string& model_id) {
+    const std::string b = to_lower(model_basename(model_id));
+    return b.find("mistral") != std::string::npos || b.find("ministral") != std::string::npos;
+}
+
+std::string default_system_for(const std::string& model_id, bool coding, bool reasoning) {
+    (void)coding;
+    (void)reasoning;
+    if (model_is_mistral(model_id) && model_is_thinking(model_id))
+        return kMistralReasoningSystem;
+    return kDefaultSystemPrompt;
+}
+
+bool model_is_thinking(const std::string& model_id) {
+    const std::string id = to_lower(model_basename(model_id));
+    // Mistral / Ministral Reasoning reason natively (square THINK blocks).
+    if (model_is_mistral(id) && id.find("reason") != std::string::npos)
+        return true;
+    // Catalogue / file ids like lfm25-1.2b-thinking, LFM2.5-1.2B-Thinking-….
+    if (id.find("thinking") != std::string::npos)
+        return true;
+    // LFM2.5-8B-A1B reasons unconditionally without saying so in its name: the
+    // shipped template emits <think> on every turn, and its `preserve_thinking`
+    // flag governs only whether past turns' CoT is replayed into the history,
+    // not whether the model produces it. Missing this would leak raw CoT into
+    // the UI and — worse — leave KV snapshots enabled on a model that must be
+    // excluded from them, because the saved history is stripped while the KV
+    // holds the full CoT, so the prefix diff can never match (MainPage.cpp).
+    return id.find("a1b") != std::string::npos;
+}
+
+bool model_supports_additive_reasoning(const std::string& model_id) {
+    const std::string id = to_lower(model_basename(model_id));
+    // LFM2.5 1.2B Instruct is the no-switch family C5 steers through the
+    // thinking marker in the prompt. Keep it narrow: the "-thinking" and
+    // "a1b" ids already emit their own reasoning (only the legacy off refusal
+    // applies there), and the small 230M/350M ids do not reason at all.
+    const bool lfm =
+        id.find("lfm25") != std::string::npos || id.find("lfm2.5") != std::string::npos;
+    const bool small = id.find("1.2b") != std::string::npos || id.find("1_2b") != std::string::npos;
+    return lfm && small && id.find("instruct") != std::string::npos && !model_is_thinking(model_id);
+}
+
+bool model_is_minicpm5(const std::string& model_id) {
+    // Deliberately NOT folded into qwen_no_think_gen_suffix: that function is
+    // named for the family whose template it reproduces, and MiniCPM5 needs the
+    // same prefill for its own reason. general.architecture is `llama` here, so
+    // the id must never be spelled with "llama" — that would force the Llama-3
+    // renderer and echo <|eot_id|> as text.
+    return to_lower(model_basename(model_id)).find("minicpm5") != std::string::npos;
+}
+
+std::string qwen_no_think_gen_suffix(const std::string& model_id) {
+    // Only Qwen3.x uses the enable_thinking=false empty-<think> prefill.
+    // Applying it to Qwen2.5-Coder injects alien special tokens into ChatML.
+    // Thinking models must NOT get this suffix either (they produce real CoT).
+    if (!model_is_qwen3(model_id) || model_is_thinking(model_id))
+        return {};
+    return empty_think_block() + "\n\n";
+}
+
+std::string strip_empty_thinking_tags(std::string text) {
+    const std::string kEmpty = empty_think_block();
+    const std::string kEmptySq = "[THINK][/THINK]";
+    ltrim_inplace(text);
+    for (;;) {
+        if (starts_with(text, kEmpty)) {
+            text.erase(0, kEmpty.size());
+            ltrim_inplace(text);
+        } else if (starts_with(text, kEmptySq)) {
+            text.erase(0, kEmptySq.size());
+            ltrim_inplace(text);
+        } else {
+            break;
+        }
+    }
+    return text;
+}
+
+std::string strip_thinking_blocks(std::string text) {
+    return split_thinking(text).content;
+}
+
+bool apply_stop_sequences(std::string& output, const std::vector<std::string>& stops) {
+    for (const std::string& stop : stops) {
+        if (!stop.empty() && output.size() >= stop.size() &&
+            output.compare(output.size() - stop.size(), stop.size(), stop) == 0) {
+            output.erase(output.size() - stop.size());
+            return true;
+        }
+    }
+    return false;
+}
+
+ChatFormat chat_format_for(const std::string& model_id) {
+    return chat_format_for(model_id, model_is_thinking(model_id));
+}
+
+ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
+    ChatFormat f;
+    // Gemma / Llama-3 / Phi-3 / Granite before the ChatML default. Substrings do
+    // not collide with smollm2 / lfm2 / qwen ids. Granite file names often carry
+    // a runtime tag ("-ollama", "-llamacpp"), so "llama"/"phi" yield to it. BOS is added by the
+    // tokenizer (add_bos) for Gemma and Llama-3 GGUF — not emitted in the template string.
+    if (model_is_gemma4(model_id)) {
+        // Gemma 4 canonical template: new turn tokens and a dedicated system
+        // turn. Thinking stays off, so generation starts at the model header.
+        f.kind = ChatFormatKind::Gemma;
+        f.turn_open = "<|turn>";
+        f.turn_close = "<turn|>\n";
+        f.role_sep = "\n";
+        f.user_tag = "user";
+        f.assistant_tag = "model";
+        f.system_tag = "system";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<turn|>"};
+        f.gen_suffix = {};
+    } else if (model_is_gemma(model_id)) {
+        f.kind = ChatFormatKind::Gemma;
+        f.turn_open = "<start_of_turn>";
+        f.turn_close = "<end_of_turn>\n";
+        f.role_sep = "\n";
+        f.user_tag = "user";
+        f.assistant_tag = "model";
+        f.system_tag = "";
+        f.system_sep = "\n\n";
+        f.system_style = SystemStyle::MergeIntoFirstUser;
+        f.stop_sequences = {"<end_of_turn>"};
+        f.gen_suffix = {};
+    } else if (model_is_llama(model_id) && !model_is_granite(model_id) &&
+               !model_is_olmoe(model_id)) {
+        // Meta Llama-3 / 3.1 / 3.2 instruct template.
+        f.kind = ChatFormatKind::Llama3;
+        f.turn_open = "<|start_header_id|>";
+        f.turn_close = "<|eot_id|>";
+        f.role_sep = "<|end_header_id|>\n\n";
+        f.user_tag = "user";
+        f.assistant_tag = "assistant";
+        f.system_tag = "system";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<|eot_id|>"};
+        f.gen_suffix = {};
+    } else if (model_is_phi(model_id) && !model_is_granite(model_id) && !model_is_olmoe(model_id)) {
+        // Microsoft Phi-3 / 3.5 instruct: <|role|>\n content <|end|>\n
+        f.kind = ChatFormatKind::Phi3;
+        f.turn_open = "<|";
+        f.turn_close = "<|end|>\n";
+        f.role_sep = "|>\n";
+        f.user_tag = "user";
+        f.assistant_tag = "assistant";
+        f.system_tag = "system";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<|end|>"};
+        f.gen_suffix = {};
+    } else if (model_is_granite(model_id)) {
+        // IBM Granite 4.x instruct (chat_template.jinja): dedicated system
+        // turn, no extra space after <|end_of_role|>, generation header has
+        // no closer. Same tokens as Granite 3.x instruct. Built once so #521
+        // (dense 4.2-3B) reuses this branch.
+        f.kind = ChatFormatKind::Granite;
+        f.turn_open = "<|start_of_role|>";
+        f.turn_close = "<|end_of_text|>\n";
+        f.role_sep = "<|end_of_role|>";
+        f.user_tag = "user";
+        f.assistant_tag = "assistant";
+        f.system_tag = "system";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<|end_of_text|>"};
+        f.gen_suffix = {};
+    } else if (model_is_olmoe(model_id)) {
+        f.kind = ChatFormatKind::Olmoe;
+        f.turn_open = "<|";
+        f.turn_close = "\n";
+        f.assistant_turn_close = "<|endoftext|>\n";
+        f.role_sep = "|>\n";
+        f.user_tag = "user";
+        f.assistant_tag = "assistant";
+        f.system_tag = "system";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.bos = "<|endoftext|>";
+        f.stop_sequences = {"<|endoftext|>"};
+        f.gen_suffix = {};
+    } else if (model_is_smollm3(model_id)) {
+        f.kind = ChatFormatKind::SmolLM3;
+        f.turn_open = "<|im_start|>";
+        f.turn_close = "<|im_end|>\n";
+        f.role_sep = "\n";
+        f.user_tag = "user";
+        f.assistant_tag = "assistant";
+        f.system_tag = "system";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<|im_end|>"};
+        // The template's /no_think mode prefills an empty think block in the
+        // generation prompt and in every past assistant turn; /think has
+        // neither (render_system_prefix names the mode).
+        f.gen_suffix = thinking ? "" : "<think>\n\n</think>\n";
+        f.gen_suffix_in_history = !thinking;
+        f.strip_thinking_content = thinking;
+    } else if (model_is_smolvlm(model_id)) {
+        // SmolVLM (SmolLM2 135M + SigLIP): llama.cpp LLM_CHAT_TEMPLATE_SMOLVLM.
+        // <|im_start|> is the BOS, roles are "User: "/"Assistant: ", turns close
+        // with <end_of_utterance>, and generation starts at a bare "Assistant:".
+        // render_prompt special-cases the two spaces so the header stays bare.
+        f.kind = ChatFormatKind::SmolVLM;
+        f.bos = "<|im_start|>";
+        f.turn_open = "";
+        f.turn_close = "<end_of_utterance>\n";
+        f.role_sep = "";
+        f.user_tag = "User: ";
+        f.assistant_tag = "Assistant:";
+        f.system_tag = "";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<end_of_utterance>"};
+        f.gen_suffix = {};
+    } else if (model_is_mistral(model_id)) {
+        // Mistral / Ministral 3 chat_template.jinja: BOS from the tokenizer,
+        // [SYSTEM_PROMPT]…[/SYSTEM_PROMPT] (only when a system is present; the
+        // caller passes the reasoning instruction for the empty case),
+        // [INST]…[/INST] user turns, an assistant turn closed by EOS, and a
+        // generation prompt that ends at [/INST]. Reasoning is the square
+        // THINK block the model emits itself.
+        f.kind = ChatFormatKind::Mistral;
+        f.turn_open = "";
+        f.turn_close = "";
+        f.assistant_turn_close = "</s>";
+        f.role_sep = "";
+        f.user_tag = "";
+        f.assistant_tag = "";
+        f.system_tag = "";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"</s>"};
+        // Only the Reasoning variant uses the square [THINK] block. The
+        // Instruct model shares the [SYSTEM_PROMPT]/[INST] turns but has no
+        // thinking format: no preserved tags, no prefill, no split.
+        if (model_is_thinking(model_id)) {
+            f.reasoning_open_tag = "[THINK]";
+            f.reasoning_close_tag = "[/THINK]";
+            f.preserved_tokens = {"[THINK]", "[/THINK]"};
+            // The official SYSTEM_PROMPT.txt asks the model to emit the
+            // opener itself; the generation prompt ends at [/INST].
+            if (!thinking)
+                f.gen_suffix = "[THINK][/THINK]\n\n";
+            f.strip_thinking_content = true;
+        }
+    } else {
+        f.kind = ChatFormatKind::ChatML;
+        f.turn_open = "<|im_start|>";
+        f.turn_close = "<|im_end|>\n";
+        f.role_sep = "\n";
+        f.user_tag = "user";
+        f.assistant_tag = "assistant";
+        f.system_tag = "system";
+        f.system_sep = "";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<|im_end|>"};
+        // |thinking| is the decision the tool path renders too (#655, #648):
+        // the no-think prefill only when it is off. With it on, the Qwen3.5
+        // and MiniCPM5 templates open <think> in the prompt; Qwen3 leaves it
+        // to the model.
+        const bool minicpm5 = model_is_minicpm5(model_id);
+        if (!thinking && (minicpm5 || model_is_qwen3(model_id))) {
+            f.gen_suffix = empty_think_block() + "\n\n";
+        } else if (thinking && (minicpm5 || model_is_qwen35(model_id))) {
+            f.gen_suffix = std::string(kThinkOpen) + "\n";
+            f.reasoning_opened = true;
+        }
+        f.bos = minicpm5 ? "<s>" : "";
+        f.strip_thinking_content = thinking;
+    }
+    return f;
+}
+
+ChatFormat chat_format_for_decision(const std::string& model_id,
+                                    const ReasoningDecision& decision) {
+    // Additive path: a caller that still passes only a bool (or a model with no
+    // declaration) gets exactly the historical template.
+    if (!model_supports_additive_reasoning(model_id) || decision.budget == kReasoningBudgetUnset)
+        return chat_format_for(model_id, decision.thinking);
+
+    ChatFormat f = chat_format_for(model_id, /*thinking=*/false);
+    if (!decision.thinking || decision.budget == kReasoningBudgetOff) {
+        // Prefill a closed thinking marker: the model must answer directly, so
+        // no reasoning leaks into the user-visible content.
+        f.gen_suffix = empty_think_block() + "\n\n";
+    } else {
+        // Prefill the open marker: the reply starts inside the thinking phase,
+        // so split_output/counters see it the same way they see Qwen3.5's. The
+        // token cap is enforced downstream by reasoning_budget_reached.
+        f.gen_suffix = std::string(kThinkOpen) + "\n";
+        f.reasoning_opened = true;
+        f.strip_thinking_content = true;
+    }
+    return f;
+}
+
+std::string ChatFormat::render_system_prefix(const std::string& system) const {
+    // Must stay byte-identical to what render_prompt emits before the first
+    // user turn — a context shift pins exactly this many tokens (#169).
+    // bos belongs here rather than in render_prompt: this is the one function
+    // both the prompt and the #169 pinned head go through, so a template BOS
+    // cannot be counted by one and missed by the other.
+    if (kind == ChatFormatKind::Mistral) {
+        // The Mistral Jinja emits [SYSTEM_PROMPT]…[/SYSTEM_PROMPT] only when a
+        // system message is present. The caller passes the reasoning
+        // instruction for the empty-system case, so it is always present.
+        if (system.empty())
+            return {};
+        return std::string("[SYSTEM_PROMPT]") + system + "[/SYSTEM_PROMPT]";
+    }
+    if (kind == ChatFormatKind::SmolLM3) {
+        std::string instructions = system;
+        for (const std::string flag : {"/no_think", "/think", "/system_override"}) {
+            size_t pos = 0;
+            while ((pos = instructions.find(flag, pos)) != std::string::npos)
+                instructions.erase(pos, flag.size());
+        }
+        while (!instructions.empty() &&
+               std::isspace(static_cast<unsigned char>(instructions.back())))
+            instructions.pop_back();
+        if (instructions.empty())
+            instructions = "You are a helpful AI assistant named SmolLM, trained by Hugging Face.";
+        return turn_open + system_tag + role_sep +
+               "## Metadata\n\n"
+               "Knowledge Cutoff Date: June 2025\nToday Date: " +
+               kSmolLM3FrozenDate +
+               "\nReasoning Mode: " + (strip_thinking_content ? "/think" : "/no_think") +
+               "\n\n## Custom Instructions\n\n" + instructions + "\n\n" + turn_close;
+    }
+    if (kind == ChatFormatKind::SmolVLM) {
+        // "<|im_start|>" is the BOS. The GGUF's own Jinja template has no
+        // system turn: a system string here becomes leading text inside the
+        // first User turn and measurably derails image questions, so drop it.
+        (void)system;
+        return bos;
+    }
+    if (system_style == SystemStyle::DedicatedTurn)
+        return bos + turn_open + system_tag + role_sep + system + turn_close;
+    return bos;
+}
+
+std::string ChatFormat::render_prompt(const std::string& system,
+                                      const std::vector<ChatTurn>& history,
+                                      const std::string& final_user) const {
+    // System: dedicated turn (ChatML / Llama-3 / Gemma 4 / Granite, emitted
+    // unconditionally — an empty `system` still produces an empty system turn;
+    // IBM's Granite jinja would insert a default message instead. CLI, GUI, and
+    // the LAN API always pass kDefaultSystemPrompt or the coding default today)
+    // or merged into the first user turn (Gemma 3).
+    std::string p = render_system_prefix(system);
+
+    if (kind == ChatFormatKind::Mistral) {
+        // The prefix already emitted [SYSTEM_PROMPT]…[/SYSTEM_PROMPT] when a
+        // system is present (the reasoning instruction for the empty case).
+        // Then [INST]user[/INST] per turn; the assistant turn carries the
+        // reasoning block and closes with EOS; generation starts after
+        // [/INST].
+        for (const ChatTurn& t : history) {
+            p += "[INST]" + t.user + "[/INST]";
+            p += t.assistant + assistant_close();
+        }
+        p += "[INST]" + final_user + "[/INST]" + gen_suffix;
+        return p;
+    }
+
+    if (kind == ChatFormatKind::SmolVLM) {
+        // SmolVLM golden (llama-chat.cpp SMOLVLM): no per-turn open token; the
+        // user/assistant labels carry the space and the generation header is a
+        // bare "Assistant:". The GGUF template drops the space after "User:"
+        // when the turn starts with an image (the only ordering SmolVLM was
+        // trained on), so an image-first turn is "User:<marker>…".
+        for (const ChatTurn& t : history) {
+            p += "User: " + t.user + turn_close;
+            p += "Assistant: " + t.assistant + turn_close;
+        }
+        const bool image_first = final_user.rfind(kChatImageMarker, 0) == 0;
+        p += image_first ? "User:" : "User: ";
+        p += final_user + turn_close + assistant_tag;
+        return p;
+    }
+
+    bool sys_pending = (system_style == SystemStyle::MergeIntoFirstUser) && !system.empty();
+    auto user_content = [&](const std::string& u) -> std::string {
+        if (sys_pending) {
+            sys_pending = false;
+            return system + system_sep + u;
+        }
+        return u;
+    };
+
+    for (const ChatTurn& t : history) {
+        p += turn_open + user_tag + role_sep + user_content(t.user) + turn_close;
+        // History assistant turns use assistant_close() (OLMoE ends those
+        // turns with the end-of-text token). They also carry gen_suffix when
+        // gen_suffix_in_history is set (SmolLM3 puts its empty-think block
+        // there, and the KV cache already holds it).
+        p += turn_open + assistant_tag + role_sep + (gen_suffix_in_history ? gen_suffix : "") +
+             t.assistant + assistant_close();
+    }
+
+    p += turn_open + user_tag + role_sep + user_content(final_user) + turn_close;
+    p += turn_open + assistant_tag + role_sep + gen_suffix;
+    return p;
+}
+
+std::string ChatFormat::render_delta(const std::string& user, bool prev_ended_with_stop) const {
+    if (kind == ChatFormatKind::Mistral) {
+        // The previous assistant turn is already in the KV (closed by EOS when
+        // it stopped on the stop token; otherwise close it now). The new user
+        // turn opens with [INST] and generation starts after [/INST].
+        std::string d = prev_ended_with_stop ? "" : assistant_close();
+        return d + "[INST]" + user + "[/INST]" + gen_suffix;
+    }
+    // The reused KV already holds the previous assistant tokens. If generation
+    // stopped on the stop token, that token is in the KV — emit only any trailing
+    // glue of assistant_close() beyond the stop (ChatML/Gemma: "\n"; Llama-3: empty).
+    // Otherwise close the turn with the full assistant_close().
+    std::string d;
+    if (prev_ended_with_stop) {
+        if (!stop_sequences.empty() && !stop_sequences.front().empty() &&
+            assistant_close().compare(0, stop_sequences.front().size(), stop_sequences.front()) ==
+                0) {
+            d = assistant_close().substr(stop_sequences.front().size());
+        } else {
+            d = "\n"; // defensive fallback for misconfigured formats
+        }
+    } else {
+        d = assistant_close();
+    }
+    d += turn_open + user_tag + role_sep + user + turn_close;
+    d += turn_open + assistant_tag + role_sep + gen_suffix;
+    return d;
+}
+
+std::string ChatFormat::postprocess_output(std::string text) const {
+    return split_output(std::move(text)).content;
+}
+
+ThinkingSplit ChatFormat::split_output(std::string text) const {
+    ThinkingSplit out;
+    if (strip_thinking_content) {
+        // After an opened block the reply starts inside it, and one cut off
+        // mid-thought has no closer either: split it as the model saw it.
+        text.insert(0, reasoning_prefill());
+        out = split_thinking(text);
+        text = std::move(out.content);
+    }
+    out.content = strip_empty_thinking_tags(std::move(text));
+    return out;
+}
+
+} // namespace xllama

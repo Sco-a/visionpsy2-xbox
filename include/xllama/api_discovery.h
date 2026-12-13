@@ -1,0 +1,178 @@
+// Copyright (c) 2024 Gianluca Mazza
+// SPDX-License-Identifier: MIT
+//
+// What the LAN API tells a client before it sends a request: GET /health
+// (build version, contract version, the routes this build serves) and the
+// per-model fields of GET /v1/models (context, kind, role, capabilities), and
+// GET /api/catalog (the trusted catalogue a client may download from).
+// WinRT-free so the shapes are host-tested; uwp/api-server.cpp fills the
+// values from the package identity and the catalogue.
+#pragma once
+
+#include "xllama/model_sampling.h"
+
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace xllama {
+
+// ---------------------------------------------------------------------------
+// C1/C5 reasoning budget contract (r60 §5.4). C5 owns ReasoningDecision in
+// reasoning_control.h; C1 does not duplicate or modify it. C5 must add a
+// `budget` to that decision where:
+//
+//   off = 0, low = 512, medium = 2048, high = unlimited (-1).
+//
+// C1 keeps using the on/off `thinking` bit today and reports the four levels
+// below through /props so clients can discover the mapping. When C5 lands the
+// budget, the chat handler should pass it to the generation params; the
+// on/off wire contract (reasoning_effort / enable_thinking -> 400 when the
+// model cannot switch) must not change.
+// ---------------------------------------------------------------------------
+
+// Pithos-shaped timings, additive to OpenAI's `usage`: the cached prompt
+// tokens, the tokens actually prefilled, and decode counts/rates. WinRT-free.
+struct ApiTimings {
+    int cache_n = 0;
+    int prompt_n = 0;
+    double prompt_ms = 0.0;
+    int predicted_n = 0;
+    double predicted_ms = 0.0;
+};
+
+inline std::string api_timings_json(const ApiTimings& t) {
+    const auto fixed = [](double v) {
+        if (!std::isfinite(v) || v < 0)
+            v = 0;
+        char buf[64];
+        const auto res = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed, 3);
+        if (res.ec != std::errc{})
+            return std::string("0.000");
+        return std::string(buf, res.ptr);
+    };
+    const auto rate = [&](int n, double ms) {
+        return fixed(ms > 0 ? static_cast<double>(n) * 1000.0 / ms : 0.0);
+    };
+    return "{\"cache_n\":" + std::to_string(t.cache_n) +
+           ",\"prompt_n\":" + std::to_string(t.prompt_n) + ",\"prompt_ms\":" + fixed(t.prompt_ms) +
+           ",\"prompt_per_second\":" + rate(t.prompt_n, t.prompt_ms) +
+           ",\"predicted_n\":" + std::to_string(t.predicted_n) +
+           ",\"predicted_ms\":" + fixed(t.predicted_ms) +
+           ",\"predicted_per_second\":" + rate(t.predicted_n, t.predicted_ms) + "}";
+}
+
+// /props.reasoning.levels: the budgets C5 will honour, spelled out here as
+// discovery data only. Unbounded high is -1, never a huge finite number.
+inline std::string_view api_reasoning_levels_json() noexcept {
+    return "[{\"name\":\"off\",\"budget\":0},{\"name\":\"low\",\"budget\":512},"
+           "{\"name\":\"medium\",\"budget\":2048},{\"name\":\"high\",\"budget\":-1}]";
+}
+
+// Bumped when a documented response shape or status mapping changes in a way
+// a client must branch on (docs/api-endpoint.md, Discovery).
+inline constexpr int kApiContractVersion = 1;
+
+// Routes and response features this build serves.
+struct ApiCapabilities {
+    bool tools = false;             // tool proposals on /v1/chat/completions
+    bool tools_stream = false;      // the same, with "stream": true
+    bool embeddings = false;        // /api/embed, /api/embeddings, /v1/embeddings
+    bool images = false;            // /v1/images/generations (diffusion)
+    bool vision = false;            // image_url parts on /v1/chat/completions (mtmd)
+    bool pull = false;              // /api/pull
+    bool preferences = false;       // /v1/preferences
+    bool training_status = false;   // /v1/training/status
+    bool reasoning_content = false; // message.reasoning_content on chat replies
+    bool reasoning_tokens = false;  // usage.completion_tokens_details.reasoning_tokens
+    bool cached_tokens = false;     // usage.prompt_tokens_details.cached_tokens
+    bool model_sampling = false;    // /v1/models "sampling"; omitted fields take it
+    bool ollama_chat = false;       // native /api/chat and /api/generate (api_ollama.h)
+    bool ollama_keep_alive = false; // keep_alive preload, lease and unload; GET /api/ps
+    bool chat_context = false;      // options.num_ctx on chat requests (reduction only)
+    bool reasoning_control = false; // reasoning_effort / enable_thinking / think (#648)
+    bool catalog = false;           // /api/catalog
+};
+
+// The capabilities of the compiled build: GGUF paths need XLLAMA_USE_LLAMA,
+// images need the ORT diffusion pipeline (XLLAMA_USE_ORT).
+ApiCapabilities build_api_capabilities();
+
+// The llama.cpp commit this build compiles (common/build-info.h); empty
+// without XLLAMA_USE_LLAMA. Only the commit: the build number counts the
+// submodule's history, and a shallow checkout (CI) has one commit, so
+// llama_build_info() reads "b1-<commit>" whatever the pin.
+std::string build_llama_cpp();
+
+// {"status":"ok","service":"xllama","version":…,"api":…,"capabilities":{…},
+//  "sampling":[…],"runtime":{"llama_cpp":…,"patches":[…]}}. The first two
+// fields are the original body and stay first. "images" is diffusion image
+// generation; "vision" is image input on chat (mtmd). "sampling" lists the
+// chat fields of api_sampling.h (#609). "runtime" (#611) names the llama.cpp
+// pin and the patches applied to it (llama_patches.h); it is left out when
+// |llama_cpp| is empty (a build without llama.cpp).
+std::string health_json(const std::string& version, const ApiCapabilities& caps,
+                        const std::string& llama_cpp);
+
+struct ModelInfo {
+    std::string id;
+    std::string display;            // catalogue display name; empty when not catalogued
+    std::string kind;               // "gguf", "ort-genai" or "diffusion"; empty when unknown
+    std::string role;               // catalogue role ("", "coding", "embedding")
+    int n_ctx = 0;                  // context the session uses (resident one, else catalogue)
+    bool active = false;            // the resident session's model
+    bool tools = false;             // its chat template renders a tool schema
+    bool reasoning = false;         // reasons by default (model_is_thinking)
+    bool reasoning_control = false; // a request may switch it (model_supports_reasoning_control)
+    bool embedding = false;
+    bool vision = false;      // accepts image_url parts (has a vision projector)
+    bool ollama_chat = false; // /api/chat and /api/generate serve it (ollama_chat_model)
+    // The sampling a request that sets none of the fields gets, and where each
+    // value came from (model_sampling.h). Written for chat models only.
+    bool has_sampling = false;
+    ResolvedSampling sampling;
+};
+
+// OpenAI {"object":"list","data":[…]}: id/object/created/owned_by first,
+// then xllama's non-standard fields (clients ignore unknown keys). A chat
+// model's "sampling" is {"temperature":…,"top_p":…,"top_k":…,
+// "repetition_penalty":…,"source":{<field>:"default"|"model"}}.
+std::string models_list_json(const std::vector<ModelInfo>& models, std::int64_t created);
+
+// GET /api/catalog lists a bundled catalogue entry unless its id is withdrawn
+// (withdrawn_models.h) or it is a diffusion asset, which the image dialog owns
+// and /api/pull never fetches.
+bool catalog_lists_entry(const std::string& id, const std::string& kind);
+
+// One entry of the package's trusted catalogue. /v1/models stays "servable"
+// (on the console now); /api/catalog is "downloadable".
+struct CatalogEntryInfo {
+    std::string id;
+    std::string display;
+    std::string kind;             // "gguf" or "ort-genai"
+    std::string role;             // catalogue role ("", "coding", "embedding")
+    int n_ctx = 0;                // what a session of this entry opens with (catalogue_n_ctx)
+    std::uint64_t size_bytes = 0; // sum of files[].approx_bytes; 0 when unknown
+    bool installed = false;       // /v1/models lists it
+    bool pullable = false;        // POST /api/pull passes its catalogue checks
+    bool reasoning = false;       // model_is_thinking(id)
+    bool embedding = false;       // role_is_embedding(role)
+    bool vision = false;          // has a vision projector (mmproj)
+    // Chat models only, as in ModelInfo: the sampling a request that sets
+    // none of the fields gets once the model is installed.
+    bool has_sampling = false;
+    ResolvedSampling sampling;
+};
+
+// {"object":"list","data":[{"id":…,"display":…,"kind":…,"role":…,"n_ctx":…,
+//  "size_bytes":…,"installed":…,"pullable":…,"sampling":{…},
+//  "capabilities":{"reasoning":…,"embedding":…}}]}. "sampling" has the
+// /v1/models shape and is absent for an embedding model. "capabilities" holds
+// only what is known without the file: no "tools", which reads the GGUF.
+std::string catalog_json(const std::vector<CatalogEntryInfo>& entries);
+
+} // namespace xllama

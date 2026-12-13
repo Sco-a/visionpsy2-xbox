@@ -1,0 +1,29 @@
+version: 2
+updates:
+  # GitHub Actions used by the CI workflows (checkout, upload-artifact, …).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Vendored llama.cpp submodule. Version bumps are ignored (pinned by
+  # owner decision below). Review any bump carefully: it can shift GGUF
+  # loader behaviour.
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
+    # Pinned at d812350 by owner decision 2026-10-24; bump only with explicit owner approval (see #349, #356).
+    ignore:
+      - dependency-name: llama.cpp
+    groups:
+      version-updates:
+        applies-to: version-updates
+        patterns: ['*']
