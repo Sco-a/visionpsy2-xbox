@@ -1284,7 +1284,6 @@ struct Gpu {
     // the matching knob is on. Contract: t0 = packed dense inputs in g.xq,
     // u0 = dst (scores + K snapshots), b0 = 16 constants (fa_c in Op).
     ComPtr<ID3D12PipelineState> pso_gdn_decode, pso_gdn_prefill;
-    int gdn_g_param = -1, gdn_beta_param = -1, gdn_state_param = -1; // root-param idx (t3/t4/t5)
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
         pso_concat;
@@ -1751,8 +1750,7 @@ bool gdn_decode_shape_ok(const ggml_tensor* node) {
         return false;
     if (v->ne[1] * v->ne[3] > kD3d12MaxGroups)
         return false;
-    return static_cast<std::int32_t>(node->op_params[0]) >=
-           1; // K: snapshot slots, slot 0 only here
+    return ggml_get_op_params_i32(node, 0) >= 1; // K: snapshot slots, slot 0 only here
 }
 
 // supports_op runs before the scheduler allocates the tensors, so the shape
@@ -4686,6 +4684,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_SOFT_MAX:
         case GGML_OP_GLU:
         case GGML_OP_FLASH_ATTN_EXT:
+        case GGML_OP_GATED_DELTA_NET:
         case GGML_OP_SET_ROWS:
         case GGML_OP_CPY:
         case GGML_OP_CONT:
