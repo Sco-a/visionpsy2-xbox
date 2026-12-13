@@ -155,9 +155,6 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mul_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_ssm_conv_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_ssm_conv_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_ssm_conv_f32.hlsl" -Symbol "kGgmlD3d12SsmConvF32Dxil"
-Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_decode_f32.hlsl") `
-    -Out (Join-Path $Generated "ggml_d3d12_gdn_decode_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_gdn_decode_f32.hlsl" -Symbol "kGgmlD3d12GdnDecodeF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k.hlsl" -Symbol "kGgmlD3d12GemmQ4KDxil"
