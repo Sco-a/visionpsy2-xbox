@@ -99,6 +99,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_mul_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_ssm_conv_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_ssm_conv_f32_dxil.h" \
 	"shaders/ggml_d3d12_ssm_conv_f32.hlsl" "kGgmlD3d12SsmConvF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_f32_dxil.h" \
+	"shaders/ggml_d3d12_gdn_prefill_f32.hlsl" "kGgmlD3d12GdnPrefillF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k.hlsl" "kGgmlD3d12GemmQ4KDxil"

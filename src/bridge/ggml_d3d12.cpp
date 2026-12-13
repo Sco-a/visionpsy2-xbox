@@ -1046,6 +1046,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_shortconv_fused_f32_dxil.h"
             #include "ggml_d3d12_shortconv_state_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gdn_prefill_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_GDN_PREFILL 1
+            #include "ggml_d3d12_gdn_prefill_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_layernorm_f32_dxil.h") &&                       \
                           __has_include(                                              \
                               "ggml_d3d12_gelu_f32_dxil.h") &&                        \
@@ -1273,6 +1277,14 @@ struct Gpu {
     bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false, set_rows_q8_ready = false;
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
     bool shortconv_fused = false, shortconv_fused_ready = false;
+    // GDN prefill (d3d12-gdn-prefill.txt): chunkwise WY kernel. The U scratch
+    // holds one 64x128 delta block per workgroup; admission bounds the
+    // workgroup count to the fixed allocation (64 workgroups = 2 MiB).
+    ComPtr<ID3D12PipelineState> pso_gdn_prefill;
+    ComPtr<ID3D12Resource> gdn_scratch;
+    D3D12_GPU_VIRTUAL_ADDRESS gdn_scratch_va = 0;
+    bool gdn_prefill = false, gdn_prefill_ready = false;
+    int gdn_k_param = -1, gdn_g_param = -1, gdn_beta_param = -1; // t2/t3/t4 root indices
     bool flash_attn = false, fa_ready = false;
     bool fa_d128 = true; // d3d12-fa-d128.txt = 0 disables the 3B d=128 FA
     ComPtr<ID3D12PipelineState> pso_fa_d128;
@@ -1872,6 +1884,9 @@ bool init_gpu(Gpu& g) {
     g.softmax = d3d12_flag_enabled(read_local_text("d3d12-softmax.txt"));
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
         #endif
+        #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL
+    g.gdn_prefill = d3d12_flag_enabled(read_local_text("d3d12-gdn-prefill.txt"));
+        #endif
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.gemm_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-v2.txt"));
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
@@ -1892,9 +1907,12 @@ bool init_gpu(Gpu& g) {
                 g.vision_max_ops = static_cast<int>(v);
         }
     }
-    const bool need_t1 =
-        g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn || g.kv_ops || g.vision;
-    g.root = make_root_sig(g.device.Get(), g.rope, need_t1, g.flash_attn, &err);
+    const bool need_t1 = g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn ||
+                         g.kv_ops || g.vision || g.gdn_prefill;
+    // The GDN prefill shader binds its U scratch at u2, the slot with_rope
+    // adds; without ROPE the t1 index arithmetic below must still see it.
+    const bool root_u2 = g.rope || g.gdn_prefill;
+    g.root = make_root_sig(g.device.Get(), root_u2, need_t1, g.flash_attn || g.gdn_prefill, &err);
     if (!g.root && need_t1) {
         // Lose the optional SRVs before losing the backend altogether.
         log_output("[xllama] d3d12: elementwise/FA signature unavailable: " + err + "\n");
@@ -1903,6 +1921,7 @@ bool init_gpu(Gpu& g) {
         g.softmax = false;
         g.flash_attn = false;
         g.kv_ops = false;
+        g.gdn_prefill = false;
         err.clear();
         g.root = make_root_sig(g.device.Get(), g.rope, false, false, &err);
     }
@@ -1915,9 +1934,17 @@ bool init_gpu(Gpu& g) {
     if (!g.root)
         return false;
     if (g.elementwise || g.ssmconv || g.softmax || g.swiglu || g.flash_attn || g.kv_ops ||
-        g.vision) {
-        g.t1_param = g.rope ? 5 : 4;
+        g.vision || g.gdn_prefill) {
+        g.t1_param = (g.rope || g.gdn_prefill) ? 5 : 4;
         g.t2_param = g.t1_param + 1;
+        if (g.gdn_prefill) {
+            // Shader registers: t0=q (generic binding), t1=k, t2=v, t3=g,
+            // t4=beta. These are the root-parameter indices of t1/t3/t4; t2
+            // is g.t2_param, set above.
+            g.gdn_k_param = g.t1_param;
+            g.gdn_g_param = g.t1_param + 2;
+            g.gdn_beta_param = g.t1_param + 3;
+        }
         if (g.flash_attn) {
             g.fa_k_param = g.t2_param;
             g.fa_v_param = g.t1_param + 2;
@@ -2662,6 +2689,40 @@ bool init_gpu(Gpu& g) {
                " elem_add=" + (g.elem_add_ready ? "1" : "0") + " mul=" + (g.mul_ready ? "1" : "0") +
                " ssm_conv=" + (g.ssmconv_ready ? "1" : "0") + " softmax=" +
                (g.softmax_ready ? "1" : "0") + " swiglu=" + (g.swiglu_ready ? "1" : "0") + "\n");
+        #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL
+    if (g.gdn_prefill) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+        pd.pRootSignature = g.root.Get();
+        pd.CS.pShaderBytecode = kGgmlD3d12GdnPrefillF32Dxil;
+        pd.CS.BytecodeLength = kGgmlD3d12GdnPrefillF32DxilSize;
+        const HRESULT ghr =
+            g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pso_gdn_prefill));
+        if (FAILED(ghr)) {
+            log_output(std::string("[xllama] d3d12: gdn_prefill PSO unavailable: ") +
+                       d3d12c::hr_message("CreateComputePipelineState", ghr) + "\n");
+            g.pso_gdn_prefill.Reset();
+        } else {
+            // Fixed U scratch: 64 workgroups x (64 tokens x 128) floats.
+            // supports_op refuses Hv * n_seqs above this; see the GDN case.
+            std::string serr;
+            g.gdn_scratch = d3d12c::create_buffer(
+                g.device.Get(), 64ull * 64ull * 128ull * 4ull, D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                "gdn_scratch", &serr);
+            if (g.gdn_scratch) {
+                g.gdn_scratch_va = g.gdn_scratch->GetGPUVirtualAddress();
+                g.gdn_prefill_ready = true;
+            } else {
+                log_output("[xllama] d3d12: gdn_prefill scratch unavailable: " + serr + "\n");
+                g.pso_gdn_prefill.Reset();
+            }
+        }
+        if (!g.gdn_prefill_ready)
+            g.gdn_prefill = false;
+    }
+    log_output(std::string("[xllama] d3d12: gdn_prefill=") + (g.gdn_prefill ? "1" : "0") +
+               " ready=" + (g.gdn_prefill_ready ? "1" : "0") + "\n");
+        #endif
     if (SUCCEEDED(g.queue->GetTimestampFrequency(&g.ts_freq)) && g.ts_freq > 0) {
         D3D12_QUERY_HEAP_DESC qhd = {};
         qhd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -3266,7 +3327,7 @@ struct Op {
     int mode = 0;               // ROPE
     // 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV, 6 SOFT_MAX,
     // 7 SWIGLU, 8 FLASH_ATTN, 9 SET_ROWS, 10 CPY, 11 CONCAT,
-    // 12 fused shortconv, 13 fused shortconv state write.
+    // 12 fused shortconv, 13 fused shortconv state write, 21 GDN prefill.
     int elem = 0;
     // C8 fused shortconv: b*x and the recurrent state bypass the graph views.
     D3D12_GPU_VIRTUAL_ADDRESS fused_bx_va = 0, fused_state_va = 0;
@@ -3421,6 +3482,8 @@ const char* dispatch_op_name(const ggml_tensor* node) {
         return "mul";
     case GGML_OP_SSM_CONV:
         return "ssm_conv";
+    case GGML_OP_GATED_DELTA_NET:
+        return "gdn_prefill";
     case GGML_OP_SOFT_MAX:
         return "softmax";
     case GGML_OP_GLU:
@@ -3495,6 +3558,9 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
     } else if (node->op == GGML_OP_SSM_CONV) {
         k.op = "ssm_conv";
         k.threads = kD3d12SsmConvThreads;
+    } else if (node->op == GGML_OP_GATED_DELTA_NET) {
+        k.op = "gdn_prefill";
+        k.threads = kD3d12GdnPrefillThreads;
     } else if (node->op == GGML_OP_SOFT_MAX) {
         k.op = "softmax";
         k.threads = kD3d12SoftmaxThreads;
@@ -3668,6 +3734,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     } else if (op.elem == 8) {
                         // Strided zero-copy FA: the 16 dwords come from
                         // op.fa_c at the root-constant write below.
+                    } else if (op.elem == 21) {
+                        // GDN prefill: the 16 dwords come from op.fa_c too.
                     } else if (op.elem == 12 || op.elem == 13) {
                         // C8 fused shortconv: shape, bx/weight/state strides.
                         c[0] = op.sc_d;           // n_embd
@@ -3902,9 +3970,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                  : (node->op == GGML_OP_ADD ? g.pso_addbcast : g.pso_mulbcast))
                                 .Get());
                         cl->SetComputeRootUnorderedAccessView(3, xq_va + op.params_off);
-                    } else
+                    } else if (op.elem == 21)
+                        cl->SetPipelineState(g.pso_gdn_prefill.Get());
+                    else
                         cl->SetPipelineState(g.pso_elem_add.Get());
-                    if (op.elem == 8)
+                    if (op.elem == 8 || op.elem == 21)
                         cl->SetComputeRoot32BitConstants(0, 16, op.fa_c, 0);
                     else if (op.elem == 19) {
                         cl->SetComputeRoot32BitConstants(0, 11, c, 0);
@@ -4020,6 +4090,28 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                      : (node->src[3] ? tensor_va(node->src[3])
                                                      : tensor_va(node->src[0])));
                     }
+                    if (op.elem == 21) {
+                        // GDN prefill: t0=q was bound generically above; bind
+                        // t1=k, t2=v, t3=g, t4=beta, u1=state (in place, the
+                        // shortconv_state precedent) and u2=U scratch. u2 is
+                        // root parameter 4 whenever the GDN knob shaped the
+                        // signature (root_u2 in init_gpu).
+                        if (g.gdn_k_param < 0 || g.gdn_g_param < 0 || g.gdn_beta_param < 0 ||
+                            g.t2_param < 0) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.gdn_k_param),
+                                                             tensor_va(node->src[1]));
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t2_param),
+                                                             tensor_va(node->src[2]));
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.gdn_g_param),
+                                                             tensor_va(node->src[3]));
+                        cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.gdn_beta_param),
+                                                             tensor_va(node->src[4]));
+                        cl->SetComputeRootUnorderedAccessView(3, tensor_va(node->src[5]));
+                        cl->SetComputeRootUnorderedAccessView(4, g.gdn_scratch_va);
+                    }
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
                     if (op.elem == 12 || op.elem == 13)
                         cl->SetComputeRootUnorderedAccessView(3, op.fused_state_va);
@@ -4077,7 +4169,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         } else {
                             cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
                         }
-                    } else if (op.elem == 12)
+                    } else if (op.elem == 21)
+                        cl->Dispatch(static_cast<UINT>(op.sc_d), static_cast<UINT>(op.sc_s), 1);
+                    else if (op.elem == 12)
                         cl->Dispatch(static_cast<UINT>((op.sc_d + 255) / 256),
                                      static_cast<UINT>(op.sc_e), 1);
                     else if (op.elem == 13)
@@ -4459,6 +4553,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_SOFT_MAX:
         case GGML_OP_GLU:
         case GGML_OP_FLASH_ATTN_EXT:
+        case GGML_OP_GATED_DELTA_NET:
         case GGML_OP_SET_ROWS:
         case GGML_OP_CPY:
         case GGML_OP_CONT:
@@ -5041,6 +5136,42 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // The ROPE/SET_ROWS writes in this command list are ordered by the
             // UAV barrier before the FA dispatch.
             done.clear(); // the FA writes a tensor; drop cached q8 aliases
+            ops.push_back(o);
+            produced.push_back(base_of(node));
+            continue;
+        }
+        if (node->op == GGML_OP_GATED_DELTA_NET) {
+            // No CPU pack: q/k/v/g/beta are bound as their tensor VAs (the
+            // shader takes the ggml byte strides from fa_c), the state is
+            // updated in place at u1 and the final state also lands in the
+            // dst snapshot slot the graph's CPY reads. The UAV barrier
+            // before this dispatch orders the producing writes.
+            const ggml_tensor* v = node->src[2];
+            const ggml_tensor* state = node->src[5];
+            if (ggml_nelements(node) == 0)
+                continue;
+            Op o{node, 0, 0, false};
+            o.elem = 21;
+            o.fa_c[0] = static_cast<std::uint32_t>(v->ne[0]);            // S
+            o.fa_c[1] = static_cast<std::uint32_t>(v->ne[1]);            // Hv
+            o.fa_c[2] = static_cast<std::uint32_t>(node->src[0]->ne[1]); // Hk
+            o.fa_c[3] = static_cast<std::uint32_t>(v->ne[2]);            // T
+            o.fa_c[4] = static_cast<std::uint32_t>(v->ne[3]);            // B
+            o.fa_c[5] = static_cast<std::uint32_t>(state->nb[3] / sizeof(float));
+            o.fa_c[6] = 1; // K snapshots (admission pins K == 1)
+            o.fa_c[7] = static_cast<std::uint32_t>(node->src[0]->nb[1] / sizeof(float));
+            o.fa_c[8] = static_cast<std::uint32_t>(node->src[0]->nb[2] / sizeof(float));
+            o.fa_c[9] = static_cast<std::uint32_t>(node->src[0]->nb[3] / sizeof(float));
+            o.fa_c[10] = static_cast<std::uint32_t>(node->src[1]->nb[1] / sizeof(float));
+            o.fa_c[11] = static_cast<std::uint32_t>(node->src[1]->nb[2] / sizeof(float));
+            o.fa_c[12] = static_cast<std::uint32_t>(node->src[1]->nb[3] / sizeof(float));
+            o.fa_c[13] = static_cast<std::uint32_t>(v->nb[1] / sizeof(float));
+            o.fa_c[14] = static_cast<std::uint32_t>(v->nb[2] / sizeof(float));
+            o.fa_c[15] = static_cast<std::uint32_t>(v->nb[3] / sizeof(float));
+            o.sc_d = static_cast<std::uint32_t>(v->ne[1]); // Hv: dispatch x
+            o.sc_s = static_cast<std::uint32_t>(v->ne[3]); // B: dispatch y
+            o.total = static_cast<std::uint32_t>(ggml_nelements(node));
+            done.clear(); // the GDN writes state/dst; drop cached q8 aliases
             ops.push_back(o);
             produced.push_back(base_of(node));
             continue;
@@ -6050,6 +6181,69 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                               static_cast<long long>(k->nb[1]), static_cast<long long>(k->nb[2]),
                               static_cast<long long>(v->nb[1]), static_cast<long long>(v->nb[0]),
                               static_cast<long long>(mask ? mask->nb[1] : 0));
+                log_output(msg);
+            }
+        }
+        return ok;
+    }
+    case GGML_OP_GATED_DELTA_NET: {
+        // PREFILL only (the decode T == 1 recurrence is a separate kernel).
+        // Shape contract from ggml_gated_delta_net + the CPU reference in
+        // ggml-cpu ops.cpp: scalar gate (g->ne[0] == 1), K == 1 snapshot,
+        // S_k == S_v == 128 (the shader is compiled for 128), Hk divides Hv
+        // (the CPU reads head % Hk for q/k). Buffers may still be null here
+        // (pre-allocation); a known non-ours buffer is refused because the
+        // shader binds tensor VAs, and the state additionally as a UAV.
+        if (!gpu().gdn_prefill_ready)
+            return false;
+        const ggml_tensor* q = op->src[0];
+        const ggml_tensor* k = op->src[1];
+        const ggml_tensor* v = op->src[2];
+        const ggml_tensor* gt = op->src[3];
+        const ggml_tensor* beta = op->src[4];
+        const ggml_tensor* state = op->src[5];
+        if (!q || !k || !v || !gt || !beta || !state)
+            return false;
+        const std::int64_t s_v = v->ne[0], h_v = v->ne[1], n_tok = v->ne[2], n_seq = v->ne[3];
+        const std::int64_t h_k = q->ne[1];
+        const auto ours = [](const ggml_tensor* t) {
+            return !t->buffer || t->buffer->buft == &kHostBuft || t->buffer->buft == &kKvBuft;
+        };
+        const auto view_ok = [&](const ggml_tensor* t, std::int64_t ne1) {
+            return t->type == GGML_TYPE_F32 && t->nb[0] == sizeof(float) && t->ne[1] == ne1 &&
+                   t->ne[2] == n_tok && t->ne[3] == n_seq && t->nb[1] % sizeof(float) == 0 &&
+                   t->nb[2] % sizeof(float) == 0 && t->nb[3] % sizeof(float) == 0 && ours(t);
+        };
+        const bool state_ok = state->type == GGML_TYPE_F32 && ggml_is_contiguous(state) &&
+                              state->ne[0] == s_v && state->ne[1] == s_v && state->ne[2] == h_v &&
+                              state->ne[3] == n_seq &&
+                              (!state->buffer || state->buffer->buft == &kHostBuft ||
+                               state->buffer->buft == &kKvBuft);
+        const bool ok = op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && ours(op) &&
+                        ggml_get_op_params_i32(op, 0) == 1 && n_tok > 1 && s_v == 128 &&
+                        q->ne[0] == 128 && k->ne[0] == 128 && h_v > 0 && h_k > 0 &&
+                        h_v % h_k == 0 && k->ne[1] == h_k && n_seq >= 1 && h_v * n_seq <= 64 &&
+                        view_ok(q, h_k) && view_ok(k, h_k) && view_ok(v, h_v) &&
+                        gt->type == GGML_TYPE_F32 && ggml_is_contiguous(gt) && gt->ne[0] == 1 &&
+                        gt->ne[1] == h_v && gt->ne[2] == n_tok && gt->ne[3] == n_seq && ours(gt) &&
+                        beta->type == GGML_TYPE_F32 && ggml_is_contiguous(beta) &&
+                        beta->ne[0] == 1 && beta->ne[1] == h_v && beta->ne[2] == n_tok &&
+                        beta->ne[3] == n_seq && ours(beta) && state_ok && op->ne[0] == s_v * h_v &&
+                        op->ne[1] == n_tok * n_seq + s_v * s_v * h_v * n_seq &&
+                        ggml_nelements(op) > 0 && ggml_nelements(op) <= 0x7fffffffLL;
+        if (ok) {
+            // Gate 0 (flash_attn precedent): prove the fused node reached the
+            // GPU path with the model dims, one line per process.
+            static bool gate_logged = false;
+            if (!gate_logged) {
+                gate_logged = true;
+                char msg[256];
+                std::snprintf(msg, sizeof(msg),
+                              "[xllama] d3d12: gdn_prefill gate S=%lld Hv=%lld Hk=%lld "
+                              "T=%lld B=%lld\n",
+                              static_cast<long long>(s_v), static_cast<long long>(h_v),
+                              static_cast<long long>(h_k), static_cast<long long>(n_tok),
+                              static_cast<long long>(n_seq));
                 log_output(msg);
             }
         }
@@ -7303,6 +7497,177 @@ D3d12SelftestRow run_flash_attn_case(ggml_backend_t backend) {
     return row;
 }
 
+// GDN prefill case (elem 21): model dims S=128, Hv=Hk=16, T=256, scalar gate.
+// Reference is the sequential recurrence of the CPU implementation
+// (ggml-cpu ops.cpp) in double, including the final state. The kernel
+// updates the state tensor in place, so the timed runs reset it from the
+// initial host copy before every compute (the graph itself is stateless).
+D3d12SelftestRow run_gdn_prefill_case(ggml_backend_t backend) {
+    constexpr int S = 128, H = 16, T = 256;
+    // Same order as the flash_attn case tolerance: the reassociation over
+    // 256 decay steps is looser than the matmul gate (1e-5).
+    constexpr double kGdnPrefillRelTol = 1e-4;
+    D3d12SelftestRow row;
+    row.type = "gdn_prefill";
+    row.n = S;
+    row.k = H;
+    row.ncols = T;
+    const std::size_t qkv_count = static_cast<std::size_t>(S) * H * T;
+    const std::size_t gate_count = static_cast<std::size_t>(H) * T;
+    const std::size_t state_count = static_cast<std::size_t>(S) * S * H;
+    const std::size_t attn_count = qkv_count;
+    const std::size_t total_count = attn_count + state_count;
+
+    ggml_init_params ip = {};
+    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx_in = ggml_init(ip);
+    ggml_context* ctx_g = ggml_init(ip);
+    if (!ctx_in || !ctx_g) {
+        row.error = "context allocation failed";
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+        return row;
+    }
+    ggml_tensor* q = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, T, 1);
+    ggml_tensor* k = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, T, 1);
+    ggml_tensor* v = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, T, 1);
+    ggml_tensor* g = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, 1, H, T, 1);
+    ggml_tensor* beta = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, 1, H, T, 1);
+    ggml_tensor* state = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, S, H, 1);
+    ggml_backend_buffer_t inbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_in, &kHostBuft);
+    ggml_gallocr_t galloc = nullptr;
+    auto cleanup = [&] {
+        if (galloc)
+            ggml_gallocr_free(galloc);
+        if (inbuf)
+            ggml_backend_buffer_free(inbuf);
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+    };
+    if (!inbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    std::mt19937 rng(20261213u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> qf(qkv_count), kf(qkv_count), vf(qkv_count), state0(state_count);
+    for (float& x : qf)
+        x = uni(rng);
+    for (float& x : kf)
+        x = uni(rng);
+    for (float& x : vf)
+        x = uni(rng);
+    for (float& x : state0)
+        x = 0.25f * uni(rng);
+    std::vector<float> gf(gate_count), bf(gate_count);
+    for (float& x : gf)
+        x = 0.04f * uni(rng) - 0.04f; // exp(g) in (0.92, 1)
+    for (float& x : bf)
+        x = 0.05f + 0.45f * (uni(rng) + 1.0f); // beta in (0.05, 0.95)
+    ggml_backend_tensor_set(q, qf.data(), 0, qf.size() * sizeof(float));
+    ggml_backend_tensor_set(k, kf.data(), 0, kf.size() * sizeof(float));
+    ggml_backend_tensor_set(v, vf.data(), 0, vf.size() * sizeof(float));
+    ggml_backend_tensor_set(g, gf.data(), 0, gf.size() * sizeof(float));
+    ggml_backend_tensor_set(beta, bf.data(), 0, bf.size() * sizeof(float));
+    ggml_backend_tensor_set(state, state0.data(), 0, state0.size() * sizeof(float));
+
+    ggml_tensor* y = ggml_gated_delta_net(ctx_g, q, k, v, g, beta, state, 1);
+    ggml_cgraph* gf_graph = ggml_new_graph(ctx_g);
+    ggml_build_forward_expand(gf_graph, y);
+    galloc = ggml_gallocr_new(&kHostBuft);
+    if (!ggml_gallocr_alloc_graph(galloc, gf_graph)) {
+        row.error = "graph allocation failed";
+        cleanup();
+        return row;
+    }
+    const auto reset_state = [&] {
+        ggml_backend_tensor_set(state, state0.data(), 0, state0.size() * sizeof(float));
+    };
+    log_output("[xllama] d3d12be: case gdn_prefill S=128 H=16 T=256 compute start\n");
+    ggml_status st = ggml_backend_graph_compute(backend, gf_graph); // warm-up
+    std::vector<double> ms;
+    for (int i = 0; i < kSelftestTimedRuns && st == GGML_STATUS_SUCCESS; ++i) {
+        reset_state();
+        st = ggml_backend_graph_compute(backend, gf_graph);
+        ms.push_back(gpu().last_gpu_ms);
+    }
+    row.d3d12_ran = st == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+    row.gpu_ms = ms[ms.size() / 2];
+    std::vector<float> got(total_count);
+    ggml_backend_tensor_get(y, got.data(), 0, total_count * sizeof(float));
+
+    // Sequential CPU recurrence in double, stored-transposed state layout.
+    const double scale = 1.0 / std::sqrt(static_cast<double>(S));
+    std::vector<double> ref_attn(qkv_count), ref_state(state_count);
+    std::vector<double> m(static_cast<std::size_t>(S) * S), delta(S);
+    for (int head = 0; head < H; ++head) {
+        for (int j = 0; j < S; ++j)
+            for (int i = 0; i < S; ++i)
+                m[static_cast<std::size_t>(j) * S + i] =
+                    state0[(static_cast<std::size_t>(head) * S + j) * S + i];
+        for (int t = 0; t < T; ++t) {
+            const double gamma =
+                std::exp(static_cast<double>(gf[static_cast<std::size_t>(t) * H + head]));
+            const double b = bf[static_cast<std::size_t>(t) * H + head];
+            const float* kp = kf.data() + (static_cast<std::size_t>(t) * H + head) * S;
+            const float* vp = vf.data() + (static_cast<std::size_t>(t) * H + head) * S;
+            const float* qp = qf.data() + (static_cast<std::size_t>(t) * H + head) * S;
+            for (double& x : m)
+                x *= gamma;
+            for (int j = 0; j < S; ++j) {
+                double dot = 0.0;
+                for (int i = 0; i < S; ++i)
+                    dot += m[static_cast<std::size_t>(j) * S + i] * kp[i];
+                delta[j] = b * (static_cast<double>(vp[j]) - dot);
+            }
+            for (int j = 0; j < S; ++j)
+                for (int i = 0; i < S; ++i)
+                    m[static_cast<std::size_t>(j) * S + i] += delta[j] * kp[i];
+            for (int j = 0; j < S; ++j) {
+                double dot = 0.0;
+                for (int i = 0; i < S; ++i)
+                    dot += m[static_cast<std::size_t>(j) * S + i] * qp[i];
+                ref_attn[(static_cast<std::size_t>(t) * H + head) * S + j] = dot * scale;
+            }
+        }
+        for (int j = 0; j < S; ++j)
+            for (int i = 0; i < S; ++i)
+                ref_state[(static_cast<std::size_t>(head) * S + j) * S + i] =
+                    m[static_cast<std::size_t>(j) * S + i];
+    }
+    double max_ref = 0.0, max_diff = 0.0;
+    bool finite = true;
+    for (std::size_t i = 0; i < qkv_count; ++i) {
+        const double gv = got[i];
+        if (!std::isfinite(ref_attn[i]) || !std::isfinite(gv))
+            finite = false;
+        max_ref = std::max(max_ref, std::fabs(ref_attn[i]));
+        max_diff = std::max(max_diff, std::fabs(ref_attn[i] - gv));
+    }
+    for (std::size_t i = 0; i < state_count; ++i) {
+        const double gv = got[attn_count + i];
+        if (!std::isfinite(ref_state[i]) || !std::isfinite(gv))
+            finite = false;
+        max_ref = std::max(max_ref, std::fabs(ref_state[i]));
+        max_diff = std::max(max_diff, std::fabs(ref_state[i] - gv));
+    }
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && row.rel_err <= kGdnPrefillRelTol;
+    if (!row.ok)
+        row.error = finite ? "mismatch vs sequential CPU gated_delta_net reference"
+                           : "non-finite gdn_prefill output";
+    cleanup();
+    return row;
+}
+
 } // namespace
 
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
@@ -7463,6 +7828,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     // fail in submit_ops (missing PSO), not skip.
     if (gpu().fa_d128_ready && include("flash_attn"))
         out->push_back(run_flash_attn_case(backend));
+    if (gpu().gdn_prefill_ready && include("gdn_prefill"))
+        out->push_back(run_gdn_prefill_case(backend));
     if (!no_filter && out->empty())
         log_output("[xllama] d3d12be: no cases matched d3d12-selftest-cases.txt\n");
     ggml_backend_free(backend);
