@@ -224,14 +224,14 @@ bool d3d12_add_supported(const D3d12AddDesc& d);
 // VISION (24) is the exception: no table, the kernel computes theta from
 // the two position blocks (see shaders/ggml_d3d12_rope_vision_f32.hlsl).
 
-inline constexpr int kD3d12RopeThreads = 128;       // threads per group of the ROPE kernel
-inline constexpr int kD3d12RmsNormThreads = 128;    // A2 F32 RMSNorm kernel
-inline constexpr int kD3d12ElemThreads = 64;        // A2 F32 SiLU / ADD / MUL kernels
-inline constexpr int kD3d12SsmConvThreads = 128;    // A2 F32 SSM_CONV kernel
-inline constexpr int kD3d12GdnPrefillThreads = 128; // GDN prefill, one group per (head, seq)
+inline constexpr int kD3d12RopeThreads = 128;         // threads per group of the ROPE kernel
+inline constexpr int kD3d12RmsNormThreads = 128;      // A2 F32 RMSNorm kernel
+inline constexpr int kD3d12ElemThreads = 64;          // A2 F32 SiLU / ADD / MUL kernels
+inline constexpr int kD3d12SsmConvThreads = 128;      // A2 F32 SSM_CONV kernel
+inline constexpr int kD3d12GdnPrefillThreads = 128;   // GDN prefill, one group per (head, seq)
 inline constexpr int kD3d12GdnPrefillV2Threads = 256; // GDN prefill v2 (d3d12-gdn-v2.txt)
-inline constexpr int kD3d12GemmThreads = 256;       // A2 tiled Q4_K GEMM
-inline constexpr int kD3d12GemmTile = 64;           // rows / columns per GEMM group
+inline constexpr int kD3d12GemmThreads = 256;         // A2 tiled Q4_K GEMM
+inline constexpr int kD3d12GemmTile = 64;             // rows / columns per GEMM group
 // The One S is SM 5.1 (0x51) and has no dot4 intrinsic, so Q4_K is faster on
 // the raw-F32 path there. Series S/X stay on q8_K. d3d12-q4k-f32x.txt overrides.
 inline bool d3d12_default_q4k_f32x(bool f32x, unsigned shader_model) {
