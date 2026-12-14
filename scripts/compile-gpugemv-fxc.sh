@@ -173,6 +173,10 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16_dxil.h" \
 	"shaders/ggml_d3d12_gemm_f16.hlsl" "kGgmlD3d12GemmF16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16_swapped_dxil.h" \
+	"shaders/ggml_d3d12_gemm_f16.hlsl -D SWAPPED_STORE=1" "kGgmlD3d12GemmF16SwappedDxil" \
+	/D "SWAPPED_STORE=1"
 compile_one "$ROOT/shaders/ggml_d3d12_layernorm_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_layernorm_f32_dxil.h" \
 	"shaders/ggml_d3d12_layernorm_f32.hlsl" "kGgmlD3d12LayerNormF32Dxil"

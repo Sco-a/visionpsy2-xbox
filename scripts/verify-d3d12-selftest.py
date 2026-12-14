@@ -101,6 +101,11 @@ EXTRA = MINISTRAL | PREFILL | {
     # when its PSO exists. Encodes n=IW, k=IH, ncols=IC at 512x512
     # (run_im2col_patch_case in ggml_d3d12.cpp). The copy is bit-exact.
     ("im2col_patch", 512, 512, 3),
+    # Swapped F32X case (ggml_conv_2d order): F32 activation [K, ncols] is
+    # src[0], F16 kernel [K, OC] is src[1]. Encodes n=OC, k=K, ncols=patches
+    # (run_swapped_f16_case in ggml_d3d12.cpp). Optional like the other
+    # vision rows: validated when present, absent on older receipts.
+    ("f16_swapped", 768, 768, 1024),
 }
 
 
@@ -177,7 +182,8 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             # The rest compare exactly.
             if typ in DECODE:
                 tolerance = 1e-5
-            elif typ in ("q8_0", "f16", "flash_attn", "gdn_prefill", "softplus", "rope_vision"):
+            elif typ in ("q8_0", "f16", "flash_attn", "gdn_prefill", "softplus", "rope_vision",
+                         "f16_swapped"):
                 tolerance = 1e-4
             else:
                 tolerance = 0

@@ -13,6 +13,12 @@
 //   so MMV and GEMM share the same 8-dword layout), c[7]=0.
 // Dispatch(ceil(n/64), ceil(ncols/64), 1).
 //
+// SWAPPED_STORE variant (ggml_conv_2d order: F16 kernel is src[1], F32
+// activation is src[0], result is [patches, OC]): same loads and constants,
+// but the store is Y[row*y_stride+col] because the ggml layout strides
+// patches (col here) inside one OC row. y_stride is node->ne[0] in floats
+// for both variants; only the indexing of the store changes.
+//
 // K_TILE=32 with LDS stride 33 keeps the two 64x33 f32 tiles at 16896 B (3
 // workgroups/CU, no 32-bank conflict). K=4304 ends at k0=4288 with 16 valid
 // elements: qi=0,1 load, qi=2,3 write zeros (the neutral element of the FMA),
@@ -121,7 +127,11 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const uint row = row0 + ty * 4u + sr;
             const uint col = col0 + tx * 4u + sc;
             if (row < n && col < ncols)
+#ifdef SWAPPED_STORE
+                Y[row * y_stride + col] = acc[sr][sc];
+#else
                 Y[col * y_stride + row] = acc[sr][sc];
+#endif
         }
     }
 }
