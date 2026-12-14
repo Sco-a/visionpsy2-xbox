@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <optional>
 #include <random>
 #include <string>
@@ -1098,4 +1099,48 @@ TEST_CASE("d3d12 quant cache: clear empties; later inserts survive") {
     const auto still_k1 = cache.find(k1, 2);
     REQUIRE(still_k1.has_value());
     CHECK(still_k1->off == 30);
+}
+
+// Regression probe for patches/0013 (ggml_conv_2d emits F32 im2col output
+// for F16 kernels): the CPU path im2col(F32) -> mul_mat(F16 x F32) must
+// compute finite results. The 1.12.0.14 console package died ~20s into the
+// first image request with this graph in the tower; this case isolates the
+// CPU side on the host CI runner.
+TEST_CASE("ggml: conv_2d F16 kernel -> F32 im2col -> mul_mat on CPU (0013 probe)") {
+    constexpr int IW = 32, IH = 32, IC = 3, KW = 4, KH = 4, OC = 8;
+    ggml_init_params ip = {};
+    ip.mem_size = 32u << 20;
+    ip.mem_buffer = nullptr;
+    ip.no_alloc = false;
+    ggml_context* ctx = ggml_init(ip);
+    REQUIRE(ctx != nullptr);
+    ggml_tensor* img = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, IW, IH, IC);
+    ggml_tensor* w = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, KW, KH, IC, OC);
+    std::mt19937 rng(1234u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    for (int64_t i = 0; i < ggml_nelements(img); ++i) {
+        static_cast<float*>(img->data)[i] = uni(rng);
+    }
+    for (int64_t i = 0; i < ggml_nelements(w); ++i) {
+        static_cast<ggml_fp16_t*>(w->data)[i] = ggml_fp32_to_fp16(uni(rng));
+    }
+    ggml_tensor* y = ggml_conv_2d(ctx, w, img, KW, KH, 0, 0, 1, 1);
+    REQUIRE(y != nullptr);
+    CHECK(y->type == GGML_TYPE_F32);
+    ggml_cgraph* graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, y);
+    CHECK(ggml_graph_compute_with_ctx(ctx, graph, 1) == GGML_STATUS_SUCCESS);
+    const float* out = static_cast<const float*>(y->data);
+    double max_abs = 0.0;
+    bool finite = true;
+    bool any_nonzero = false;
+    for (int64_t i = 0; i < ggml_nelements(y); ++i) {
+        finite &= std::isfinite(out[i]);
+        any_nonzero |= out[i] != 0.0f;
+        max_abs = std::max(max_abs, static_cast<double>(std::fabs(out[i])));
+    }
+    CHECK(finite);
+    CHECK(any_nonzero);
+    CHECK(max_abs < 100.0);
+    ggml_free(ctx);
 }

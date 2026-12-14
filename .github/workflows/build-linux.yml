@@ -268,5 +268,7 @@ jobs:
         if: "!cancelled()"
         with:
           name: xllama-cli-linux
-          path: build/linux-test/bin/xllama-cli
+          path: |
+            build/linux-test/bin/xllama-cli
+            build/linux-test/lib/
           retention-days: 14
