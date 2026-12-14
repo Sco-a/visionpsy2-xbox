@@ -87,6 +87,10 @@ EXTRA = MINISTRAL | PREFILL | {
     ("q8_0", 49280, 576, 1),
     ("f16", 1152, 4304, 1),
     ("f16", 1152, 4304, 64),
+    # GDN chunkwise prefill case, emitted only with d3d12-gdn-prefill.txt and
+    # the PSO ready. Encodes n=S, k=Hv, ncols=T (run_gdn_prefill_case in
+    # ggml_d3d12.cpp). Optional: receipts without the knob stay valid.
+    ("gdn_prefill", 128, 16, 256),
 }
 
 
@@ -163,7 +167,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             # The rest compare exactly.
             if typ in DECODE:
                 tolerance = 1e-5
-            elif typ in ("q8_0", "f16", "flash_attn"):
+            elif typ in ("q8_0", "f16", "flash_attn", "gdn_prefill"):
                 tolerance = 1e-4
             else:
                 tolerance = 0
