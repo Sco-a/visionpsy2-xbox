@@ -1047,6 +1047,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_IM2COL 1
             #include "ggml_d3d12_im2col_f16_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_im2col_patch_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_IM2COL_PATCH 1
+            #include "ggml_d3d12_im2col_patch_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_upscale_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_UPSCALE 1
             #include "ggml_d3d12_upscale_f32_dxil.h"
@@ -1236,6 +1240,8 @@ struct Gpu {
     bool attn_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_im2col;
     bool im2col_ready = false;
+    ComPtr<ID3D12PipelineState> pso_im2col_patch;
+    bool im2col_patch_ready = false;
     ComPtr<ID3D12PipelineState> pso_upscale;
     bool upscale_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_q80_f32x, pso_mmv_q80_f32x[2];
@@ -2376,6 +2382,11 @@ bool init_gpu(Gpu& g) {
         g.im2col_ready = make_v(kGgmlD3d12Im2colF16Dxil, kGgmlD3d12Im2colF16DxilSize, "im2col_f16",
                                 g.pso_im2col);
             #endif
+            #ifdef XLLAMA_D3D12_HAS_IM2COL_PATCH
+        g.im2col_patch_ready =
+            make_v(kGgmlD3d12Im2colPatchF32Dxil, kGgmlD3d12Im2colPatchF32DxilSize,
+                   "im2col_patch_f32", g.pso_im2col_patch);
+            #endif
             #ifdef XLLAMA_D3D12_HAS_UPSCALE
         g.upscale_ready = make_v(kGgmlD3d12UpscaleF32Dxil, kGgmlD3d12UpscaleF32DxilSize, "upscale",
                                  g.pso_upscale);
@@ -2555,8 +2566,8 @@ bool init_gpu(Gpu& g) {
         std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") +
         " kv_ready=" + (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") +
         " attn32=" + (g.attn_f32_ready ? "1" : "0") + " im2col=" + (g.im2col_ready ? "1" : "0") +
-        " attn_cpu=" + (g.vision_attn_cpu ? "1" : "0") +
-        " norm_cpu=" + (g.vision_norm_cpu ? "1" : "0") + "\n");
+        " im2col_patch=" + (g.im2col_patch_ready ? "1" : "0") + " attn_cpu=" +
+        (g.vision_attn_cpu ? "1" : "0") + " norm_cpu=" + (g.vision_norm_cpu ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_SHORTCONV_FUSED
     if (g.shortconv_fused && g.kv_ops_ready && g.ssmconv) {
         const auto make_sc_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -4007,7 +4018,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     else if (op.elem == 17)
                         cl->SetPipelineState(g.pso_copy_strided3d.Get());
                     else if (op.elem == 18)
-                        cl->SetPipelineState(g.pso_im2col.Get());
+                        cl->SetPipelineState((node->src[0] && node->src[0]->type == GGML_TYPE_F16
+                                                  ? g.pso_im2col_patch
+                                                  : g.pso_im2col)
+                                                 .Get());
                     else if (op.elem == 19)
                         cl->SetPipelineState(g.pso_upscale.Get());
                     else if (op.elem == 12)
@@ -4185,8 +4199,13 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         // is the patch weight. The generic t0 binding above
                         // points at src[0], so rebind the image here.
                         cl->SetComputeRootShaderResourceView(1, tensor_va(node->src[1]));
-                        cl->Dispatch(static_cast<UINT>((node->ne[0] / 2 + 127) / 128),
-                                     static_cast<UINT>(node->ne[2] * node->ne[1]), 1);
+                        // The F16-kernel variant writes one F32 per thread;
+                        // the F32-kernel one packs two F16 per thread.
+                        const UINT groups_x =
+                            node->src[0] && node->src[0]->type == GGML_TYPE_F16
+                                ? static_cast<UINT>((node->ne[0] + 127) / 128)
+                                : static_cast<UINT>((node->ne[0] / 2 + 127) / 128);
+                        cl->Dispatch(groups_x, static_cast<UINT>(node->ne[2] * node->ne[1]), 1);
                     } else if (op.elem == 19)
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
                     else if (op.elem == 8) {
@@ -5965,6 +5984,14 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                (!t->buffer || t->buffer->buft == &kHostBuft || t->buffer->buft == &kWeightsBuft ||
                 ggml_backend_buffer_is_host(t->buffer));
     };
+    // Same placement rule for the F16 patch kernel of the vision tower. The
+    // im2col reads only the image, but the following F32X GEMM binds this
+    // weight as a root SRV, so it must sit in a host-visible buffer.
+    const auto f16_read = [](const ggml_tensor* t) {
+        return t && t->type == GGML_TYPE_F16 && ggml_is_contiguous(t) &&
+               (!t->buffer || t->buffer->buft == &kHostBuft || t->buffer->buft == &kWeightsBuft ||
+                ggml_backend_buffer_is_host(t->buffer));
+    };
     switch (op->op) {
     case GGML_OP_NONE:
     case GGML_OP_RESHAPE:
@@ -6544,12 +6571,21 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return d3d12_add_supported(d);
     }
     case GGML_OP_IM2COL: {
-        if (!gpu().vision || gpu().vision_im2col_cpu || !gpu().im2col_ready)
+        if (!gpu().vision || gpu().vision_im2col_cpu)
             return false;
         const ggml_tensor* w = op->src[0];
         const ggml_tensor* img = op->src[1];
-        if (!w || !img || w->type != GGML_TYPE_F32 || img->type != GGML_TYPE_F32 ||
-            op->type != GGML_TYPE_F16)
+        if (!w || !img || img->type != GGML_TYPE_F32)
+            return false;
+        // Two kernel variants, selected by the weight/output type pair. The
+        // SmolVLM patch (F32 kernel) expands to F16; the Qwen-VL tower patch
+        // (F16 kernel) expands to F32 so the following F32X GEMM (which
+        // requires an F32 activation) accepts it without a CPU island.
+        const bool f16_out =
+            w->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F16 && gpu().im2col_ready;
+        const bool f32_out =
+            w->type == GGML_TYPE_F16 && op->type == GGML_TYPE_F32 && gpu().im2col_patch_ready;
+        if (!f16_out && !f32_out)
             return false;
         const std::int32_t* p = op->op_params;
         const std::int64_t KW = w->ne[0], KH = w->ne[1], IC = w->ne[2];
@@ -6565,12 +6601,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         if (img->ne[0] != op->ne[1] * KW || img->ne[1] != op->ne[2] * KH || img->ne[2] != IC ||
             img->ne[3] != 1)
             return false;
-        if ((op->ne[0] % 2) != 0)
+        if (f16_out && (op->ne[0] % 2) != 0)
             return false; // the kernel writes F16 pairs with one 32-bit store
         if (op->ne[1] * op->ne[2] > 65535)
             return false; // one dispatch group per output patch
-        if (!f32_read(w) || !f32_host(img) || !ggml_is_contiguous(w) || !ggml_is_contiguous(img) ||
-            op->nb[0] != 2)
+        if ((f32_out ? !f16_read(w) : !f32_read(w)) || !f32_host(img) || !ggml_is_contiguous(w) ||
+            !ggml_is_contiguous(img) || op->nb[0] != (f32_out ? sizeof(float) : 2))
             return false;
         return ggml_nelements(op) <= 65535 * 128;
     }
@@ -7275,6 +7311,86 @@ D3d12SelftestRow run_upscale_case(ggml_backend_t backend) {
     if (!row.ok) {
         char note[160];
         std::snprintf(note, sizeof(note), "mismatch vs bilinear reference (exp=%.3f got=%.3f)",
+                      expected[0], actual[0]);
+        row.error = note;
+    }
+    return row;
+}
+
+// Patch embed of the Qwen-VL tower at 512x512: 16x16 patches over a
+// [512, 512, 3] F32 image expand to [768, 32, 32] F32 (the F16-kernel
+// variant). The kernel weight only fixes the shape here, exactly as in
+// production; the copy itself is bit-exact.
+D3d12SelftestRow run_im2col_patch_case(ggml_backend_t backend) {
+    D3d12SelftestRow row;
+    row.type = "im2col_patch";
+    const int IW = 512, IH = 512, IC = 3;
+    const int KW = 16, KH = 16, OC = 768;
+    const int OW = IW / KW, OH = IH / KH;
+    const int K = KW * KH * IC;
+    const int NPATCH = OW * OH;
+    row.n = IW;
+    row.k = IH;
+    row.ncols = IC;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* w = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_F16, KW, KH, IC, OC);
+    ggml_tensor* img = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, IW, IH, IC);
+    ggml_tensor* y = ggml_im2col(ctx.get(), w, img, KW, KH, 0, 0, 1, 1, true, GGML_TYPE_F32);
+    ggml_set_name(y, "im2col_patch_test");
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buf(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
+    if (!buf) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    const std::size_t n_img = static_cast<std::size_t>(IC) * IH * IW;
+    std::vector<float> imgv(n_img);
+    for (std::size_t i = 0; i < n_img; ++i)
+        imgv[i] = static_cast<float>(i % 997) * 0.01f + static_cast<float>(i / 997) * 0.25f;
+    ggml_backend_tensor_set(img, imgv.data(), 0, imgv.size() * sizeof(float));
+    const std::size_t n_dst = static_cast<std::size_t>(K) * NPATCH;
+    std::vector<float> expected(n_dst);
+    for (int patch = 0; patch < NPATCH; ++patch) {
+        const int ow = patch % OW, oh = patch / OW;
+        for (int kk = 0; kk < K; ++kk) {
+            const int ic = kk / (KW * KH);
+            const int r = kk % (KW * KH);
+            const int kh = r / KW, kw = r % KW;
+            expected[static_cast<std::size_t>(patch) * K + kk] =
+                imgv[static_cast<std::size_t>(ic) * IW * IH +
+                     static_cast<std::size_t>(oh * KH + kh) * IW + (ow * KW + kw)];
+        }
+    }
+    ggml_cgraph* graph = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(graph, y);
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    std::vector<float> actual(n_dst);
+    ggml_backend_tensor_get(y, actual.data(), 0, actual.size() * sizeof(float));
+    double max_diff = 0.0, max_ref = 0.0;
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        if (!std::isfinite(actual[i])) {
+            max_diff = std::numeric_limits<double>::infinity();
+            break;
+        }
+        max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - expected[i]));
+        max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
+    }
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = max_diff <= 1e-5 * std::max(1.0, max_ref);
+    if (!row.ok) {
+        char note[160];
+        std::snprintf(note, sizeof(note), "mismatch vs im2col reference (exp=%.3f got=%.3f)",
                       expected[0], actual[0]);
         row.error = note;
     }
@@ -8096,6 +8212,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     }
     if (gpu().upscale_ready && include("upscale"))
         out->push_back(run_upscale_case(backend));
+    if (gpu().im2col_patch_ready && include("im2col_patch"))
+        out->push_back(run_im2col_patch_case(backend));
     // The first ROPE of the process, before any matmul has allocated the staging
     // buffer: its cos/sin table is the first thing staged there.
     if (gpu().rope && include("rope")) {

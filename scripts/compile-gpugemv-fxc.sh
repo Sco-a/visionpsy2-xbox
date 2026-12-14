@@ -193,6 +193,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_gemm_f32_attn.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_im2col_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_im2col_f16_dxil.h" \
 	"shaders/ggml_d3d12_im2col_f16.hlsl" "kGgmlD3d12Im2colF16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_im2col_patch_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_im2col_patch_f32_dxil.h" \
+	"shaders/ggml_d3d12_im2col_patch_f32.hlsl" "kGgmlD3d12Im2colPatchF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_mul_broadcast_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_add_broadcast_f32_dxil.h" \
 	"shaders/ggml_d3d12_mul_broadcast_f32.hlsl -D BCAST_MODE=1" \

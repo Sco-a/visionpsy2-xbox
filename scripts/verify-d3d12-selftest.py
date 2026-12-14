@@ -97,6 +97,10 @@ EXTRA = MINISTRAL | PREFILL | {
     # ROPE VISION case (mode 24), emitted when the rope_vision PSO exists.
     # Encodes n=d_head, k=heads, ncols=tokens (run_rope_vision_case).
     ("rope_vision", 64, 12, 1024),
+    # IM2COL patch-embed variant case (F16 kernel -> F32 output), emitted
+    # when its PSO exists. Encodes n=IW, k=IH, ncols=IC at 512x512
+    # (run_im2col_patch_case in ggml_d3d12.cpp). The copy is bit-exact.
+    ("im2col_patch", 512, 512, 3),
 }
 
 
