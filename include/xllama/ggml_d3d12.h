@@ -221,8 +221,15 @@ bool d3d12_add_supported(const D3d12AddDesc& d);
 // The cos/sin table is computed on the CPU with the ggml-cpu formulas
 // (rope_yarn, ggml_rope_cache_init) and read by the shader: sinf/cosf/powf on
 // the GPU are not bit-exact against libm, the table costs n_dims/2 pairs per token.
-// VISION (24) is the exception: no table, the kernel computes theta from
+// VISION (24) is an exception: no table, the kernel computes theta from
 // the two position blocks (see shaders/ggml_d3d12_rope_vision_f32.hlsl).
+// MROPE (8) and IMROPE (40) are the other exceptions: four position blocks
+// [t, block1, block2, e] staged in the table slot, NEOX pairs
+// (x[j], x[j + n_dims/2]) with the global pair index as the theta exponent
+// (no per-section reset), sections counting pairs
+// (shaders/ggml_d3d12_rope_mrope_f32.hlsl). Rows-contiguous strided Q/K
+// views are accepted for VISION/MROPE/IMROPE (the prep gathers them when
+// the source is not in D3D12_Host); NORMAL/NEOX keep full contiguity.
 
 inline constexpr int kD3d12RopeThreads = 128;         // threads per group of the ROPE kernel
 inline constexpr int kD3d12RmsNormThreads = 128;      // A2 F32 RMSNorm kernel
@@ -246,9 +253,13 @@ inline constexpr int kD3d12CopyThreads = 256;
 inline constexpr int kD3d12RopeModeNormal = 0;
 inline constexpr int kD3d12RopeModeNeox = 2;
 inline constexpr int kD3d12RopeModeVision = 24;
+inline constexpr int kD3d12RopeModeMrope = 8;
+inline constexpr int kD3d12RopeModeImrope = 40;
 static_assert(kD3d12RopeModeNormal == GGML_ROPE_TYPE_NORMAL &&
                   kD3d12RopeModeNeox == GGML_ROPE_TYPE_NEOX &&
-                  kD3d12RopeModeVision == GGML_ROPE_TYPE_VISION,
+                  kD3d12RopeModeMrope == GGML_ROPE_TYPE_MROPE &&
+                  kD3d12RopeModeVision == GGML_ROPE_TYPE_VISION &&
+                  kD3d12RopeModeImrope == GGML_ROPE_TYPE_IMROPE,
               "ROPE mode values must match ggml.h");
 
 struct D3d12RopeDesc {
@@ -274,9 +285,12 @@ struct D3d12RopeDesc {
     int n_dims = 0;
     int n_offs = 0;
     float ext_factor = 0.0f;
-    // VISION (24) only: sections[0..1] select the position block (the
-    // other two are unused upstream); rows-contiguous strides are enough
-    // because the kernel takes x/y row and token strides as constants.
+    // VISION (24) / MROPE (8) / IMROPE (40): raw op_params[11..14]. Sections
+    // count PAIRS (ggml.h: sum of a well-formed LM graph is n_dims/2);
+    // VISION reads sections[0..1] over two position blocks, MROPE/IMROPE
+    // read all four over the [t, block1, block2, e] blocks. Rows-contiguous
+    // strides are enough because the kernel takes x/y row and token strides
+    // as constants.
     int sections[4] = {};
     bool src0_rows_contiguous = true; // nb[0] == sizeof(float)
     bool dst_rows_contiguous = true;
@@ -285,7 +299,8 @@ struct D3d12RopeDesc {
 bool d3d12_rope_supported(const D3d12RopeDesc& d);
 
 // Threads along the x-dimension of a ROPE dispatch: the rotated pairs or the
-// copied tail of a row, whichever is longer.
+// copied tail of a row, whichever is longer. The MROPE/IMROPE dispatch
+// reuses this span unchanged (pairs = n_dims/2, tail = ne0 - n_dims).
 inline std::int64_t d3d12_rope_span(std::int64_t n_dims, std::int64_t ne0) {
     return n_dims / 2 > ne0 - n_dims ? n_dims / 2 : ne0 - n_dims;
 }
@@ -525,7 +540,7 @@ bool ggml_d3d12_register();
 
 struct D3d12SelftestRow {
     std::string type; // q4_0 | q4_k | q6_k | q5_k | iq4_xs | iq3_xxs | get_rows_q6_k | add_f32 |
-                      // rope_{neox,norm}[_staged]
+                      // rope_{neox,norm}[_staged] | rope_vision | rope_mrope | rope_imrope
     int n = 0, k = 0, ncols = 0;
     // max |gpu - ref| / max |ref|; NMSE (sum e^2 / sum ref^2) for the rope_* rows
     double rel_err = 0.0;

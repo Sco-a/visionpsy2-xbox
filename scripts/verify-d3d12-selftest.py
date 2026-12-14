@@ -105,6 +105,12 @@ EXTRA = MINISTRAL | PREFILL | {
     # ROPE VISION case (mode 24), emitted when the rope_vision PSO exists.
     # Encodes n=d_head, k=heads, ncols=tokens (run_rope_vision_case).
     ("rope_vision", 64, 12, 1024),
+    # ROPE MROPE (8) LM cases, emitted when the rope_mrope PSO exists.
+    # Encodes n=dk, k=heads, ncols=tokens (run_rope_mrope_case).
+    ("rope_mrope", 256, 8, 64),
+    ("rope_mrope", 256, 8, 304),
+    # ROPE IMROPE (40) upstream Qwen3.5 shape (n_dims=64 over dk=256).
+    ("rope_imrope", 256, 8, 304),
     # IM2COL patch-embed variant case (F16 kernel -> F32 output), emitted
     # when its PSO exists. Encodes n=IW, k=IH, ncols=IC at 512x512
     # (run_im2col_patch_case in ggml_d3d12.cpp). The copy is bit-exact.
@@ -197,7 +203,8 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             if typ in DECODE:
                 tolerance = 1e-5
             elif typ in ("q8_0", "f16", "flash_attn", "flash_attn_d256", "gdn_prefill",
-                         "softplus", "sigmoid", "rope_vision", "f16_swapped"):
+                         "softplus", "sigmoid", "rope_vision", "rope_mrope", "rope_imrope",
+                         "f16_swapped"):
                 tolerance = 1e-4
             else:
                 tolerance = 0

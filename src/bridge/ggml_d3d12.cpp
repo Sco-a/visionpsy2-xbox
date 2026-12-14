@@ -91,28 +91,50 @@ bool d3d12_add_supported(const D3d12AddDesc& d) {
 bool d3d12_rope_supported(const D3d12RopeDesc& d) {
     // Same span as the dispatch in submit_ops.
     const bool vision = d.mode == kD3d12RopeModeVision;
+    const bool mrope = d.mode == kD3d12RopeModeMrope || d.mode == kD3d12RopeModeImrope;
     const std::int64_t span =
         vision ? d3d12_rope_vision_span(d.n_dims, d.ne0) : d3d12_rope_span(d.n_dims, d.ne0);
     const std::int64_t groups = (span + kD3d12RopeThreads - 1) / kD3d12RopeThreads;
-    // VISION reads whole rows only (nb[0] == sizeof(float)), upstream's
-    // contiguous_rows requirement, so the tower's strided Q/K views pass;
-    // NORMAL/NEOX keep the full-contiguity requirement they had.
+    // VISION/MROPE/IMROPE read whole rows only (nb[0] == sizeof(float)),
+    // upstream's contiguous_rows requirement, so the tower's and the LM's
+    // strided Q/K views pass; NORMAL/NEOX keep the full-contiguity
+    // requirement they had.
+    const bool strided_ok = vision || mrope;
     const bool src_rows_ok =
-        vision ? (d.src0_contiguous || d.src0_rows_contiguous) : d.src0_contiguous;
+        strided_ok ? (d.src0_contiguous || d.src0_rows_contiguous) : d.src0_contiguous;
     const bool dst_rows_ok =
-        vision ? (d.dst_contiguous || d.dst_rows_contiguous) : d.dst_contiguous;
+        strided_ok ? (d.dst_contiguous || d.dst_rows_contiguous) : d.dst_contiguous;
     // VISION positions are [h, w, ...] blocks: at least two blocks are read.
-    const bool pos_ok = vision ? d.ne_pos >= 2 * d.ne2 : d.ne_pos == d.ne2;
+    // MROPE/IMROPE positions are the four [t, block1, block2, e] blocks
+    // (ggml.c asserts exactly 4 * ne2; >= is the permissive form, as for
+    // VISION, and the kernel reads only those four blocks).
+    const bool pos_ok = mrope    ? d.ne_pos >= 4 * d.ne2
+                        : vision ? d.ne_pos >= 2 * d.ne2
+                                 : d.ne_pos == d.ne2;
     // VISION shape (ggml-cpu asserts n_dims == ne0/2): the two live sections
     // tile the pairs, and the GPU kernel has no YaRN ramp.
     const bool vision_ok =
         !vision || (d.n_dims * 2 == d.ne0 && d.sections[0] > 0 &&
                     d.sections[0] + d.sections[1] == d.n_dims && d.ext_factor == 0.0f);
+    // MROPE/IMROPE shape (ggml_mrope_cache_init, ops.cpp): sections count
+    // pairs and need not tile n_dims/2 -- the kernel reproduces the CPU's
+    // sector = pair % sect_dims including the wrap -- but ggml-cpu asserts
+    // sect_dims <= ne0 and sections[0..2] not all zero, and the GPU kernel
+    // has no YaRN ramp (ext_factor == 0; freq_factors are refused below for
+    // every mode). A partial rotation (n_dims < ne0, copied tail) is the
+    // LM case and stays accepted.
+    const std::int64_t sect_dims =
+        static_cast<std::int64_t>(d.sections[0]) + d.sections[1] + d.sections[2] + d.sections[3];
+    const bool mrope_ok =
+        !mrope ||
+        (d.sections[0] >= 0 && d.sections[1] >= 0 && d.sections[2] >= 0 && d.sections[3] >= 0 &&
+         sect_dims > 0 && sect_dims <= d.ne0 &&
+         (d.sections[0] > 0 || d.sections[1] > 0 || d.sections[2] > 0) && d.ext_factor == 0.0f);
     return d.src0_type == GGML_TYPE_F32 && d.dst_type == GGML_TYPE_F32 && d.same_shape &&
            src_rows_ok && dst_rows_ok && !d.src0_in_weight_buffer && !d.src0_in_non_host_buffer &&
            !d.pos_in_non_host_buffer && d.pos_type == GGML_TYPE_I32 && !d.has_freq_factors &&
-           (d.mode == kD3d12RopeModeNormal || d.mode == kD3d12RopeModeNeox || vision) &&
-           d.n_offs == 0 && vision_ok && pos_ok && d.n_dims > 0 && d.n_dims % 2 == 0 &&
+           (d.mode == kD3d12RopeModeNormal || d.mode == kD3d12RopeModeNeox || vision || mrope) &&
+           d.n_offs == 0 && vision_ok && mrope_ok && pos_ok && d.n_dims > 0 && d.n_dims % 2 == 0 &&
            d.n_dims <= d.ne0 && d.ne0 > 0 && d.ne1 > 0 && d.ne2 > 0 && d.ne3 == 1 &&
            d.ne1 <= kD3d12MaxGroups && d.ne2 <= kD3d12MaxGroups && groups <= kD3d12MaxGroups;
 }
@@ -938,6 +960,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_rope_vision_f32_dxil.h"
             #define XLLAMA_D3D12_HAS_ROPE_VISION 1
         #endif
+        #if __has_include("ggml_d3d12_rope_mrope_f32_dxil.h")
+            #include "ggml_d3d12_rope_mrope_f32_dxil.h"
+            #define XLLAMA_D3D12_HAS_ROPE_MROPE 1
+        #endif
         #if __has_include("ggml_d3d12_rmsnorm_f32_dxil.h") &&                   \
                           __has_include(                                        \
                               "ggml_d3d12_silu_f32_dxil.h") &&                  \
@@ -1322,6 +1348,7 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_add_bias;    // F32 bias ADD
     ComPtr<ID3D12PipelineState> pso_rope;        // F32 ROPE
     ComPtr<ID3D12PipelineState> pso_rope_vision; // F32 ROPE mode VISION (24)
+    ComPtr<ID3D12PipelineState> pso_rope_mrope;  // F32 ROPE modes MROPE (8) / IMROPE (40)
     // A2 elementwise kernels. `elementwise` also means the root signature has
     // the extra t1 SRV; the three `*_ready` flags are per created PSO.
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
@@ -1381,6 +1408,7 @@ struct Gpu {
     bool rope = false;
     bool rope_yarn = true;          // d3d12-rope-yarn.txt = 0 keeps YaRN on the CPU
     bool rope_vision_ready = false; // pso_rope_vision created (needs generated DXIL)
+    bool rope_mrope_ready = false;  // pso_rope_mrope created (needs generated DXIL)
     ComPtr<ID3D12QueryHeap> ts;
     ComPtr<ID3D12Resource> ts_rb;
     // #421 per-dispatch timing (d3d12-dispatch-timing.txt): one timestamp
@@ -2801,9 +2829,25 @@ bool init_gpu(Gpu& g) {
             }
         }
         #endif
+        #ifdef XLLAMA_D3D12_HAS_ROPE_MROPE
+        if (g.rope) { // a missing mrope PSO must not take NORMAL/NEOX/VISION down
+            D3D12_COMPUTE_PIPELINE_STATE_DESC md = {};
+            md.pRootSignature = g.root.Get();
+            md.CS.pShaderBytecode = kGgmlD3d12RopeMropeF32Dxil;
+            md.CS.BytecodeLength = kGgmlD3d12RopeMropeF32DxilSize;
+            hr = g.device->CreateComputePipelineState(&md, IID_PPV_ARGS(&g.pso_rope_mrope));
+            if (FAILED(hr)) {
+                log_output("[xllama] d3d12: ROPE mrope unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hr) + "\n");
+            } else {
+                g.rope_mrope_ready = true;
+            }
+        }
+        #endif
     }
     log_output(std::string("[xllama] d3d12: rope=") + (g.rope ? "1" : "0") +
-               " rope_vision=" + (g.rope_vision_ready ? "1" : "0") + "\n");
+               " rope_vision=" + (g.rope_vision_ready ? "1" : "0") +
+               " rope_mrope=" + (g.rope_mrope_ready ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_ELEM
     if (g.elementwise || g.ssmconv || g.softmax || g.swiglu) {
         const auto try_elem_pso = [&](const char* name, const void* blob, std::size_t size,
@@ -4485,6 +4529,52 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     after_dispatch();
                     continue;
                 }
+                if (is_rope &&
+                    (op.mode == kD3d12RopeModeMrope || op.mode == kD3d12RopeModeImrope)) {
+                    const ggml_tensor* x = node->src[0];
+                    const std::int32_t* par = node->op_params;
+                    float freq_base = 0.0f, freq_scale = 0.0f, attn_factor_r = 0.0f;
+                    std::memcpy(&freq_base, par + 5, sizeof(float));
+                    std::memcpy(&freq_scale, par + 6, sizeof(float));
+                    std::memcpy(&attn_factor_r, par + 8, sizeof(float));
+                    const float theta_scale =
+                        powf(freq_base, -2.0f / static_cast<float>(op.n_dims));
+                    const std::uint32_t xr = op.staged ? static_cast<std::uint32_t>(x->ne[0])
+                                                       : static_cast<std::uint32_t>(x->nb[1] / 4);
+                    const std::uint32_t xt = op.staged ? xr * static_cast<std::uint32_t>(x->ne[1])
+                                                       : static_cast<std::uint32_t>(x->nb[2] / 4);
+                    std::uint32_t c[16] = {static_cast<std::uint32_t>(node->ne[0]),
+                                           static_cast<std::uint32_t>(op.n_dims),
+                                           static_cast<std::uint32_t>(op.mode),
+                                           static_cast<std::uint32_t>(par[11]),
+                                           static_cast<std::uint32_t>(par[12]),
+                                           static_cast<std::uint32_t>(par[13]),
+                                           static_cast<std::uint32_t>(par[14]),
+                                           xr,
+                                           xt,
+                                           static_cast<std::uint32_t>(node->nb[1] / 4),
+                                           static_cast<std::uint32_t>(node->nb[2] / 4),
+                                           static_cast<std::uint32_t>(node->ne[2]),
+                                           0,
+                                           0,
+                                           0,
+                                           0};
+                    std::memcpy(&c[12], &theta_scale, sizeof(float));
+                    std::memcpy(&c[13], &freq_scale, sizeof(float));
+                    std::memcpy(&c[14], &attn_factor_r, sizeof(float));
+                    cl->SetPipelineState(g.pso_rope_mrope.Get());
+                    cl->SetComputeRoot32BitConstants(0, 16, c, 0);
+                    cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
+                    cl->SetComputeRootUnorderedAccessView(3, op.staged ? xq_va + op.xq_off
+                                                                       : tensor_va(x));
+                    cl->SetComputeRootUnorderedAccessView(4, xq_va + op.tab_off);
+                    const std::int64_t span = d3d12_rope_span(op.n_dims, node->ne[0]);
+                    cl->Dispatch(
+                        static_cast<UINT>((span + kD3d12RopeThreads - 1) / kD3d12RopeThreads),
+                        static_cast<UINT>(node->ne[1]), static_cast<UINT>(node->ne[2]));
+                    after_dispatch();
+                    continue;
+                }
                 if (is_rope) {
                     const ggml_tensor* x = node->src[0];
                     const std::uint32_t nd = static_cast<std::uint32_t>(op.n_dims);
@@ -5810,12 +5900,15 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             std::memcpy(&rp.beta_slow, op_params + 10, sizeof(float));
             const std::int64_t nt = node->ne[2];
             const bool vision = op_params[2] == kD3d12RopeModeVision;
-            // VISION computes pow/cos/sin in the kernel from the positions
-            // (staged into g.xq below, in the u2 slot the table would use);
-            // NORMAL/NEOX stage a CPU cos/sin table instead.
+            const bool mrope =
+                op_params[2] == kD3d12RopeModeMrope || op_params[2] == kD3d12RopeModeImrope;
+            // VISION/MROPE/IMROPE compute pow/cos/sin in the kernel from the
+            // positions (staged into g.xq below, in the u2 slot the table
+            // would use); NORMAL/NEOX stage a CPU cos/sin table instead.
+            const bool staged_pos = vision || mrope;
             const std::size_t pos_bytes = static_cast<std::size_t>(ggml_nbytes(pos));
             const std::size_t tab_bytes =
-                vision ? pos_bytes : static_cast<std::size_t>(nt) * rp.n_dims * sizeof(float);
+                staged_pos ? pos_bytes : static_cast<std::size_t>(nt) * rp.n_dims * sizeof(float);
             const bool direct = a->buffer->buft == &kHostBuft;
             std::size_t xbytes = 0;
             if (!direct) {
@@ -5838,7 +5931,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 return ((xbytes + 255) & ~std::size_t(255)) +
                        (has_table ? 0 : ((tab_bytes + 255) & ~std::size_t(255)));
             };
-            const RopeTable* tab = vision ? nullptr : find_table();
+            const RopeTable* tab = staged_pos ? nullptr : find_table();
             if (used + need_bytes(tab != nullptr) > g.xq_bytes) {
                 if (!flush_r("rope-table"))
                     return GGML_STATUS_FAILED;
@@ -5849,8 +5942,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.mode = op_params[2];
             if (!ensure_xq(g, used + need_bytes(tab != nullptr)))
                 return GGML_STATUS_FAILED;
-            if (!direct && vision) {
-                // Strided source (the tower's Q/K views): gather rows into the
+            if (!direct && staged_pos) {
+                // Strided source (the tower's / LM's Q/K views): gather rows into the
                 // dense [ne0, rows, tokens] layout the shader strides describe.
                 const std::size_t row_bytes = static_cast<std::size_t>(a->ne[0]) * sizeof(float);
                 float* dstp = reinterpret_cast<float*>(g.xq_ptr + used);
@@ -5870,7 +5963,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             } else {
                 o.staged = false;
             }
-            if (!vision && !tab) {
+            if (!staged_pos && !tab) {
                 const auto* ids = static_cast<const std::int32_t*>(pos->data);
                 auto* t = reinterpret_cast<float*>(g.xq_ptr + used);
                 for (std::int64_t i = 0; i < nt; ++i)
@@ -5879,9 +5972,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 tab = &tables.back();
                 used += (tab_bytes + 255) & ~std::size_t(255);
             }
-            if (vision) {
+            if (staged_pos) {
                 std::memcpy(g.xq_ptr + used, pos->data, pos_bytes);
-                o.tab_off = used; // u2 for the vision kernel: staged positions
+                o.tab_off = used; // u2 for the vision/mrope kernel: staged positions
             } else {
                 o.tab_off = tab->off;
             }
@@ -6407,6 +6500,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.src0_rows_contiguous = a->nb[0] == sizeof(float);
         d.dst_rows_contiguous = op->nb[0] == sizeof(float);
         if (d.mode == kD3d12RopeModeVision && !gpu().rope_vision_ready)
+            return false; // no PSO: generated DXIL header missing or PSO creation failed
+        if ((d.mode == kD3d12RopeModeMrope || d.mode == kD3d12RopeModeImrope) &&
+            !gpu().rope_mrope_ready)
             return false; // no PSO: generated DXIL header missing or PSO creation failed
         return d3d12_rope_supported(d) && (d.ext_factor == 0.0f || gpu().rope_yarn);
     }
@@ -8502,6 +8598,147 @@ D3d12SelftestRow run_rope_vision_case(ggml_backend_t backend) {
     return row;
 }
 
+// ROPE MROPE (8) / IMROPE (40) at LM shapes: ne0 = 256, 8 heads. The mode 8
+// case uses n_dims = 128 with sections 16/16/16/16 (sum = n_dims/2 pairs,
+// one chunk per position block); the IMROPE case is the upstream Qwen3.5
+// shape (n_dims = 64, sections [11, 11, 10, 0], partial rotation over a
+// 256-wide head). Positions are the [t, block1, block2, e] blocks of
+// set_position_mrope_2d on a 2D grid (block1 = column, block2 = row,
+// block3 = 0, block0 = sequential index), as an image span lays them out.
+// Reference is the same ggml_rope_multi on ggml-cpu; tolerance 1e-4 (the
+// VISION case), because this kernel computes pow/cos/sin on the GPU.
+D3d12SelftestRow run_rope_mrope_case(ggml_backend_t backend, int mode, int n_dims,
+                                     const int sections_in[4], int tokens, const char* type) {
+    constexpr int kHeadDim = 256, kHeads = 8;
+    constexpr double kRopeMropeRelTol = 1e-4;
+    D3d12SelftestRow row;
+    row.type = type;
+    row.n = kHeadDim;
+    row.k = kHeads;
+    row.ncols = tokens;
+    const std::size_t count = static_cast<std::size_t>(kHeadDim) * kHeads * tokens;
+
+    ggml_init_params ip = {};
+    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx_x = ggml_init(ip);
+    ggml_context* ctx_p = ggml_init(ip);
+    ggml_context* ctx_g = ggml_init(ip);
+    if (!ctx_x || !ctx_p || !ctx_g) {
+        row.error = "context allocation failed";
+        ggml_free(ctx_g);
+        ggml_free(ctx_p);
+        ggml_free(ctx_x);
+        return row;
+    }
+    ggml_tensor* x = ggml_new_tensor_3d(ctx_x, GGML_TYPE_F32, kHeadDim, kHeads, tokens);
+    ggml_tensor* pos = ggml_new_tensor_1d(ctx_p, GGML_TYPE_I32, 4 * tokens);
+    ggml_backend_buffer_t xbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_x, &kHostBuft);
+    ggml_backend_buffer_t pbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_p, &kHostBuft);
+    ggml_gallocr_t galloc = nullptr;
+    auto cleanup = [&] {
+        if (galloc)
+            ggml_gallocr_free(galloc);
+        if (xbuf)
+            ggml_backend_buffer_free(xbuf);
+        if (pbuf)
+            ggml_backend_buffer_free(pbuf);
+        ggml_free(ctx_g);
+        ggml_free(ctx_p);
+        ggml_free(ctx_x);
+    };
+    if (!xbuf || !pbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    std::mt19937 rng(4242u + 8u * 17u + static_cast<unsigned>(tokens));
+    std::uniform_real_distribution<float> uni(-2.f, 2.f);
+    std::vector<float> xf(count);
+    for (float& v : xf)
+        v = uni(rng);
+    std::vector<std::int32_t> pv(static_cast<std::size_t>(4 * tokens));
+    const int width = tokens == 64 ? 8 : 19; // 64 = 8x8, 304 = 16x19
+    for (int t = 0; t < tokens; ++t) {
+        pv[static_cast<std::size_t>(t)] = t;                      // block 0: sequential
+        pv[static_cast<std::size_t>(tokens + t)] = t % width;     // block 1: column
+        pv[static_cast<std::size_t>(2 * tokens + t)] = t / width; // block 2: row
+        pv[static_cast<std::size_t>(3 * tokens + t)] = 0;         // block 3: extra
+    }
+    ggml_backend_tensor_set(x, xf.data(), 0, count * sizeof(float));
+    ggml_backend_tensor_set(pos, pv.data(), 0, pv.size() * sizeof(std::int32_t));
+
+    int sections[4] = {sections_in[0], sections_in[1], sections_in[2], sections_in[3]};
+    ggml_tensor* y = ggml_rope_multi(ctx_g, x, pos, nullptr, n_dims, sections, mode, 32768,
+                                     10000.0f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+    ggml_cgraph* gf_graph = ggml_new_graph(ctx_g);
+    ggml_build_forward_expand(gf_graph, y);
+    galloc = ggml_gallocr_new(&kHostBuft);
+    if (!ggml_gallocr_alloc_graph(galloc, gf_graph)) {
+        row.error = "graph allocation failed";
+        cleanup();
+        return row;
+    }
+    log_output(std::string("[xllama] d3d12be: case ") + type +
+               " d=256 H=8 T=" + std::to_string(tokens) + " compute start\n");
+    ggml_status st = ggml_backend_graph_compute(backend, gf_graph); // warm-up
+    std::vector<double> ms;
+    for (int i = 0; i < kSelftestTimedRuns && st == GGML_STATUS_SUCCESS; ++i) {
+        st = ggml_backend_graph_compute(backend, gf_graph);
+        ms.push_back(gpu().last_gpu_ms);
+    }
+    row.d3d12_ran = st == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+    row.gpu_ms = ms[ms.size() / 2];
+    std::vector<float> got(count);
+    ggml_backend_tensor_get(y, got.data(), 0, count * sizeof(float));
+
+    // Reference: the same ROPE mode on ggml-cpu.
+    ggml_init_params rp = {};
+    rp.mem_size = count * sizeof(float) * 2 + (4u << 20);
+    ggml_context* rc = ggml_init(rp);
+    if (!rc) {
+        row.error = "reference context allocation failed";
+        cleanup();
+        return row;
+    }
+    ggml_tensor* rx = ggml_new_tensor_3d(rc, GGML_TYPE_F32, kHeadDim, kHeads, tokens);
+    ggml_tensor* rpos = ggml_new_tensor_1d(rc, GGML_TYPE_I32, 4 * tokens);
+    std::memcpy(rx->data, xf.data(), count * sizeof(float));
+    std::memcpy(rpos->data, pv.data(), pv.size() * sizeof(std::int32_t));
+    int rsections[4] = {sections_in[0], sections_in[1], sections_in[2], sections_in[3]};
+    ggml_tensor* ry = ggml_rope_multi(rc, rx, rpos, nullptr, n_dims, rsections, mode, 32768,
+                                      10000.0f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+    ggml_cgraph* rg = ggml_new_graph(rc);
+    ggml_build_forward_expand(rg, ry);
+    const bool ref_ok = ggml_graph_compute_with_ctx(rc, rg, 1) == GGML_STATUS_SUCCESS;
+    double max_ref = 0.0, max_diff = 0.0;
+    bool finite = ref_ok;
+    if (ref_ok) {
+        const auto* ref = static_cast<const float*>(ry->data);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(ref[i]) || !std::isfinite(got[i]))
+                finite = false;
+            max_ref = std::max(max_ref, std::fabs(static_cast<double>(ref[i])));
+            max_diff = std::max(max_diff, std::fabs(static_cast<double>(ref[i]) - got[i]));
+        }
+    }
+    ggml_free(rc);
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = ref_ok && finite && row.rel_err <= kRopeMropeRelTol;
+    if (!row.ok)
+        row.error = !ref_ok  ? "cpu reference failed"
+                    : finite ? std::string("mismatch vs ggml-cpu rope_multi ") + type
+                             : std::string("non-finite ") + type + " output";
+    cleanup();
+    return row;
+}
+
 // SOFTPLUS vs the ggml-cpu definition (llama.cpp/ggml/src/ggml-cpu/
 // unary-ops.cpp): y = x > 20 ? x : log(1 + exp(x)). The ramp covers both
 // branches and the first lanes pin the extremes. Verdict: rel_err <= 1e-4
@@ -8830,6 +9067,20 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_gdn_prefill_case(backend));
     if (gpu().rope_vision_ready && include("rope_vision"))
         out->push_back(run_rope_vision_case(backend));
+    // LM ROPE (dk=256, 8 Q heads): mode 8 chunked sections at 64/304 tokens,
+    // plus the upstream Qwen3.5 IMROPE shape (n_dims=64, tail copied).
+    if (gpu().rope_mrope_ready && include("rope_mrope")) {
+        const int s8[4] = {16, 16, 16, 16};
+        out->push_back(
+            run_rope_mrope_case(backend, GGML_ROPE_TYPE_MROPE, 128, s8, 64, "rope_mrope"));
+        out->push_back(
+            run_rope_mrope_case(backend, GGML_ROPE_TYPE_MROPE, 128, s8, 304, "rope_mrope"));
+    }
+    if (gpu().rope_mrope_ready && include("rope_imrope")) {
+        const int s40[4] = {11, 11, 10, 0};
+        out->push_back(
+            run_rope_mrope_case(backend, GGML_ROPE_TYPE_IMROPE, 64, s40, 304, "rope_imrope"));
+    }
     if (gpu().softplus_ready && include("softplus"))
         out->push_back(run_softplus_case(backend));
     if (gpu().sigmoid_ready && include("sigmoid"))

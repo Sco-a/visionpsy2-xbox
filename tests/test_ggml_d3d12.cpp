@@ -873,7 +873,57 @@ TEST_CASE("ggml_d3d12: ROPE rules") {
     t.has_freq_factors = true;
     CHECK_FALSE(d3d12_rope_supported(t));
     t = d;
-    t.mode = 8; // MROPE
+    t.mode = 8; // MROPE with the defaults above (ne_pos=1, no sections): refused
+    CHECK_FALSE(d3d12_rope_supported(t));
+    // MROPE (8) / IMROPE (40): LM shape ne0=256, 8 heads, positions [4*T].
+    // Sections count pairs: mode 8 here tiles n_dims/2 = 64 pairs as
+    // 16/16/16/16; the gate itself only mirrors the ggml-cpu asserts
+    // (sect_dims in (0, ne0], sections[0..2] not all zero, ext_factor == 0),
+    // because the kernel reproduces sector = pair % sect_dims incl. wrap.
+    t = d;
+    t.mode = kD3d12RopeModeMrope;
+    t.ne0 = 256;
+    t.ne1 = 8;
+    t.ne2 = 304;
+    t.ne_pos = 4 * 304;
+    t.n_dims = 128;
+    t.sections[0] = 16;
+    t.sections[1] = 16;
+    t.sections[2] = 16;
+    t.sections[3] = 16;
+    CHECK(d3d12_rope_supported(t));
+    t.n_dims = 64; // partial rotation, the tail is copied
+    CHECK(d3d12_rope_supported(t));
+    t.mode = kD3d12RopeModeImrope; // upstream Qwen3.5: n_dims=64, [11,11,10,0]
+    t.sections[0] = 11;
+    t.sections[1] = 11;
+    t.sections[2] = 10;
+    t.sections[3] = 0;
+    CHECK(d3d12_rope_supported(t));
+    t.src0_contiguous = false; // rows stay contiguous (nb[0] == sizeof(float))
+    CHECK(d3d12_rope_supported(t));
+    t.ne_pos = 304; // MROPE positions are four blocks, not one per token
+    CHECK_FALSE(d3d12_rope_supported(t));
+    t.ne_pos = 4 * 304;
+    t.ext_factor = 1.0f; // the mrope kernel has no YaRN ramp
+    CHECK_FALSE(d3d12_rope_supported(t));
+    t.ext_factor = 0.0f;
+    t.sections[0] = t.sections[1] = t.sections[2] = 0; // ggml-cpu asserts not all zero
+    CHECK_FALSE(d3d12_rope_supported(t));
+    t.sections[0] = 257; // sect_dims > ne0: ggml-cpu asserts sect_dims <= ne0
+    CHECK_FALSE(d3d12_rope_supported(t));
+    t = d;
+    t.mode = kD3d12RopeModeMrope;
+    t.ne0 = 256;
+    t.ne1 = 8;
+    t.ne2 = 304;
+    t.ne_pos = 4 * 304;
+    t.n_dims = 128;
+    t.sections[0] = 16;
+    t.sections[1] = 16;
+    t.sections[2] = 16;
+    t.sections[3] = 16;
+    t.has_freq_factors = true;
     CHECK_FALSE(d3d12_rope_supported(t));
     // VISION (24): tower shape ne0=64, n_dims=32, sections 16/16/16/16,
     // positions [h, w, h, w] (ne_pos >= 2*ne2), strided Q/K view rows.

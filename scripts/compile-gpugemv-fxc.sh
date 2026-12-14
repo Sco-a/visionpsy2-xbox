@@ -87,6 +87,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_rope_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_rope_vision_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_rope_vision_f32_dxil.h" \
 	"shaders/ggml_d3d12_rope_vision_f32.hlsl" "kGgmlD3d12RopeVisionF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_rope_mrope_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_rope_mrope_f32_dxil.h" \
+	"shaders/ggml_d3d12_rope_mrope_f32.hlsl" "kGgmlD3d12RopeMropeF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_rmsnorm_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_rmsnorm_f32_dxil.h" \
 	"shaders/ggml_d3d12_rmsnorm_f32.hlsl" "kGgmlD3d12RmsNormF32Dxil"
