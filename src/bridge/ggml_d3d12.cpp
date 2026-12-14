@@ -989,6 +989,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_SOFTPLUS 1
             #include "ggml_d3d12_softplus_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_sigmoid_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_SIGMOID 1
+            #include "ggml_d3d12_sigmoid_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_dxil.h")
             #define XLLAMA_D3D12_HAS_FA 1
             #include "ggml_d3d12_flash_attn_f16_dxil.h"
@@ -1321,7 +1325,7 @@ struct Gpu {
     // A2 elementwise kernels. `elementwise` also means the root signature has
     // the extra t1 SRV; the three `*_ready` flags are per created PSO.
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
-    ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa, pso_softplus;
+    ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa, pso_softplus, pso_sigmoid;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
         pso_concat;
@@ -1357,7 +1361,7 @@ struct Gpu {
     int fa_k_param = -1, fa_v_param = -1, fa_mask_param = -1; // t2/t3/t4 root indices
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
-    // bit0 RMS_NORM, bit1 SILU/SOFTPLUS, bit2 same-shape ADD, bit3 same-shape MUL,
+    // bit0 RMS_NORM, bit1 SILU/SOFTPLUS/SIGMOID, bit2 same-shape ADD, bit3 same-shape MUL,
     // bit4 broadcast MUL, bit5 broadcast ADD. Default all; a cleared bit keeps
     // that op on CPU. The vision encoder needs both broadcast paths.
     unsigned elem_mask = 0x3Fu;
@@ -1368,6 +1372,7 @@ struct Gpu {
     int t2_param = -1;    // root parameter index of the optional t2 SRV (layernorm/FA K)
     bool rmsnorm_ready = false, silu_ready = false, elem_add_ready = false;
     bool softplus_ready = false; // shares elem_mask bit1 with SiLU
+    bool sigmoid_ready = false;  // shares elem_mask bit1 with SiLU/SOFTPLUS
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
     // d3d12-bias-add.txt = 1: supports_op accepts the bias ADD, so llama.cpp
@@ -2827,6 +2832,12 @@ bool init_gpu(Gpu& g) {
             #else
         log_output("[xllama] d3d12: softplus blob absent; SOFTPLUS stays on CPU\n");
             #endif
+            #ifdef XLLAMA_D3D12_HAS_SIGMOID
+        g.sigmoid_ready = try_elem_pso("sigmoid", kGgmlD3d12SigmoidF32Dxil,
+                                       kGgmlD3d12SigmoidF32DxilSize, g.pso_sigmoid);
+            #else
+        log_output("[xllama] d3d12: sigmoid blob absent; SIGMOID stays on CPU\n");
+            #endif
         g.elem_add_ready =
             try_elem_pso("add", kGgmlD3d12AddF32Dxil, kGgmlD3d12AddF32DxilSize, g.pso_elem_add);
         if (g.elementwise)
@@ -2855,13 +2866,14 @@ bool init_gpu(Gpu& g) {
             #endif
     }
         #endif
-    log_output(std::string("[xllama] d3d12: elementwise=") + (g.elementwise ? "1" : "0") +
-               " ssmconv=" + (g.ssmconv ? "1" : "0") + " softmax=" + (g.softmax ? "1" : "0") +
-               " rmsnorm=" + (g.rmsnorm_ready ? "1" : "0") + " silu=" + (g.silu_ready ? "1" : "0") +
-               " elem_add=" + (g.elem_add_ready ? "1" : "0") + " mul=" + (g.mul_ready ? "1" : "0") +
-               " ssm_conv=" + (g.ssmconv_ready ? "1" : "0") + " softmax=" +
-               (g.softmax_ready ? "1" : "0") + " swiglu=" + (g.swiglu_ready ? "1" : "0") +
-               " softplus=" + (g.softplus_ready ? "1" : "0") + "\n");
+    log_output(
+        std::string("[xllama] d3d12: elementwise=") + (g.elementwise ? "1" : "0") +
+        " ssmconv=" + (g.ssmconv ? "1" : "0") + " softmax=" + (g.softmax ? "1" : "0") +
+        " rmsnorm=" + (g.rmsnorm_ready ? "1" : "0") + " silu=" + (g.silu_ready ? "1" : "0") +
+        " elem_add=" + (g.elem_add_ready ? "1" : "0") + " mul=" + (g.mul_ready ? "1" : "0") +
+        " ssm_conv=" + (g.ssmconv_ready ? "1" : "0") + " softmax=" + (g.softmax_ready ? "1" : "0") +
+        " swiglu=" + (g.swiglu_ready ? "1" : "0") + " softplus=" + (g.softplus_ready ? "1" : "0") +
+        " sigmoid=" + (g.sigmoid_ready ? "1" : "0") + "\n");
         #if defined(XLLAMA_D3D12_HAS_GDN_PREFILL) || defined(XLLAMA_D3D12_HAS_GDN_PREFILL_V2)
     if (g.gdn_prefill) {
         bool pso_ok = false;
@@ -3688,6 +3700,8 @@ const char* dispatch_op_name(const ggml_tensor* node) {
     case GGML_OP_UNARY:
         if (ggml_get_unary_op(node) == GGML_UNARY_OP_SOFTPLUS)
             return "softplus";
+        if (ggml_get_unary_op(node) == GGML_UNARY_OP_SIGMOID)
+            return "sigmoid";
         return ggml_get_unary_op(node) == GGML_UNARY_OP_GELU ? "gelu" : "silu";
     case GGML_OP_IM2COL:
         return "im2col";
@@ -3767,6 +3781,7 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
         const bool gelu = ggml_get_unary_op(node) == GGML_UNARY_OP_GELU;
         k.op = gelu                                                ? "gelu"
                : ggml_get_unary_op(node) == GGML_UNARY_OP_SOFTPLUS ? "softplus"
+               : ggml_get_unary_op(node) == GGML_UNARY_OP_SIGMOID  ? "sigmoid"
                                                                    : "silu";
         k.threads = gelu ? 128 : kD3d12ElemThreads;
     } else if (node->op == GGML_OP_MUL) {
@@ -4031,6 +4046,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_silu.Get());
                     else if (op.elem == 22)
                         cl->SetPipelineState(g.pso_softplus.Get());
+                    else if (op.elem == 23)
+                        cl->SetPipelineState(g.pso_sigmoid.Get());
                     else if (op.elem == 4)
                         cl->SetPipelineState(g.pso_mul.Get());
                     else if (op.elem == 5)
@@ -4237,7 +4254,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     cl->SetComputeRootShaderResourceView(1, src0_va);
                     if (op.elem == 1 || op.elem == 3 || op.elem == 4 || op.elem == 5 ||
                         op.elem == 6 || op.elem == 7 || op.elem == 14 || op.elem == 16 ||
-                        (op.elem >= 9 && op.elem != 17 && op.elem != 22)) {
+                        (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
                             return;
@@ -4419,6 +4436,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     else {
                         const int threads = op.elem == 5    ? kD3d12SsmConvThreads
                                             : op.elem == 22 ? kD3d12ElemThreads
+                                            : op.elem == 23 ? kD3d12ElemThreads
                                             : op.elem >= 9  ? kD3d12SetRowsThreads
                                                             : kD3d12ElemThreads;
                         cl->Dispatch(static_cast<UINT>((op.total + threads - 1) / threads), 1, 1);
@@ -4873,7 +4891,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_UNARY:
             if (ggml_get_unary_op(node) != GGML_UNARY_OP_SILU &&
                 ggml_get_unary_op(node) != GGML_UNARY_OP_GELU &&
-                ggml_get_unary_op(node) != GGML_UNARY_OP_SOFTPLUS)
+                ggml_get_unary_op(node) != GGML_UNARY_OP_SOFTPLUS &&
+                ggml_get_unary_op(node) != GGML_UNARY_OP_SIGMOID)
                 GGML_ABORT("d3d12: unsupported unary op %s", ggml_op_desc(node));
             mm.push_back(node);
             break;
@@ -5597,6 +5616,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                      : node->op == GGML_OP_UNARY
                          ? (ggml_get_unary_op(node) == GGML_UNARY_OP_GELU       ? 15
                             : ggml_get_unary_op(node) == GGML_UNARY_OP_SOFTPLUS ? 22
+                            : ggml_get_unary_op(node) == GGML_UNARY_OP_SIGMOID  ? 23
                                                                                 : 2)
                      : is_elem_add(node)                                                     ? 3
                      : node->op == GGML_OP_MUL && !is_bcast_bin(node) && !is_bcast_tok(node) ? 4
@@ -6422,9 +6442,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const bool softplus = ggml_get_unary_op(op) == GGML_UNARY_OP_SOFTPLUS &&
                               gpu().softplus_ready &&
                               (gpu().elem_mask & 2u) != 0; // same debug bit as SiLU (see elem_mask)
-        if ((!silu && !gelu && !softplus) || !f32_host(op->src[0]))
+        const bool sigmoid = ggml_get_unary_op(op) == GGML_UNARY_OP_SIGMOID &&
+                             gpu().sigmoid_ready &&
+                             (gpu().elem_mask & 2u) != 0; // same debug bit as SiLU/SOFTPLUS
+        if ((!silu && !gelu && !softplus && !sigmoid) || !f32_host(op->src[0]))
             return false;
-        // The GELU shader is 128-threaded, SiLU/SOFTPLUS 64. elem_total_ok() assumes the
+        // The GELU shader is 128-threaded, SiLU/SOFTPLUS/SIGMOID 64. elem_total_ok() assumes the
         // 64-thread A2 bound and refused the 1080p FFN GELU [4304 1024]; the
         // same check keeps a 12M-element GELU (SmolVLM ffn_up) on the CPU.
         const int unary_threads = gelu ? 128 : kD3d12ElemThreads;
@@ -6439,9 +6462,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                 std::snprintf(
                     msg, sizeof(msg),
                     "[xllama] d3d12 vision UNARY refused total=%lld silu=%d gelu=%d softplus=%d "
-                    "elem_ok=%d host=%d same=%d contig=%d nb0=%lld type=%s\n",
+                    "sigmoid=%d elem_ok=%d host=%d same=%d contig=%d nb0=%lld type=%s\n",
                     static_cast<long long>(ggml_nelements(op)), silu ? 1 : 0, gelu ? 1 : 0,
-                    softplus ? 1 : 0, elem_total_ok_n(op, unary_threads) ? 1 : 0,
+                    softplus ? 1 : 0, sigmoid ? 1 : 0, elem_total_ok_n(op, unary_threads) ? 1 : 0,
                     f32_host(op->src[0]) ? 1 : 0, ggml_are_same_shape(op->src[0], op) ? 1 : 0,
                     ggml_is_contiguous(op) ? 1 : 0, static_cast<long long>(op->nb[0]),
                     ggml_type_name(op->type));
@@ -8552,6 +8575,78 @@ D3d12SelftestRow run_softplus_case(ggml_backend_t backend) {
     return row;
 }
 
+// SIGMOID vs the ggml-cpu definition (llama.cpp/ggml/src/ggml-cpu/
+// unary-ops.cpp): y = 1 / (1 + exp(-x)), no clamp. The ramp covers the
+// transition and the first lanes pin the extremes (saturation at 0/1).
+// Verdict: rel_err <= 1e-4 against max|ref| (the vision-case tolerance);
+// max|ref| is 1 here, so this bounds the absolute error, because the GPU
+// exp differs from libm in the last ulps.
+D3d12SelftestRow run_sigmoid_case(ggml_backend_t backend) {
+    constexpr int width = 257;
+    constexpr int columns = 2;
+    constexpr int count = width * columns;
+    D3d12SelftestRow row;
+    row.type = "sigmoid";
+    row.n = width;
+    row.ncols = columns;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> activations(ggml_init(params),
+                                                                          ggml_free);
+    if (!activations) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* input = ggml_new_tensor_2d(activations.get(), GGML_TYPE_F32, width, columns);
+    ggml_tensor* output = ggml_sigmoid(activations.get(), input);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> host_buffer(
+        ggml_backend_alloc_ctx_tensors_from_buft(activations.get(), &kHostBuft),
+        ggml_backend_buffer_free);
+    if (!host_buffer) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+
+    float input_values[count], expected[count];
+    const float extremes[] = {-100.f, -50.f, -20.f, -1.f, 0.f, 1.f, 20.f, 20.5f, 50.f, 100.f};
+    const int n_extremes = static_cast<int>(sizeof(extremes) / sizeof(extremes[0]));
+    for (int i = 0; i < count; ++i) {
+        const float x = i < n_extremes ? extremes[i] : static_cast<float>(i - 64) * 0.25f;
+        input_values[i] = x;
+        expected[i] = static_cast<float>(1.0 / (1.0 + std::exp(-static_cast<double>(x))));
+    }
+    ggml_backend_tensor_set(input, input_values, 0, sizeof(input_values));
+    ggml_cgraph* graph = ggml_new_graph(activations.get());
+    ggml_build_forward_expand(graph, output);
+    log_cold_scratch("sigmoid");
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+
+    row.gpu_ms = gpu().last_gpu_ms;
+    float actual[count];
+    ggml_backend_tensor_get(output, actual, 0, sizeof(actual));
+    double max_diff = 0.0;
+    double max_ref = 0.0;
+    bool finite = true;
+    for (int i = 0; i < count; ++i) {
+        finite = finite && std::isfinite(actual[i]);
+        if (std::isfinite(actual[i])) {
+            max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - expected[i]));
+            max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
+        }
+    }
+    if (!finite)
+        max_diff = std::numeric_limits<double>::infinity();
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && row.rel_err <= 1e-4;
+    if (!row.ok)
+        row.error = finite ? "mismatch vs sigmoid reference" : "non-finite sigmoid output";
+    return row;
+}
+
 } // namespace
 
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
@@ -8737,6 +8832,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_rope_vision_case(backend));
     if (gpu().softplus_ready && include("softplus"))
         out->push_back(run_softplus_case(backend));
+    if (gpu().sigmoid_ready && include("sigmoid"))
+        out->push_back(run_sigmoid_case(backend));
     if (!no_filter && out->empty())
         log_output("[xllama] d3d12be: no cases matched d3d12-selftest-cases.txt\n");
     ggml_backend_free(backend);
