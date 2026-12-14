@@ -1047,6 +1047,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GEMM_Q80_V2 1
             #include "ggml_d3d12_gemm_q8_0_v2_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q8_0_fast_dxil.h")
+            #define XLLAMA_D3D12_HAS_GEMM_Q80_FAST 1
+            #include "ggml_d3d12_gemm_q8_0_fast_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_im2col_f16_dxil.h")
             #define XLLAMA_D3D12_HAS_IM2COL 1
             #include "ggml_d3d12_im2col_f16_dxil.h"
@@ -1265,6 +1269,10 @@ struct Gpu {
     bool gemm_v2 = false;
     ComPtr<ID3D12PipelineState> pso_attn_f32_v2, pso_gemm_q80_v2;
     bool attn_f32_v2_ready = false, gemm_q80_v2_ready = false;
+    // Q8_0 fast (v1 successor): same knob, created in the same init block.
+    // The v2 PSO above stays created but undispatched for Q8_0.
+    ComPtr<ID3D12PipelineState> pso_gemm_q80_fast;
+    bool gemm_q80_fast_ready = false;
     // NL-02: keep the CLIP attention GEMM inside the submission batch; the
     // submit_ops UAV barrier already orders it. Opt-in until the 1080p gate.
     bool attn_noflush = false;
@@ -2476,7 +2484,8 @@ bool init_gpu(Gpu& g) {
             #endif
     }
         #endif
-        #if defined(XLLAMA_D3D12_HAS_GEMM_Q80_V2) || defined(XLLAMA_D3D12_HAS_ATTN_F32_V2)
+        #if defined(XLLAMA_D3D12_HAS_GEMM_Q80_V2) || defined(XLLAMA_D3D12_HAS_ATTN_F32_V2) || \
+            defined(XLLAMA_D3D12_HAS_GEMM_Q80_FAST)
     if (g.vision && g.gemm_v2) {
         const auto make_v2 = [&](const void* code, std::size_t size, const char* name,
                                  ComPtr<ID3D12PipelineState>& out) {
@@ -2501,11 +2510,15 @@ bool init_gpu(Gpu& g) {
         g.attn_f32_v2_ready = make_v2(kGgmlD3d12GemmF32AttnV2Dxil, kGgmlD3d12GemmF32AttnV2DxilSize,
                                       "gemm_f32_attn_v2", g.pso_attn_f32_v2);
             #endif
+            #ifdef XLLAMA_D3D12_HAS_GEMM_Q80_FAST
+        g.gemm_q80_fast_ready = make_v2(kGgmlD3d12GemmQ80FastDxil, kGgmlD3d12GemmQ80FastDxilSize,
+                                        "gemm_q8_0_fast", g.pso_gemm_q80_fast);
+            #endif
     }
         #endif
-    log_output(std::string("[xllama] d3d12: gemm_v2=") + (g.gemm_v2 ? "1" : "0") +
-               " q80_v2=" + (g.gemm_q80_v2_ready ? "1" : "0") +
-               " attn_v2=" + (g.attn_f32_v2_ready ? "1" : "0") + "\n");
+    log_output(std::string("[xllama] d3d12: gemm_v2=") + (g.gemm_v2 ? "1" : "0") + " q80_v2=" +
+               (g.gemm_q80_v2_ready ? "1" : "0") + " attn_v2=" + (g.attn_f32_v2_ready ? "1" : "0") +
+               " q80_fast=" + (g.gemm_q80_fast_ready ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_FA
     if (g.flash_attn) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
@@ -4647,17 +4660,24 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         }
                         cl->SetPipelineState(pso);
                     } else if (w->type == GGML_TYPE_Q8_0) {
-                        const int idx = fx_cols == 8    ? 2
-                                        : fx_cols == 16 ? 3
-                                        : fx_cols == 32 ? 5
-                                        : fx_cols == 64 ? 4
-                                                        : wide;
-                        ID3D12PipelineState* pso = nullptr;
-                        if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, idx, &pso)) {
-                            missing_pso = true;
-                            return;
+                        if (fx_cols == 64 && g.gemm_v2 && g.gemm_q80_fast_ready) {
+                            // gemm_q8_0_fast: same root constants, bindings and
+                            // dispatch as the v1 gemm_q8_0 (raw idx 4); PSO swap
+                            // only. Narrow tiles and MMV keep their paths.
+                            cl->SetPipelineState(g.pso_gemm_q80_fast.Get());
+                        } else {
+                            const int idx = fx_cols == 8    ? 2
+                                            : fx_cols == 16 ? 3
+                                            : fx_cols == 32 ? 5
+                                            : fx_cols == 64 ? 4
+                                                            : wide;
+                            ID3D12PipelineState* pso = nullptr;
+                            if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, idx, &pso)) {
+                                missing_pso = true;
+                                return;
+                            }
+                            cl->SetPipelineState(pso);
                         }
-                        cl->SetPipelineState(pso);
                     } else if (op.swap_f32x) {
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_swapped_pso(g, &pso)) {
@@ -8654,6 +8674,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         // argument order is n first, k second; the reverse shape is not a
         // model matmul.
         {GGML_TYPE_Q8_0, "q8_0", 49280, 576, 1},
+        // Vision tower shapes (768-wide ViT @256 patches, merger @64): the
+        // 64-column GEMM tile with K=768/3072, where w_row_bytes%8==0 makes
+        // the per-block alignment cycle exercise both Q8_0 fill paths
+        // (aligned Load2 for blk%4==3, ld32u funnel otherwise).
+        {GGML_TYPE_Q8_0, "q8_0", 2304, 768, 256},
+        {GGML_TYPE_Q8_0, "q8_0", 3072, 768, 256},
+        {GGML_TYPE_Q8_0, "q8_0", 768, 3072, 256},
+        {GGML_TYPE_Q8_0, "q8_0", 3072, 3072, 64},
         // F16 is the mmproj/vision-weight path; K=4304 ends with a 16-element
         // tail that only lanes 0..12 of the last chunk may read.
         {GGML_TYPE_F16, "f16", 1152, 4304, 1},

@@ -167,6 +167,9 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q8_0.hlsl" "kGgmlD3d12GemmQ80Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_fast_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" "kGgmlD3d12GemmQ80FastDxil"
 for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_f32x_n${cols}_dxil.h" \

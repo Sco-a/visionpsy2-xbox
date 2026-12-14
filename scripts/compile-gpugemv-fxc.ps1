@@ -235,6 +235,9 @@ foreach ($cols in @(8, 16, 32)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_v2.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_v2_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q8_0_v2.hlsl" -Symbol "kGgmlD3d12GemmQ80V2Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_fast.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_fast_dxil.h") `
+    -Source "shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" -Symbol "kGgmlD3d12GemmQ80FastDxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_f16.hlsl" -Symbol "kGgmlD3d12GemmF16Dxil" -FastMath

@@ -111,6 +111,12 @@ EXTRA = MINISTRAL | PREFILL | {
     # (run_swapped_f16_case in ggml_d3d12.cpp). Optional like the other
     # vision rows: validated when present, absent on older receipts.
     ("f16_swapped", 768, 768, 1024),
+    # Tower-shape Q8_0 GEMM cases (64-column tile, K=768/3072), emitted
+    # under vision+f32x like the other q8_0 rows.
+    ("q8_0", 2304, 768, 256),
+    ("q8_0", 3072, 768, 256),
+    ("q8_0", 768, 3072, 256),
+    ("q8_0", 3072, 3072, 64),
 }
 
 
