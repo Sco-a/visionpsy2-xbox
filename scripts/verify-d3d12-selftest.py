@@ -91,6 +91,9 @@ EXTRA = MINISTRAL | PREFILL | {
     # the PSO ready. Encodes n=S, k=Hv, ncols=T (run_gdn_prefill_case in
     # ggml_d3d12.cpp). Optional: receipts without the knob stay valid.
     ("gdn_prefill", 128, 16, 256),
+    # SOFTPLUS unary case (elem 22), emitted when its PSO exists. Encodes
+    # n=width, k=0, ncols=columns (run_softplus_case in ggml_d3d12.cpp).
+    ("softplus", 257, 0, 2),
 }
 
 
@@ -167,7 +170,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             # The rest compare exactly.
             if typ in DECODE:
                 tolerance = 1e-5
-            elif typ in ("q8_0", "f16", "flash_attn", "gdn_prefill"):
+            elif typ in ("q8_0", "f16", "flash_attn", "gdn_prefill", "softplus"):
                 tolerance = 1e-4
             else:
                 tolerance = 0
