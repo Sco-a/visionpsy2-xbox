@@ -1,0 +1,16 @@
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index 9bcabdb..15ac400 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -4769,7 +4769,10 @@ struct ggml_tensor * ggml_conv_2d(
+         int                   p1,
+         int                   d0,
+         int                   d1) {
+-    struct ggml_tensor * im2col = ggml_im2col(ctx, a, b, s0, s1, p0, p1, d0, d1, true, a->type == GGML_TYPE_BF16 ? GGML_TYPE_F32 : GGML_TYPE_F16); // [N, OH, OW, IC * KH * KW]
++    // xllama patch 0013: F16 kernels (vision patch embed) emit F32 im2col
++    // output so the following F32X GEMM accepts the activation; F32 kernels
++    // keep the F16 output (SmolVLM path unchanged).
++    struct ggml_tensor * im2col = ggml_im2col(ctx, a, b, s0, s1, p0, p1, d0, d1, true, (a->type == GGML_TYPE_BF16 || a->type == GGML_TYPE_F16) ? GGML_TYPE_F32 : GGML_TYPE_F16); // [N, OH, OW, IC * KH * KW]
+ 
+     struct ggml_tensor * result =
+         ggml_mul_mat(ctx,

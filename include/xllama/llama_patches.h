@@ -11,7 +11,7 @@
 
 namespace xllama {
 
-inline constexpr std::array<const char*, 10> kLlamaPatches = {{
+inline constexpr std::array<const char*, 11> kLlamaPatches = {{
     "0001-uwp-appcontainer-guards",
     "0003-kv-cache-k-shift-unallocated-input",
     "0004-recurrent-state-fill-zero",
@@ -22,6 +22,7 @@ inline constexpr std::array<const char*, 10> kLlamaPatches = {{
     "0009-clip-weights-buft",
     "0011-kv-cache-device-buft",
     "0012-penalties-sparse-apply",
+    "0013-im2col-f32-out-for-f16-kernel",
 }};
 
 } // namespace xllama
