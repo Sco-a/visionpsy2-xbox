@@ -140,6 +140,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_add_bias_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rope_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_rope_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_rope_f32.hlsl" -Symbol "kGgmlD3d12RopeF32Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rope_vision_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_rope_vision_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_rope_vision_f32.hlsl" -Symbol "kGgmlD3d12RopeVisionF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rmsnorm_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_rmsnorm_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_rmsnorm_f32.hlsl" -Symbol "kGgmlD3d12RmsNormF32Dxil" -FastMath

@@ -94,6 +94,9 @@ EXTRA = MINISTRAL | PREFILL | {
     # SOFTPLUS unary case (elem 22), emitted when its PSO exists. Encodes
     # n=width, k=0, ncols=columns (run_softplus_case in ggml_d3d12.cpp).
     ("softplus", 257, 0, 2),
+    # ROPE VISION case (mode 24), emitted when the rope_vision PSO exists.
+    # Encodes n=d_head, k=heads, ncols=tokens (run_rope_vision_case).
+    ("rope_vision", 64, 12, 1024),
 }
 
 
@@ -170,7 +173,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             # The rest compare exactly.
             if typ in DECODE:
                 tolerance = 1e-5
-            elif typ in ("q8_0", "f16", "flash_attn", "gdn_prefill", "softplus"):
+            elif typ in ("q8_0", "f16", "flash_attn", "gdn_prefill", "softplus", "rope_vision"):
                 tolerance = 1e-4
             else:
                 tolerance = 0

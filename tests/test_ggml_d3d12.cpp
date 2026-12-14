@@ -873,7 +873,33 @@ TEST_CASE("ggml_d3d12: ROPE rules") {
     t = d;
     t.mode = 8; // MROPE
     CHECK_FALSE(d3d12_rope_supported(t));
-    t.mode = 24; // vision
+    // VISION (24): tower shape ne0=64, n_dims=32, sections 16/16/16/16,
+    // positions [h, w, h, w] (ne_pos >= 2*ne2), strided Q/K view rows.
+    t = d;
+    t.mode = kD3d12RopeModeVision;
+    t.ne0 = 64;
+    t.n_dims = 32;
+    t.sections[0] = 16;
+    t.sections[1] = 16;
+    t.sections[2] = 16;
+    t.sections[3] = 16;
+    t.ne2 = 1024;
+    t.ne_pos = 1024; // one position block per token is not enough
+    CHECK_FALSE(d3d12_rope_supported(t));
+    t.ne_pos = 4096;
+    CHECK(d3d12_rope_supported(t));
+    t.src0_contiguous = false; // rows stay contiguous (nb[0] == sizeof(float))
+    CHECK(d3d12_rope_supported(t));
+    t.sections[1] = 8; // sections[0] + sections[1] != n_dims
+    CHECK_FALSE(d3d12_rope_supported(t));
+    t = d;
+    t.mode = kD3d12RopeModeVision;
+    t.ne0 = 64;
+    t.n_dims = 32;
+    t.sections[0] = 16;
+    t.sections[1] = 16;
+    t.ext_factor = 1.0f; // the vision kernel has no YaRN ramp
+    t.ne_pos = 4;
     CHECK_FALSE(d3d12_rope_supported(t));
     t = d;
     t.ext_factor = 1.0f; // YaRN: d3d12_rope_cache applies the ramp and mscale

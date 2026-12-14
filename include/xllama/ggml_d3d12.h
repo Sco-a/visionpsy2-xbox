@@ -221,6 +221,8 @@ bool d3d12_add_supported(const D3d12AddDesc& d);
 // The cos/sin table is computed on the CPU with the ggml-cpu formulas
 // (rope_yarn, ggml_rope_cache_init) and read by the shader: sinf/cosf/powf on
 // the GPU are not bit-exact against libm, the table costs n_dims/2 pairs per token.
+// VISION (24) is the exception: no table, the kernel computes theta from
+// the two position blocks (see shaders/ggml_d3d12_rope_vision_f32.hlsl).
 
 inline constexpr int kD3d12RopeThreads = 128;       // threads per group of the ROPE kernel
 inline constexpr int kD3d12RmsNormThreads = 128;    // A2 F32 RMSNorm kernel
@@ -242,8 +244,10 @@ inline constexpr int kD3d12SetRowsThreads = 256;
 inline constexpr int kD3d12CopyThreads = 256;
 inline constexpr int kD3d12RopeModeNormal = 0;
 inline constexpr int kD3d12RopeModeNeox = 2;
+inline constexpr int kD3d12RopeModeVision = 24;
 static_assert(kD3d12RopeModeNormal == GGML_ROPE_TYPE_NORMAL &&
-                  kD3d12RopeModeNeox == GGML_ROPE_TYPE_NEOX,
+                  kD3d12RopeModeNeox == GGML_ROPE_TYPE_NEOX &&
+                  kD3d12RopeModeVision == GGML_ROPE_TYPE_VISION,
               "ROPE mode values must match ggml.h");
 
 struct D3d12RopeDesc {
@@ -269,6 +273,12 @@ struct D3d12RopeDesc {
     int n_dims = 0;
     int n_offs = 0;
     float ext_factor = 0.0f;
+    // VISION (24) only: sections[0..1] select the position block (the
+    // other two are unused upstream); rows-contiguous strides are enough
+    // because the kernel takes x/y row and token strides as constants.
+    int sections[4] = {};
+    bool src0_rows_contiguous = true; // nb[0] == sizeof(float)
+    bool dst_rows_contiguous = true;
 };
 
 bool d3d12_rope_supported(const D3d12RopeDesc& d);
@@ -277,6 +287,12 @@ bool d3d12_rope_supported(const D3d12RopeDesc& d);
 // copied tail of a row, whichever is longer.
 inline std::int64_t d3d12_rope_span(std::int64_t n_dims, std::int64_t ne0) {
     return n_dims / 2 > ne0 - n_dims ? n_dims / 2 : ne0 - n_dims;
+}
+
+// VISION span: n_dims pairs are rotated (2*n_dims elements), the rest copies.
+inline std::int64_t d3d12_rope_vision_span(std::int64_t n_dims, std::int64_t ne0) {
+    const std::int64_t tail = ne0 - 2 * n_dims;
+    return n_dims > tail ? n_dims : tail;
 }
 
 struct D3d12RopeParams {
