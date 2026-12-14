@@ -7561,6 +7561,14 @@ D3d12SelftestRow run_gdn_prefill_case(ggml_backend_t backend) {
         x = uni(rng);
     for (float& x : state0)
         x = 0.25f * uni(rng);
+    // Stable regime: unscaled U(-1,1) keys have ||k||^2 ~= 42.7 at S=128, so
+    // with beta up to 0.95 the delta recurrence amplifies by roughly
+    // |1 - beta*||k||^2| per token and FP32 overflows well before T=256 (the
+    // FP64 reference ends near 1e59; host simulation of the chunkwise form
+    // matches). Scale keys to ||k||^2 ~= 1/3, as normalized projections do.
+    const float kscale = 1.0f / std::sqrt(static_cast<float>(S));
+    for (float& x : kf)
+        x *= kscale;
     std::vector<float> gf(gate_count), bf(gate_count);
     for (float& x : gf)
         x = 0.04f * uni(rng) - 0.04f; // exp(g) in (0.92, 1)
@@ -7643,27 +7651,52 @@ D3d12SelftestRow run_gdn_prefill_case(ggml_backend_t backend) {
                 ref_state[(static_cast<std::size_t>(head) * S + j) * S + i] =
                     m[static_cast<std::size_t>(j) * S + i];
     }
-    double max_ref = 0.0, max_diff = 0.0;
-    bool finite = true;
+    // Separate attn/state errors and ref/got finiteness, and log the first
+    // bad index of each half (attn linear in t*H*S + head*S + j).
+    double max_ref_a = 0.0, max_diff_a = 0.0, max_ref_s = 0.0, max_diff_s = 0.0;
+    bool ref_finite = true, got_finite = true;
+    long first_bad_a = -1, first_bad_s = -1;
     for (std::size_t i = 0; i < qkv_count; ++i) {
         const double gv = got[i];
-        if (!std::isfinite(ref_attn[i]) || !std::isfinite(gv))
-            finite = false;
-        max_ref = std::max(max_ref, std::fabs(ref_attn[i]));
-        max_diff = std::max(max_diff, std::fabs(ref_attn[i] - gv));
+        if (!std::isfinite(ref_attn[i]))
+            ref_finite = false;
+        if (!std::isfinite(gv))
+            got_finite = false;
+        if (first_bad_a < 0 && (!std::isfinite(gv) || std::fabs(ref_attn[i] - gv) >
+                                                          1e-3 * (1.0 + std::fabs(ref_attn[i]))))
+            first_bad_a = static_cast<long>(i);
+        max_ref_a = std::max(max_ref_a, std::fabs(ref_attn[i]));
+        max_diff_a = std::max(max_diff_a, std::fabs(ref_attn[i] - gv));
     }
     for (std::size_t i = 0; i < state_count; ++i) {
         const double gv = got[attn_count + i];
-        if (!std::isfinite(ref_state[i]) || !std::isfinite(gv))
-            finite = false;
-        max_ref = std::max(max_ref, std::fabs(ref_state[i]));
-        max_diff = std::max(max_diff, std::fabs(ref_state[i] - gv));
+        if (!std::isfinite(ref_state[i]))
+            ref_finite = false;
+        if (!std::isfinite(gv))
+            got_finite = false;
+        if (first_bad_s < 0 && (!std::isfinite(gv) || std::fabs(ref_state[i] - gv) >
+                                                          1e-3 * (1.0 + std::fabs(ref_state[i]))))
+            first_bad_s = static_cast<long>(i);
+        max_ref_s = std::max(max_ref_s, std::fabs(ref_state[i]));
+        max_diff_s = std::max(max_diff_s, std::fabs(ref_state[i] - gv));
     }
-    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
-    row.ok = finite && row.rel_err <= kGdnPrefillRelTol;
+    const double rel_a = max_ref_a > 0.0 ? max_diff_a / max_ref_a : max_diff_a;
+    const double rel_s = max_ref_s > 0.0 ? max_diff_s / max_ref_s : max_diff_s;
+    row.rel_err = std::max(rel_a, rel_s);
+    row.ok = ref_finite && got_finite && row.rel_err <= kGdnPrefillRelTol;
+    {
+        char msg[384];
+        std::snprintf(msg, sizeof(msg),
+                      "gdn_prefill diag: rel_a=%.3g rel_s=%.3g ref_finite=%d got_finite=%d "
+                      "refmax_a=%.3g refmax_s=%.3g first_bad_a=%ld first_bad_s=%ld",
+                      rel_a, rel_s, static_cast<int>(ref_finite), static_cast<int>(got_finite),
+                      max_ref_a, max_ref_s, first_bad_a, first_bad_s);
+        log_output(std::string("[xllama] d3d12be: ") + msg + "\n");
+    }
     if (!row.ok)
-        row.error = finite ? "mismatch vs sequential CPU gated_delta_net reference"
-                           : "non-finite gdn_prefill output";
+        row.error = !ref_finite   ? "reference non-finite (unstable test regime)"
+                    : !got_finite ? "non-finite gdn_prefill output"
+                                  : "mismatch vs sequential CPU gated_delta_net reference";
     cleanup();
     return row;
 }
