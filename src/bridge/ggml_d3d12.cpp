@@ -997,6 +997,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA_D128 1
             #include "ggml_d3d12_flash_attn_f16_d128_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_d256_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_D256 1
+            #include "ggml_d3d12_flash_attn_f16_d256_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_F32 1
             #include "ggml_d3d12_flash_attn_f32_dxil.h"
@@ -1324,6 +1328,9 @@ struct Gpu {
     bool fa_d128 = true; // d3d12-fa-d128.txt = 0 disables the 3B d=128 FA
     ComPtr<ID3D12PipelineState> pso_fa_d128;
     bool fa_d128_ready = false;
+    ComPtr<ID3D12PipelineState> pso_fa_d256;
+    bool fa_d256 = true; // d3d12-fa-d256.txt = 0 disables the dk=256 FA
+    bool fa_d256_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_f32; // CLIP encoder, F32 K/V, d=64
     bool fa_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_q8, pso_fa_d128_q8; // q8_0 KV cache
@@ -1939,6 +1946,10 @@ bool init_gpu(Gpu& g) {
         const std::string fa128_knob = read_local_text("d3d12-fa-d128.txt");
         g.fa_d128 = fa128_knob.empty() || d3d12_flag_enabled(fa128_knob);
     }
+    {
+        const std::string fa256_knob = read_local_text("d3d12-fa-d256.txt");
+        g.fa_d256 = fa256_knob.empty() || d3d12_flag_enabled(fa256_knob);
+    }
             #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
     {
         const std::string vec_knob = read_local_text("d3d12-fa-gqa-vec.txt");
@@ -2512,6 +2523,23 @@ bool init_gpu(Gpu& g) {
             }
         }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_D256
+        if (g.flash_attn && g.fa_d256) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd256 = {};
+            pd256.pRootSignature = g.root.Get();
+            pd256.CS.pShaderBytecode = kGgmlD3d12FlashAttnF16D256Dxil;
+            pd256.CS.BytecodeLength = kGgmlD3d12FlashAttnF16D256DxilSize;
+            const HRESULT hr256 =
+                g.device->CreateComputePipelineState(&pd256, IID_PPV_ARGS(&g.pso_fa_d256));
+            if (FAILED(hr256)) {
+                log_output("[xllama] d3d12: FLASH_ATTN d256 PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hr256) + "\n");
+                g.pso_fa_d256.Reset();
+            } else {
+                g.fa_d256_ready = true;
+            }
+        }
+            #endif
             #ifdef XLLAMA_D3D12_HAS_FA_F32
         if (g.flash_attn) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd32 = {};
@@ -2577,7 +2605,7 @@ bool init_gpu(Gpu& g) {
         #endif
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
                " fa_ready=" + (g.fa_ready ? "1" : "0") + " fa128=" + (g.fa_d128_ready ? "1" : "0") +
-               " fa32=" + (g.fa_f32_ready ? "1" : "0") +
+               " fa32=" + (g.fa_f32_ready ? "1" : "0") + " fa256=" + (g.fa_d256_ready ? "1" : "0") +
                " fa_gqa_vec=" + (g.fa_gqa_vec ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
@@ -4049,8 +4077,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             return;
         #endif
                         } else {
+                            // dk=256 has its own PSO. The gate (supports_op)
+                            // only admits it with F16 KV and fa_d256_ready, so
+                            // pso_fa_d256 is non-null on this branch.
                             cl->SetPipelineState(
-                                op.fa_c[4] == 128u
+                                op.fa_c[4] == 256u ? g.pso_fa_d256.Get()
+                                : op.fa_c[4] == 128u
                                     ? (f32kv ? g.pso_fa_f32.Get() : g.pso_fa_d128.Get())
                                     : (f32kv ? g.pso_fa_f32.Get() : g.pso_fa.Get()));
                         }
@@ -4303,7 +4335,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
         #endif
                             (void)fa_split_raw;
                         } else {
-                            cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + 15) / 16), 1);
+                            // Query tile is 16 rows for dk=64/128, 8 for dk=256.
+                            const UINT qtile = op.fa_c[4] == 256u ? 8u : 16u;
+                            cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + qtile - 1u) / qtile),
+                                         1);
                         }
                     } else if (op.elem == 21)
                         cl->Dispatch(static_cast<UINT>(op.sc_d), static_cast<UINT>(op.sc_s), 1);
@@ -6400,8 +6435,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return true;
     }
     case GGML_OP_FLASH_ATTN_EXT: {
-        if (!gpu().fa_ready && !gpu().fa_d128_ready && !gpu().fa_f32_ready && !gpu().fa_q8_ready &&
-            !gpu().fa_d128_q8_ready)
+        if (!gpu().fa_ready && !gpu().fa_d128_ready && !gpu().fa_d256_ready &&
+            !gpu().fa_f32_ready && !gpu().fa_q8_ready && !gpu().fa_d128_q8_ready)
             return false;
         const ggml_tensor* q = op->src[0];
         const ggml_tensor* k = op->src[1];
@@ -6428,13 +6463,15 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                     ggml_backend_buffer_is_host(t->buffer));
         };
         const std::int64_t dk = q->ne[0];
-        const bool dk_ok = dk == 64 || dk == 128;
+        const bool dk_ok = dk == 64 || dk == 128 || dk == 256;
         const bool f32kv = k->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32;
         const bool q8kv = k->type == GGML_TYPE_Q8_0 && v->type == GGML_TYPE_Q8_0;
-        const bool pso_ok = dk == 64 ? (f32kv  ? gpu().fa_f32_ready
-                                        : q8kv ? gpu().fa_q8_ready
-                                               : gpu().fa_ready)
-                                     : (q8kv ? gpu().fa_d128_q8_ready : gpu().fa_d128_ready);
+        // dk=256 is F16-KV only in this variant (no F32/Q8 dk=256 PSO yet).
+        const bool pso_ok = dk == 256  ? (!f32kv && !q8kv && gpu().fa_d256_ready)
+                            : dk == 64 ? (f32kv  ? gpu().fa_f32_ready
+                                          : q8kv ? gpu().fa_q8_ready
+                                                 : gpu().fa_ready)
+                                       : (q8kv ? gpu().fa_d128_q8_ready : gpu().fa_d128_ready);
         const auto host_buf = [](const ggml_tensor* t) {
             return t->buffer == nullptr || t->buffer->buft == &kHostBuft ||
                    t->buffer->buft == &kKvBuft || ggml_backend_buffer_is_host(t->buffer);
@@ -7853,16 +7890,18 @@ D3d12SelftestRow run_rope_case(ggml_backend_t backend, int mode, bool staged, in
 // FLASH_ATTN F16 generic path (elem == 8; neither split-K, which needs
 // N == 1, nor GQA-vec): the Ministral prefill shape dk=128, 32 Q heads /
 // 8 KV heads, n_tokens = n_kv = 256, causal F16 mask. Row encoding mirrors
-// run_rope_case: n = dk, k = n_head, ncols = n_tokens; n_head_kv = 8 and
-// n_kv == n_tokens are fixed by this case contract. packed_gbs stays 0
+// run_rope_case: n = dk, k = n_head, ncols = n_tokens; the shape
+// parameters come from the caller and n_kv == n_tokens always (the case
+// contract). packed_gbs stays 0
 // (there is no packed weight row); gpu_ms is the median of 5 timed computes.
 // Reference: manual causal attention over the F16-rounded K/V the GPU reads,
 // with the same max|diff| / max|ref| metric as run_case.
-D3d12SelftestRow run_flash_attn_case(ggml_backend_t backend) {
-    constexpr int dk = 128, n_head = 32, n_head_kv = 8, n_tokens = 256, n_kv = 256;
+D3d12SelftestRow run_flash_attn_case(ggml_backend_t backend, int dk, int n_head, int n_head_kv,
+                                     int n_tokens, const char* type) {
+    const int n_kv = n_tokens;
     constexpr double kFlashAttnRelTol = 1e-4;
     D3d12SelftestRow row;
-    row.type = "flash_attn";
+    row.type = type;
     row.n = dk;
     row.k = n_head;
     row.ncols = n_tokens;
@@ -7938,8 +7977,14 @@ D3d12SelftestRow run_flash_attn_case(ggml_backend_t backend) {
         cleanup();
         return row;
     }
-    log_output("[xllama] d3d12be: case flash_attn dk=128 n_head=32 n_head_kv=8 "
-               "n_tokens=256 compute start\n");
+    {
+        char msg[128];
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] d3d12be: case %s dk=%d n_head=%d n_head_kv=%d n_tokens=%d "
+                      "compute start\n",
+                      type, dk, n_head, n_head_kv, n_tokens);
+        log_output(msg);
+    }
     ggml_status st = ggml_backend_graph_compute(backend, gf); // warm-up
     std::vector<double> ms;
     for (int i = 0; i < kSelftestTimedRuns && st == GGML_STATUS_SUCCESS; ++i) {
@@ -8584,7 +8629,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     // needs d3d12-flash-attn.txt at backend init. Without it the case would
     // fail in submit_ops (missing PSO), not skip.
     if (gpu().fa_d128_ready && include("flash_attn"))
-        out->push_back(run_flash_attn_case(backend));
+        out->push_back(run_flash_attn_case(backend, 128, 32, 8, 256, "flash_attn"));
+    // dk=256 (VisionPsy2 LM attention): 8 Q / 2 KV GQA heads, causal mask,
+    // 64-token and full 304-token KV shapes. Same manual F16 reference and
+    // 1e-4 tolerance as the dk=128 case above.
+    if (gpu().fa_d256_ready && include("flash_attn_d256")) {
+        out->push_back(run_flash_attn_case(backend, 256, 8, 2, 64, "flash_attn_d256"));
+        out->push_back(run_flash_attn_case(backend, 256, 8, 2, 304, "flash_attn_d256"));
+    }
     if (gpu().gdn_prefill_ready && include("gdn_prefill"))
         out->push_back(run_gdn_prefill_case(backend));
     if (gpu().rope_vision_ready && include("rope_vision"))
