@@ -146,6 +146,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rmsnorm_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_silu_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_silu_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_silu_f32.hlsl" -Symbol "kGgmlD3d12SiluF32Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_softplus_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_softplus_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_softplus_f32.hlsl" -Symbol "kGgmlD3d12SoftplusF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_add_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_add_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_add_f32.hlsl" -Symbol "kGgmlD3d12AddF32Dxil" -FastMath

@@ -90,6 +90,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_rmsnorm_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_silu_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_silu_f32_dxil.h" \
 	"shaders/ggml_d3d12_silu_f32.hlsl" "kGgmlD3d12SiluF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_softplus_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_softplus_f32_dxil.h" \
+	"shaders/ggml_d3d12_softplus_f32.hlsl" "kGgmlD3d12SoftplusF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_add_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_add_f32_dxil.h" \
 	"shaders/ggml_d3d12_add_f32.hlsl" "kGgmlD3d12AddF32Dxil"
