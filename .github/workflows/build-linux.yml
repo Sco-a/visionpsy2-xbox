@@ -269,6 +269,6 @@ jobs:
         with:
           name: xllama-cli-linux
           path: |
-            build/linux-test/bin/xllama-cli
-            build/linux-test/lib/
+            build/linux-test/bin/
+            build/linux-test/tests/xllama-tests
           retention-days: 14

@@ -1144,3 +1144,71 @@ TEST_CASE("ggml: conv_2d F16 kernel -> F32 im2col -> mul_mat on CPU (0013 probe)
     CHECK(max_abs < 100.0);
     ggml_free(ctx);
 }
+
+// Tower patch-embed front-end at production shapes (512x512, OC=768):
+// conv_2d x2 (F16 kernels, F32 im2col output under patches/0013) + add +
+// spatial merge (permute/cont) + patch-bias add + position-embedding add +
+// LayerNorm, computed on the CPU backend. The 1.12.0.14 console package died
+// at the start of tower encode in every knob configuration; this isolates
+// the CPU graph path at the real shapes.
+TEST_CASE("ggml: qwen3vl patch embed front-end on CPU (0013 graph probe)") {
+    constexpr int IW = 512, IH = 512, IC = 3, KW = 16, KH = 16, OC = 768;
+    constexpr int PX = IW / KW, PY = IH / KH; // 32x32 patches
+    ggml_init_params ip = {};
+    ip.mem_size = 512u << 20;
+    ip.mem_buffer = nullptr;
+    ip.no_alloc = false;
+    ggml_context* ctx = ggml_init(ip);
+    REQUIRE(ctx != nullptr);
+    ggml_tensor* inp_raw = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, IW, IH, IC);
+    ggml_tensor* w0 = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, KW, KH, IC, OC);
+    ggml_tensor* w1 = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, KW, KH, IC, OC);
+    ggml_tensor* patch_bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, OC);
+    ggml_tensor* pos_emb = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, OC, PX * PY, 1);
+    ggml_tensor* ln_w = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, OC);
+    ggml_tensor* ln_b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, OC);
+    std::mt19937 rng(4242u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    auto fill_f32 = [&](ggml_tensor* t) {
+        for (int64_t i = 0; i < ggml_nelements(t); ++i) {
+            static_cast<float*>(t->data)[i] = uni(rng);
+        }
+    };
+    auto fill_f16 = [&](ggml_tensor* t) {
+        for (int64_t i = 0; i < ggml_nelements(t); ++i) {
+            static_cast<ggml_fp16_t*>(t->data)[i] = ggml_fp32_to_fp16(0.1f * uni(rng));
+        }
+    };
+    fill_f32(inp_raw);
+    fill_f16(w0);
+    fill_f16(w1);
+    fill_f32(patch_bias);
+    fill_f32(pos_emb);
+    fill_f32(ln_w);
+    fill_f32(ln_b);
+
+    ggml_tensor* inp = ggml_add(ctx, ggml_conv_2d(ctx, w0, inp_raw, KW, KH, 0, 0, 1, 1),
+                                ggml_conv_2d(ctx, w1, inp_raw, KW, KH, 0, 0, 1, 1));
+    inp = ggml_permute(ctx, inp, 1, 2, 0, 3);
+    inp = ggml_cont_4d(ctx, inp, OC * 2, PX / 2, PY, 1);
+    inp = ggml_reshape_4d(ctx, inp, OC * 2, PX / 2, 2, PY / 2);
+    inp = ggml_permute(ctx, inp, 0, 2, 1, 3);
+    inp = ggml_cont_3d(ctx, inp, OC, PX * PY, 1);
+    inp = ggml_add(ctx, inp, patch_bias);
+    inp = ggml_add(ctx, inp, pos_emb);
+    inp = ggml_add(ctx, ggml_mul(ctx, ggml_norm(ctx, inp, 1e-6f), ln_w), ln_b);
+
+    ggml_cgraph* graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, inp);
+    CHECK(ggml_graph_compute_with_ctx(ctx, graph, 1) == GGML_STATUS_SUCCESS);
+    const float* out = static_cast<const float*>(inp->data);
+    bool finite = true;
+    bool any_nonzero = false;
+    for (int64_t i = 0; i < ggml_nelements(inp); ++i) {
+        finite &= std::isfinite(out[i]);
+        any_nonzero |= out[i] != 0.0f;
+    }
+    CHECK(finite);
+    CHECK(any_nonzero);
+    ggml_free(ctx);
+}
