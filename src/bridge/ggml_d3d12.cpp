@@ -6220,8 +6220,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                               (!state->buffer || state->buffer->buft == &kHostBuft ||
                                state->buffer->buft == &kKvBuft);
         const bool ok = op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && ours(op) &&
-                        ggml_get_op_params_i32(op, 0) == 1 && n_tok > 1 && s_v == 128 &&
-                        q->ne[0] == 128 && k->ne[0] == 128 && h_v > 0 && h_k > 0 &&
+                        static_cast<std::int32_t>(op->op_params[0]) == 1 && n_tok > 1 &&
+                        s_v == 128 && q->ne[0] == 128 && k->ne[0] == 128 && h_v > 0 && h_k > 0 &&
                         h_v % h_k == 0 && k->ne[1] == h_k && n_seq >= 1 && h_v * n_seq <= 64 &&
                         view_ok(q, h_k) && view_ok(k, h_k) && view_ok(v, h_v) &&
                         gt->type == GGML_TYPE_F32 && ggml_is_contiguous(gt) && gt->ne[0] == 1 &&
