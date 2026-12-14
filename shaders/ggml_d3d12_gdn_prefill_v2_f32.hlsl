@@ -358,6 +358,17 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             GroupMemoryBarrierWithGroupSync(); // UT reuse next sub-tile
         }
 
+        // The Gram loops above only visit r0 <= i0 tiles, so the strict-upper
+        // tile blocks of AMAT still hold stale values from the previous phase
+        // or chunk. The output phase reads the full KQ matrix, so zero the
+        // strict-upper entries first (diagonal blocks are fully rewritten by
+        // the KQ stores below).
+        for (uint idx = tid; idx < 64u * 64u; idx += 256u) {
+            if ((idx & 63u) > (idx >> 6))
+                smem[AMAT_OFF + idx] = 0.0f;
+        }
+        GroupMemoryBarrierWithGroupSync();
+
         // ---- Gram KQ (Q K^T, lower incl. diagonal), overwrites AMAT. ----
         for (uint i0 = 0; i0 < clen; i0 += 32u) {
             for (uint r0 = 0; r0 <= i0 && r0 < clen; r0 += 32u) {
