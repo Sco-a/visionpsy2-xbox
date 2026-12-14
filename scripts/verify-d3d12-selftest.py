@@ -106,6 +106,9 @@ EXTRA = MINISTRAL | PREFILL | {
     # (run_swapped_f16_case in ggml_d3d12.cpp). Optional like the other
     # vision rows: validated when present, absent on older receipts.
     ("f16_swapped", 768, 768, 1024),
+    # Tower flash-attention case (dk=64 F16 path with CAST), emitted when the
+    # FA and cast PSOs exist. Encodes n=dk, k=heads, ncols=tokens.
+    ("flash_attn_tower", 64, 12, 1024),
 }
 
 
@@ -183,7 +186,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             if typ in DECODE:
                 tolerance = 1e-5
             elif typ in ("q8_0", "f16", "flash_attn", "gdn_prefill", "softplus", "rope_vision",
-                         "f16_swapped"):
+                         "f16_swapped", "flash_attn_tower"):
                 tolerance = 1e-4
             else:
                 tolerance = 0
