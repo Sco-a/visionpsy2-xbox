@@ -1251,8 +1251,8 @@ TEST_CASE("ggml: patch embed front-end via backend sched on CPU (0013 graph prob
     REQUIRE(backend != nullptr);
     // Bisect aid: dump supports_op per node before sched reserve, so the CI
     // log names any node the CPU backend refuses (pass-4 assert in split).
-    for (int i = 0; i < graph->n_nodes; ++i) {
-        ggml_tensor* nd = graph->nodes[i];
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        ggml_tensor* nd = ggml_graph_node(graph, i);
         std::fprintf(stderr, "[probe] node %d op=%s supports=%d type=%d\n", i, ggml_op_name(nd->op),
                      ggml_backend_supports_op(backend, nd) ? 1 : 0, (int)nd->type);
     }
