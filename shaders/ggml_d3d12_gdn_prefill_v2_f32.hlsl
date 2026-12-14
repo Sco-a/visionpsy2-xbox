@@ -219,6 +219,13 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 gexp[i] = exp(acc);
                 betaL[i] = Beta[goff];
             }
+            // Tail rows must read as zero, not stale LDS: the Mnew epilogue
+            // indexes betaL[r0 + s] up to 63 even when clen < 64.
+            for (uint i = clen; i < 64u; ++i) {
+                gcs[i]   = 0.0f;
+                gexp[i]  = 0.0f;
+                betaL[i] = 0.0f;
+            }
         }
         GroupMemoryBarrierWithGroupSync();
 
