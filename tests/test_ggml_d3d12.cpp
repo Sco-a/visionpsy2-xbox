@@ -6,6 +6,7 @@
 #include "xllama/d3d12_quant_cache.h"
 #include "xllama/ggml_d3d12.h"
 
+#include "ggml-backend.h"
 #include "ggml-cpu.h"
 
 #include <cmath>
@@ -1210,5 +1211,87 @@ TEST_CASE("ggml: qwen3vl patch embed front-end on CPU (0013 graph probe)") {
     }
     CHECK(finite);
     CHECK(any_nonzero);
+    ggml_free(ctx);
+}
+
+// Same patch-embed front-end at production shapes, computed through the
+// backend scheduler (the console clip path): allocation/split/copy machinery
+// with the F32 im2col outputs is the remaining suspect for the on-console
+// deaths (direct CPU compute above passes).
+TEST_CASE("ggml: patch embed front-end via backend sched on CPU (0013 graph probe)") {
+    constexpr int IW = 512, IH = 512, IC = 3, KW = 16, KH = 16, OC = 768;
+    constexpr int PX = IW / KW, PY = IH / KH;
+    ggml_init_params ip = {};
+    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
+    ip.mem_buffer = nullptr;
+    ip.no_alloc = true;
+    ggml_context* ctx = ggml_init(ip);
+    REQUIRE(ctx != nullptr);
+    ggml_tensor* inp_raw = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, IW, IH, IC);
+    ggml_tensor* w0 = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, KW, KH, IC, OC);
+    ggml_tensor* w1 = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, KW, KH, IC, OC);
+    ggml_tensor* patch_bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, OC);
+    ggml_tensor* pos_emb = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, OC, PX * PY, 1);
+    ggml_tensor* ln_w = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, OC);
+    ggml_tensor* ln_b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, OC);
+    ggml_tensor* inp = ggml_add(ctx, ggml_conv_2d(ctx, w0, inp_raw, KW, KH, 0, 0, 1, 1),
+                                ggml_conv_2d(ctx, w1, inp_raw, KW, KH, 0, 0, 1, 1));
+    inp = ggml_permute(ctx, inp, 1, 2, 0, 3);
+    inp = ggml_cont_4d(ctx, inp, OC * 2, PX / 2, PY, 1);
+    inp = ggml_reshape_4d(ctx, inp, OC * 2, PX / 2, 2, PY / 2);
+    inp = ggml_permute(ctx, inp, 0, 2, 1, 3);
+    inp = ggml_cont_3d(ctx, inp, OC, PX * PY, 1);
+    inp = ggml_add(ctx, inp, patch_bias);
+    inp = ggml_add(ctx, inp, pos_emb);
+    inp = ggml_add(ctx, ggml_mul(ctx, ggml_norm(ctx, inp, 1e-6f), ln_w), ln_b);
+    ggml_cgraph* graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, inp);
+
+    ggml_backend_t backend = ggml_backend_cpu_init();
+    REQUIRE(backend != nullptr);
+    ggml_backend_t backends[1] = {backend};
+    ggml_backend_buffer_type_t bufts[1] = {ggml_backend_cpu_buffer_type()};
+    ggml_backend_sched_t sched =
+        ggml_backend_sched_new(backends, bufts, 1, ggml_graph_size(graph), false, false);
+    REQUIRE(sched != nullptr);
+    CHECK(ggml_backend_sched_reserve(sched, graph));
+    CHECK(ggml_backend_sched_alloc_graph(sched, graph));
+    std::mt19937 rng(4242u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    auto set_f32 = [&](ggml_tensor* t) {
+        std::vector<float> v(static_cast<std::size_t>(ggml_nelements(t)));
+        for (float& x : v) {
+            x = uni(rng);
+        }
+        ggml_backend_tensor_set(t, v.data(), 0, v.size() * sizeof(float));
+    };
+    auto set_f16 = [&](ggml_tensor* t) {
+        std::vector<ggml_fp16_t> v(static_cast<std::size_t>(ggml_nelements(t)));
+        for (auto& x : v) {
+            x = ggml_fp32_to_fp16(0.1f * uni(rng));
+        }
+        ggml_backend_tensor_set(t, v.data(), 0, v.size() * sizeof(ggml_fp16_t));
+    };
+    set_f32(inp_raw);
+    set_f16(w0);
+    set_f16(w1);
+    set_f32(patch_bias);
+    set_f32(pos_emb);
+    set_f32(ln_w);
+    set_f32(ln_b);
+    CHECK(ggml_backend_sched_graph_compute(sched, graph) == GGML_STATUS_SUCCESS);
+    ggml_backend_sched_synchronize(sched);
+    std::vector<float> got(static_cast<std::size_t>(ggml_nelements(inp)));
+    ggml_backend_tensor_get(inp, got.data(), 0, got.size() * sizeof(float));
+    bool finite = true;
+    bool any_nonzero = false;
+    for (float x : got) {
+        finite &= std::isfinite(x);
+        any_nonzero |= x != 0.0f;
+    }
+    CHECK(finite);
+    CHECK(any_nonzero);
+    ggml_backend_sched_free(sched);
+    ggml_backend_free(backend);
     ggml_free(ctx);
 }
