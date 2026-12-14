@@ -6191,7 +6191,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         // Shape contract from ggml_gated_delta_net + the CPU reference in
         // ggml-cpu ops.cpp: scalar gate (g->ne[0] == 1), K == 1 snapshot,
         // S_k == S_v == 128 (the shader is compiled for 128), Hk divides Hv
-        // (the CPU reads head % Hk for q/k). Buffers may still be null here
+        // (the CPU reads head % Hk for q/k). Dst rows are tokens + K*S_v (one
+        // snapshot slot is S_v rows of width S_v*H_v; ggml.c
+        // ggml_gated_delta_net) — rows, not elements. Buffers may still be null here
         // (pre-allocation); a known non-ours buffer is refused because the
         // shader binds tensor VAs, and the state additionally as a UAV.
         if (!gpu().gdn_prefill_ready)
@@ -6229,8 +6231,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                         beta->type == GGML_TYPE_F32 && ggml_is_contiguous(beta) &&
                         beta->ne[0] == 1 && beta->ne[1] == h_v && beta->ne[2] == n_tok &&
                         beta->ne[3] == n_seq && ours(beta) && state_ok && op->ne[0] == s_v * h_v &&
-                        op->ne[1] == n_tok * n_seq + s_v * s_v * h_v * n_seq &&
-                        ggml_nelements(op) > 0 && ggml_nelements(op) <= 0x7fffffffLL;
+                        op->ne[1] == n_tok * n_seq + s_v * n_seq && ggml_nelements(op) > 0 &&
+                        ggml_nelements(op) <= 0x7fffffffLL;
         if (ok) {
             // Gate 0 (flash_attn precedent): prove the fused node reached the
             // GPU path with the model dims, one line per process.
