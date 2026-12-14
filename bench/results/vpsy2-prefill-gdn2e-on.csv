@@ -1,0 +1,6 @@
+model,quant,backend,n_ctx,n_threads,prompt_tok_s,decode_tok_s,peak_ws_mb,load_ms,gpu_mem_mb,gpu_budget_mb,n_prompt_tok,n_gen_tok,max_length,host,date,run_index,prefill_ms,ttft_ms
+visionpsy2-490m,Q4_K_M,d3d12,4096,6,17.30,4.12,536,2322,263,3916,2145,16,2161,xbox-one-s-declared-u256-g99-noeog,2026-12-14T03:20:32Z,2,124003.8,124006.3
+visionpsy2-490m,Q4_K_M,d3d12,4096,6,17.39,4.13,536,2323,263,3916,2145,16,2161,xbox-one-s-declared-u256-g99-noeog,2026-12-14T03:23:15Z,3,123342.1,123344.5
+visionpsy2-490m,Q4_K_M,d3d12,4096,6,17.20,4.11,546,2279,263,3916,2145,16,2161,xbox-one-s-declared-u256-g99-noeog,2026-12-14T03:26:03Z,4,124724.3,124726.6
+visionpsy2-490m,Q4_K_M,d3d12,4096,6,17.26,4.12,546,2317,263,3916,2145,16,2161,xbox-one-s-declared-u256-g99-noeog,2026-12-14T03:28:43Z,5,124291.9,124294.4
+visionpsy2-490m,Q4_K_M,d3d12,4096,6,17.43,4.11,546,2355,263,3916,2145,16,2161,xbox-one-s-declared-u256-g99-noeog,2026-12-14T03:31:18Z,6,123035.4,123037.7
