@@ -1081,6 +1081,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GDN_PREFILL 1
             #include "ggml_d3d12_gdn_prefill_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gdn_prefill_v2_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_GDN_PREFILL_V2 1
+            #include "ggml_d3d12_gdn_prefill_v2_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_layernorm_f32_dxil.h") &&                       \
                           __has_include(                                              \
                               "ggml_d3d12_gelu_f32_dxil.h") &&                        \
@@ -1323,6 +1327,8 @@ struct Gpu {
     ComPtr<ID3D12Resource> gdn_scratch;
     D3D12_GPU_VIRTUAL_ADDRESS gdn_scratch_va = 0;
     bool gdn_prefill = false, gdn_prefill_ready = false;
+    ComPtr<ID3D12PipelineState> pso_gdn_prefill_v2;
+    bool gdn_prefill_v2 = false, gdn_prefill_v2_ready = false;   // d3d12-gdn-v2.txt
     int gdn_k_param = -1, gdn_g_param = -1, gdn_beta_param = -1; // t2/t3/t4 root indices
     bool flash_attn = false, fa_ready = false;
     bool fa_d128 = true; // d3d12-fa-d128.txt = 0 disables the 3B d=128 FA
@@ -1981,6 +1987,13 @@ bool init_gpu(Gpu& g) {
         #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL
     g.gdn_prefill = d3d12_flag_enabled(read_local_text("d3d12-gdn-prefill.txt"));
         #endif
+        #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL_V2
+    // The v2 knob implies the feature (the root-signature shaping below keys
+    // on gdn_prefill); dispatch picks the v2 PSO only when it is ready.
+    g.gdn_prefill_v2 = d3d12_flag_enabled(read_local_text("d3d12-gdn-v2.txt"));
+    if (g.gdn_prefill_v2)
+        g.gdn_prefill = true;
+        #endif
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.gemm_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-v2.txt"));
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
@@ -2016,6 +2029,7 @@ bool init_gpu(Gpu& g) {
         g.flash_attn = false;
         g.kv_ops = false;
         g.gdn_prefill = false;
+        g.gdn_prefill_v2 = false;
         err.clear();
         g.root = make_root_sig(g.device.Get(), g.rope, false, false, &err);
     }
@@ -2835,19 +2849,48 @@ bool init_gpu(Gpu& g) {
                " ssm_conv=" + (g.ssmconv_ready ? "1" : "0") + " softmax=" +
                (g.softmax_ready ? "1" : "0") + " swiglu=" + (g.swiglu_ready ? "1" : "0") +
                " softplus=" + (g.softplus_ready ? "1" : "0") + "\n");
-        #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL
+        #if defined(XLLAMA_D3D12_HAS_GDN_PREFILL) || defined(XLLAMA_D3D12_HAS_GDN_PREFILL_V2)
     if (g.gdn_prefill) {
-        D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
-        pd.pRootSignature = g.root.Get();
-        pd.CS.pShaderBytecode = kGgmlD3d12GdnPrefillF32Dxil;
-        pd.CS.BytecodeLength = kGgmlD3d12GdnPrefillF32DxilSize;
-        const HRESULT ghr =
-            g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pso_gdn_prefill));
-        if (FAILED(ghr)) {
-            log_output(std::string("[xllama] d3d12: gdn_prefill PSO unavailable: ") +
-                       d3d12c::hr_message("CreateComputePipelineState", ghr) + "\n");
-            g.pso_gdn_prefill.Reset();
-        } else {
+        bool pso_ok = false;
+            #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL
+        {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+            pd.pRootSignature = g.root.Get();
+            pd.CS.pShaderBytecode = kGgmlD3d12GdnPrefillF32Dxil;
+            pd.CS.BytecodeLength = kGgmlD3d12GdnPrefillF32DxilSize;
+            const HRESULT ghr =
+                g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pso_gdn_prefill));
+            if (FAILED(ghr)) {
+                log_output(std::string("[xllama] d3d12: gdn_prefill PSO unavailable: ") +
+                           d3d12c::hr_message("CreateComputePipelineState", ghr) + "\n");
+                g.pso_gdn_prefill.Reset();
+            } else {
+                pso_ok = true;
+            }
+        }
+            #endif
+            #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL_V2
+        if (g.gdn_prefill_v2) {
+            // Same root signature, constants, binds and U scratch as v1: the
+            // only difference is this PSO (256 threads, cooperative tiles).
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd2 = {};
+            pd2.pRootSignature = g.root.Get();
+            pd2.CS.pShaderBytecode = kGgmlD3d12GdnPrefillV2F32Dxil;
+            pd2.CS.BytecodeLength = kGgmlD3d12GdnPrefillV2F32DxilSize;
+            const HRESULT ghr2 =
+                g.device->CreateComputePipelineState(&pd2, IID_PPV_ARGS(&g.pso_gdn_prefill_v2));
+            if (FAILED(ghr2)) {
+                log_output(std::string("[xllama] d3d12: gdn_prefill_v2 PSO unavailable: ") +
+                           d3d12c::hr_message("CreateComputePipelineState", ghr2) +
+                           " (falling back to v1)\n");
+                g.pso_gdn_prefill_v2.Reset();
+            } else {
+                pso_ok = true;
+                g.gdn_prefill_v2_ready = true;
+            }
+        }
+            #endif
+        if (pso_ok) {
             // Fixed U scratch: 64 workgroups x (64 tokens x 128) floats.
             // supports_op refuses Hv * n_seqs above this; see the GDN case.
             std::string serr;
@@ -2861,13 +2904,20 @@ bool init_gpu(Gpu& g) {
             } else {
                 log_output("[xllama] d3d12: gdn_prefill scratch unavailable: " + serr + "\n");
                 g.pso_gdn_prefill.Reset();
+                g.pso_gdn_prefill_v2.Reset();
+                g.gdn_prefill_v2_ready = false;
             }
         }
-        if (!g.gdn_prefill_ready)
+        if (!g.gdn_prefill_ready) {
             g.gdn_prefill = false;
+            g.gdn_prefill_v2 = false;
+            g.gdn_prefill_v2_ready = false;
+        }
     }
     log_output(std::string("[xllama] d3d12: gdn_prefill=") + (g.gdn_prefill ? "1" : "0") +
-               " ready=" + (g.gdn_prefill_ready ? "1" : "0") + "\n");
+               " ready=" + (g.gdn_prefill_ready ? "1" : "0") +
+               " v2=" + (g.gdn_prefill_v2 ? "1" : "0") +
+               " v2ready=" + (g.gdn_prefill_v2_ready ? "1" : "0") + "\n");
         #endif
     if (SUCCEEDED(g.queue->GetTimestampFrequency(&g.ts_freq)) && g.ts_freq > 0) {
         D3D12_QUERY_HEAP_DESC qhd = {};
@@ -3714,7 +3764,8 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
         k.threads = kD3d12SsmConvThreads;
     } else if (node->op == GGML_OP_GATED_DELTA_NET) {
         k.op = "gdn_prefill";
-        k.threads = kD3d12GdnPrefillThreads;
+        k.threads = (gpu().gdn_prefill_v2 && gpu().gdn_prefill_v2_ready) ? kD3d12GdnPrefillV2Threads
+                                                                         : kD3d12GdnPrefillThreads;
     } else if (node->op == GGML_OP_SOFT_MAX) {
         k.op = "softmax";
         k.threads = kD3d12SoftmaxThreads;
@@ -4134,7 +4185,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                 .Get());
                         cl->SetComputeRootUnorderedAccessView(3, xq_va + op.params_off);
                     } else if (op.elem == 21)
-                        cl->SetPipelineState(g.pso_gdn_prefill.Get());
+                        cl->SetPipelineState(
+                            (g.gdn_prefill_v2 && g.gdn_prefill_v2_ready && g.pso_gdn_prefill_v2)
+                                ? g.pso_gdn_prefill_v2.Get()
+                                : g.pso_gdn_prefill.Get());
                     else
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     if (op.elem == 8 || op.elem == 21)
@@ -6567,6 +6621,18 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                         beta->ne[3] == n_seq && ours(beta) && state_ok && op->ne[0] == s_v * h_v &&
                         op->ne[1] == n_tok * n_seq + s_v * n_seq && ggml_nelements(op) > 0 &&
                         ggml_nelements(op) <= 0x7fffffffLL;
+        if (ok && gpu().gdn_prefill_v2 && gpu().gdn_prefill_v2_ready) {
+            // v2 (256 threads) loads float4 from Q/K/V through byte buffers:
+            // every row base must be 16B aligned and byte offsets must fit
+            // the uint32 Load4 address. Production tensors are contiguous
+            // with ne[0] = 128 and head/token strides in multiples of 16B.
+            const auto aligned16 = [](const ggml_tensor* t) {
+                return t->nb[1] % (4 * sizeof(float)) == 0 && t->nb[2] % (4 * sizeof(float)) == 0 &&
+                       t->nb[3] % (4 * sizeof(float)) == 0 && ggml_nbytes(t) < 0x100000000ull;
+            };
+            if (!aligned16(q) || !aligned16(k) || !aligned16(v))
+                return false;
+        }
         if (ok) {
             // Gate 0 (flash_attn precedent): prove the fused node reached the
             // GPU path with the model dims, one line per process.
