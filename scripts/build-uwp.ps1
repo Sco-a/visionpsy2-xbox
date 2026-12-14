@@ -174,10 +174,18 @@ if ($StoreSku) {
 # CI restores shaders/generated from the shader-hash cache and sets
 # XLLAMA_DXIL_CACHED=1; fxc is then skipped. A missing probe file forces a
 # regeneration, so a partial cache cannot ship without DXBC.
-$GeneratedProbe = Join-Path $RepoRoot "shaders\generated\ggml_d3d12_silu_f32_dxil.h"
-if ($env:XLLAMA_DXIL_CACHED -eq "1" -and (Test-Path $GeneratedProbe)) {
+$GeneratedDir = Join-Path $RepoRoot "shaders\generated"
+$expectedHeaders = Select-String -Path (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1") `
+    -Pattern '\$Generated "([^"]+)"' -AllMatches | ForEach-Object {
+    $_.Matches | ForEach-Object { $_.Groups[1].Value } }
+$missingHeaders = @($expectedHeaders | Where-Object {
+    -not (Test-Path (Join-Path $GeneratedDir $_)) })
+if ($env:XLLAMA_DXIL_CACHED -eq "1" -and $missingHeaders.Count -eq 0) {
     Write-Host "Using cached D3D12 shader headers (XLLAMA_DXIL_CACHED=1)"
 } else {
+    if ($missingHeaders.Count -gt 0) {
+        Write-Host "Missing DXIL headers ($($missingHeaders -join ', ')); regenerating"
+    }
     & (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1")
 }
 

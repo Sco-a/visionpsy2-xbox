@@ -114,7 +114,7 @@ runs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: shaders/generated
-        key: dxil-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1', 'scripts/build-uwp.ps1') }}
+        key: dxil-v2-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1', 'scripts/build-uwp.ps1') }}
 
     - name: Build UWP package
       shell: pwsh
