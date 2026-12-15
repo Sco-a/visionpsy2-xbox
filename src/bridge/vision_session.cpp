@@ -238,6 +238,7 @@ int32_t vision_eval_chunks_single_batch(mtmd_context* mctx, llama_context* ctx,
         return bail("ctx-cap");
 
     struct BatchGuard {
+        BatchGuard() = default;
         llama_batch_ext* batch = nullptr;
         ~BatchGuard() {
             if (batch)
