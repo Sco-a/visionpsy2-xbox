@@ -83,7 +83,7 @@ trap 'rm -rf "$TMP"' EXIT
 # The producer can write its completion marker even if opening the CSV failed.
 # Require a successful listing with neither old file before starting the run.
 "${SCRIPT_DIR}/deploy.sh" stop-app "$PFN"
-for name in d3d12be-result.csv d3d12be-result.csv.done; do
+for name in d3d12be-result.csv d3d12be-result.csv.done d3d12-selftest-cases.txt; do
 	"${SCRIPT_DIR}/deploy.sh" delete-file "$PFN" "$name" >/dev/null 2>&1 || true
 done
 "${SCRIPT_DIR}/deploy.sh" list-localstate "$PFN" | python3 -c '
