@@ -1396,7 +1396,12 @@ struct Gpu {
     bool vision_gelu_cpu = false;
     bool vision_oplog = false;
     bool vision_submit_each = false;
-    int vision_max_ops = 6;
+    // Default 0 = no per-submit cut (submit_ops only slices when > 0).
+    // Console soak at 0: 10/10 requests clean, TTFT ~1.20s vs ~1.44s at 6
+    // (each extra submission costs a fence sync on this console). The
+    // d3d12-vision-max-ops.txt file re-enables chunking (e.g. 6) if a
+    // future graph's batches approach the GPU watchdog.
+    int vision_max_ops = 0;
     // One line per unique q8_0/f16 matmul signature under d3d12-vision-oplog.
     std::vector<std::string> vision_mm_seen;
     // One line per unique broadcast MUL/ADD signature (buffer kind + shape).
