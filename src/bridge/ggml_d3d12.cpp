@@ -8447,14 +8447,19 @@ D3d12SelftestRow run_flash_attn_tower_case(ggml_backend_t backend) {
     double max_ref_r = 0.0, max_diff_r = 0.0, max_ref_f = 0.0, max_diff_f = 0.0;
     bool finite = true;
     std::vector<double> lr(n_kv), lf(n_kv), pr(n_kv), pf(n_kv);
+    // Reference indexing follows the BASE tensor layout [dk, n_head, n_tokens]:
+    // element (d, head, tok) sits at (tok*n_head + head)*dk + d. (Indexing it
+    // head-major like the [dk, n_tokens, n_head] base of run_flash_attn_case
+    // compared against transposed Q/K/V and reported rel ~1.41 while the
+    // kernel and the real tower were correct.)
     for (int head = 0; head < n_head; ++head) {
         for (int t = 0; t < n_tokens; ++t) {
-            const float* qp_ref = qf.data() + (static_cast<std::size_t>(head) * n_tokens + t) * dk;
+            const float* qp_ref = qf.data() + (static_cast<std::size_t>(t) * n_head + head) * dk;
             double lmax_r = -std::numeric_limits<double>::infinity();
             double lmax_f = -std::numeric_limits<double>::infinity();
             for (int kv = 0; kv < n_kv; ++kv) {
-                const float* krp = kr.data() + (static_cast<std::size_t>(head) * n_kv + kv) * dk;
-                const float* kfp = kf.data() + (static_cast<std::size_t>(head) * n_kv + kv) * dk;
+                const float* krp = kr.data() + (static_cast<std::size_t>(kv) * n_head + head) * dk;
+                const float* kfp = kf.data() + (static_cast<std::size_t>(kv) * n_head + head) * dk;
                 double dot_r = 0.0, dot_f = 0.0;
                 for (int d = 0; d < dk; ++d) {
                     dot_r += static_cast<double>(qp_ref[d]) * krp[d];
@@ -8475,7 +8480,8 @@ D3d12SelftestRow run_flash_attn_tower_case(ggml_backend_t backend) {
             for (int d = 0; d < dk; ++d) {
                 double ref_r = 0.0, ref_f = 0.0;
                 for (int kv = 0; kv < n_kv; ++kv) {
-                    const std::size_t base = (static_cast<std::size_t>(head) * n_kv + kv) * dk + d;
+                    const std::size_t base =
+                        (static_cast<std::size_t>(kv) * n_head + head) * dk + d;
                     ref_r += pr[kv] * vr[base];
                     ref_f += pf[kv] * vf[base];
                 }
