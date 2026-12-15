@@ -102,6 +102,19 @@ EXTRA = MINISTRAL | PREFILL | {
     ("shortconv_fused", 256, 4, 1),
     ("shortconv_fused", 256, 4, 2),
     ("shortconv_fused", 256, 4, 304),
+    # Fused shortconv over the production build_rs pattern (elem 12/13
+    # reading the GET_ROWS temporary and writing the persistent slot),
+    # emitted only with the same knobs as shortconv_fused plus the F32
+    # GET_ROWS and FILL kernels ready (run_shortconv_fused_rs_case in
+    # ggml_d3d12.cpp). Encodes n=C, k=taps, ncols=T of the first block; a
+    # chained T=1 block gathers the line the first block wrote. Optional
+    # like the other rows; tolerance 1e-4 below.
+    ("shortconv_fused_rs", 256, 3, 1),
+    ("shortconv_fused_rs", 256, 3, 2),
+    ("shortconv_fused_rs", 256, 3, 304),
+    ("shortconv_fused_rs", 256, 4, 1),
+    ("shortconv_fused_rs", 256, 4, 2),
+    ("shortconv_fused_rs", 256, 4, 304),
     # GDN decode cases (elem 21 v2 at T=1), emitted only with
     # d3d12-gdn-decode.txt on and the v2 PSO ready. Encode n=S, k=Hv,
     # ncols=T: B=1 production shape, B=2 distinct state per sequence, and
@@ -325,7 +338,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                          "softplus", "sigmoid", "scale", "scale_gdn", "rope_vision",
                          "rope_mrope", "rope_imrope", "f16_swapped", "flash_attn_tower",
                          "rmsnorm", "rmsnorm_strided", "rmsnorm_strided_unfused",
-                         "shortconv_fused"):
+                         "shortconv_fused", "shortconv_fused_rs"):
                 tolerance = 1e-4
             elif typ.startswith("get_rows_"):
                 tolerance = 0  # GET_ROWS (Q6_K/Q4_K) compares bit-exactly

@@ -3,8 +3,10 @@
 //
 // b0: c[0]=n_embd, c[1]=n_tokens, c[2]=taps, c[3]=bx token stride (floats),
 //     c[4]=bx channel stride (floats), c[6]=state channel stride (floats).
-// t0=bx, u1=state. Dispatch(ceil(n_embd/256), 1, 1).
-// One thread per channel; no barriers and no stale-slot reads.
+// t0=bx, t1=old state (read), u1=new state (write). Dispatch(ceil(n_embd/256), 1, 1).
+// One thread per channel; no barriers and no stale-slot reads. In the direct
+// pattern t1 and u1 are the same tensor; in the build_rs pattern t1 is the
+// GET_ROWS temporary and u1 is the persistent cache slot.
 
 #ifndef NUM_THREADS
     #define NUM_THREADS 256
@@ -22,6 +24,7 @@ cbuffer Params : register(b0) {
 };
 
 StructuredBuffer<float> Bx : register(t0);
+ByteAddressBuffer StateR : register(t1);
 RWByteAddressBuffer State : register(u1);
 
 [numthreads(NUM_THREADS, 1, 1)] void CSMain(uint tid : SV_GroupThreadID, uint3 gid : SV_GroupID) {
@@ -37,7 +40,7 @@ RWByteAddressBuffer State : register(u1);
     [loop] for (uint s = 0u; s < taps - 1u; ++s) {
         const uint ci = n_tokens + s;
         const float v = ci < taps - 1u
-                            ? asfloat(State.Load((ch * state_chan_stride + ci) * 4u))
+                            ? asfloat(StateR.Load((ch * state_chan_stride + ci) * 4u))
                             : Bx[(ci - (taps - 1u)) * bx_tok_stride + ch * bx_chan_stride];
         State.Store((ch * state_chan_stride + s) * 4u, asuint(v));
     }

@@ -106,6 +106,27 @@ class SelftestGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(rows + [dict(extras[0], ok="0")] + extras[1:])
 
+    def test_shortconv_fused_rs_rows_optional_with_tolerance(self):
+        rows = receipt("off")
+        template = next(r for r in rows if r["type"] == "q4_k")
+        keys = sorted(key for key in gate.EXTRA if key[0] == "shortconv_fused_rs")
+        self.assertEqual(keys, [("shortconv_fused_rs", 256, taps, toks)
+                                for taps in (3, 4) for toks in (1, 2, 304)])
+        extras = [dict(template, type=typ, n=str(n), k=str(k), ncols=str(ncols),
+                       rel_err="0.0001", gpu_ms="1.0", packed_gbs="0",
+                       ok="1", d3d12_ran="1", error="-")
+                  for typ, n, k, ncols in keys]
+        # Optional like the other EXTRA rows: older receipts stay valid,
+        # and the declared 1e-4 tolerance accepts the boundary value.
+        self.assertEqual(verify(rows + extras), len(rows) + len(extras))
+        self.assertEqual(verify(rows), len(rows))
+        with self.assertRaisesRegex(ValueError, "exceeds 0.0001"):
+            verify(rows + [dict(extras[0], rel_err="0.00011")] + extras[1:])
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            verify(rows + [dict(extras[0], n="512")] + extras[1:])
+        with self.assertRaises(ValueError):
+            verify(rows + [dict(extras[0], ok="0")] + extras[1:])
+
     def test_rope_rows_without_the_strict_cold_proof(self):
         rows = receipt("rope")
         self.assertEqual(verify(rows, allow_rope=True), len(rows))
