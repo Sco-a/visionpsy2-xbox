@@ -5686,8 +5686,18 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 const auto bbeg = reinterpret_cast<std::uintptr_t>(b->data);
                 return abeg < bbeg + ggml_nbytes(b) && bbeg < abeg + ggml_nbytes(a);
             };
-            if (ranges_overlap(ssm, state) || ranges_overlap(ssm, base_of(bx)))
+            if (ranges_overlap(ssm, state) || ranges_overlap(ssm, base_of(bx))) {
+                if (g.vision_oplog) {
+                    char msg[256];
+                    std::snprintf(msg, sizeof(msg),
+                                  "[xllama] d3d12be: shortconv fuse REJECT overlap ssm=%s state=%s "
+                                  "bx=%s ssm_bytes=%zu state_bytes=%zu bx_bytes=%zu\n",
+                                  ssm->name, state->name, base_of(bx)->name, ggml_nbytes(ssm),
+                                  ggml_nbytes(state), ggml_nbytes(base_of(bx)));
+                    log_output(msg);
+                }
                 continue;
+            }
             sc_fuse.emplace(ssm, FusedShortconv{ssm, bx, state, state_dst});
             sc_skip.insert(node);
             sc_skip.insert(cpy);
