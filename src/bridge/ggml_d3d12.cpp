@@ -9651,7 +9651,7 @@ D3d12SelftestRow run_rmsnorm_case(ggml_backend_t backend, const char* type, int 
                     base_vals[i] += 100.f;
     }
     std::vector<float> wv(fused ? static_cast<std::size_t>(ne0) : 0);
-    for (int i = 0; i < ne0; ++i)
+    for (int i = 0; fused && i < ne0; ++i)
         wv[static_cast<std::size_t>(i)] = 0.75f + 0.05f * static_cast<float>(i % 13);
     std::vector<float> expected(static_cast<std::size_t>(ne0) * ne1 * ne2);
     for (int t = 0; t < ne2; ++t) {
