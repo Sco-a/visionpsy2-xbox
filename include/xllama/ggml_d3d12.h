@@ -496,6 +496,7 @@ struct D3d12PhaseStats {
     std::uint64_t quant_calls = 0;   // CPU from_float batches actually run
     std::uint64_t quant_columns = 0; // columns quantized by those batches
     std::uint64_t quant_bytes = 0;   // bytes written to the q8 scratch
+    std::uint64_t staged_bytes = 0;  // elem a/b bytes copied to the xq scratch
     std::uint64_t max_ops = 0;       // most ops in a single submission
     std::uint64_t max_cols = 0;      // most columns in a single submission
     std::uint64_t ts_valid = 0;      // submissions with an increasing timestamp pair

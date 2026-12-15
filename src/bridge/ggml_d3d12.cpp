@@ -790,7 +790,7 @@ std::string format_d3d12_phase(const char* phase, const D3d12PhaseStats& s) {
         buf, sizeof(buf),
         "[xllama] d3d12-phase phase=%s calls=%llu submissions=%llu dispatches=%llu "
         "wall_ms=%.3f quant_ms=%.3f record_ms=%.3f "
-        "columns=%llu quant_calls=%llu quant_cols=%llu quant_bytes=%llu "
+        "columns=%llu quant_calls=%llu quant_cols=%llu quant_bytes=%llu staged_bytes=%llu "
         "max_ops=%llu max_cols=%llu submit_ms=%.3f fence_ms=%.3f "
         "exec_wait_ms=%.3f gpu_ms=%s ts_valid=%llu ts_missing=%llu\n",
         phase ? phase : "-", static_cast<unsigned long long>(s.calls),
@@ -798,7 +798,8 @@ std::string format_d3d12_phase(const char* phase, const D3d12PhaseStats& s) {
         static_cast<unsigned long long>(s.dispatches), s.wall_ms, s.quant_ms, s.record_ms,
         static_cast<unsigned long long>(s.columns), static_cast<unsigned long long>(s.quant_calls),
         static_cast<unsigned long long>(s.quant_columns),
-        static_cast<unsigned long long>(s.quant_bytes), static_cast<unsigned long long>(s.max_ops),
+        static_cast<unsigned long long>(s.quant_bytes),
+        static_cast<unsigned long long>(s.staged_bytes), static_cast<unsigned long long>(s.max_ops),
         static_cast<unsigned long long>(s.max_cols), s.submit_ms, s.fence_ms, s.exec_wait_ms, gpu,
         static_cast<unsigned long long>(s.ts_valid), static_cast<unsigned long long>(s.ts_missing));
     return buf;
@@ -4342,7 +4343,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                 t1 = xq_va + op.b_off;
                         } else if (op.elem == 6) {
                             if (op.has_mask)
-                                t1 = op.b_off ? xq_va + op.b_off : tensor_va(node->src[1]);
+                                t1 = (op.b_off || op.bcast_b_staged) ? xq_va + op.b_off
+                                                                     : tensor_va(node->src[1]);
                         } else if (op.elem == 14) {
                             // flags=0 (w/b are separate nodes), but fxc can
                             // flatten the uniform branch and issue the load:
@@ -4353,8 +4355,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         } else {
                             // UNARY/GELU has no src[1]; bind the input as a
                             // valid SRV instead of dereferencing null.
-                            t1 = op.b_off ? xq_va + op.b_off
-                                          : (node->src[1] ? tensor_va(node->src[1]) : src0_va);
+                            t1 = (op.b_off || op.bcast_b_staged)
+                                     ? xq_va + op.b_off
+                                     : (node->src[1] ? tensor_va(node->src[1]) : src0_va);
                         }
                         cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t1_param), t1);
                     }
@@ -5715,21 +5718,34 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
             if (is_bcast && b_from_gpu && !b_in_place && !flush_r("bcast-b-gpu"))
                 return GGML_STATUS_FAILED;
-            // Elementwise and softmax inputs are either D3D12_Host tensors the
-            // GPU already produced in this command list (read in place after
-            // the UAV barrier submit_ops inserts) or CPU host tensors copied
-            // below. Neither needs a fence; flushing here split each op into
-            // its own submission (208 decode submissions/token instead of 72).
-            // A broadcast operand that another backend (CPU) wrote is not
-            // ordered by the command list's barriers, and gallocr may alias its
-            // buffer with the broadcast output. Stage it into xq like a
-            // CPU-buffer input so the shader reads a stable copy. The fused
-            // RMS_NORM (elem == 1, norm_w) is unaffected, because it is only
-            // emitted when the RMS_NORM itself runs on D3D12.
-            const bool a_from_gpu =
-                std::find(produced.begin(), produced.end(), base_of(a)) != produced.end();
-            const std::size_t abytes =
-                (a->buffer->buft == &kHostBuft && a_from_gpu) ? 0 : ggml_nbytes(a);
+            // D3D12_Host inputs are read in place (t0 = tensor_va(a)): a
+            // producer in this batch, a finished earlier submission, and a
+            // CPU segment all leave coherent data in the mapped buffer
+            // (run_now fences every submission). Stage only when the output
+            // overlaps `a` without being its exact alias. gallocr either
+            // keeps dst disjoint from a live src or reuses its exact address
+            // (inplace-capable ops, same layout), so partial/shifted overlap
+            // is the unsafe remainder; SSM_CONV falls in it too (dst is
+            // shorter than `a` and re-reads a sliding window, so it never
+            // passes `exact`). Exact alias is safe because every elem shader
+            // reads before writing (per-element owner, or row staged in LDS).
+            // A broadcast operand written by another backend is staged below
+            // instead: its buffer may alias the output and no barrier orders
+            // it. The fused RMS_NORM (elem == 1, norm_w) is unaffected,
+            // because it is only emitted when the RMS_NORM itself runs here.
+            const bool a_host = a->buffer->buft == &kHostBuft;
+            bool a_overlap_bad = false;
+            if (a_host && a->buffer == node->buffer && a->data && node->data) {
+                const auto* a0 = static_cast<const std::uint8_t*>(a->data);
+                const auto* a1 = a0 + ggml_nbytes(a);
+                const auto* y0 = static_cast<const std::uint8_t*>(node->data);
+                const auto* y1 = y0 + ggml_nbytes(node);
+                const bool overlap = a0 < y1 && y0 < a1;
+                const bool exact =
+                    a0 == y0 && ggml_nbytes(a) == ggml_nbytes(node) && ggml_are_same_shape(a, node);
+                a_overlap_bad = overlap && !exact;
+            }
+            const std::size_t abytes = (a_host && !a_overlap_bad) ? 0 : ggml_nbytes(a);
             // A CPU-written broadcast input can share gallocr storage with the
             // output. Preserve b before dispatch so the output UAV cannot
             // overwrite the values that the shader is still reading. A b that
@@ -5747,6 +5763,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             Op o{node, 0, 0, true};
             if (abytes) {
                 std::memcpy(g.xq_ptr + used, a->data, abytes);
+                g.phase.staged_bytes += abytes;
                 o.xq_off = used;
                 used += (abytes + 255) & ~std::size_t(255);
             } else {
@@ -5754,8 +5771,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
             if (bbytes) {
                 std::memcpy(g.xq_ptr + used, b->data, bbytes);
+                g.phase.staged_bytes += bbytes;
                 o.b_off = used;
-                o.bcast_b_staged = is_bcast && stage_b;
+                o.bcast_b_staged = stage_b;
                 used += (bbytes + 255) & ~std::size_t(255);
             }
             o.elem = node->op == GGML_OP_RMS_NORM ? 1
