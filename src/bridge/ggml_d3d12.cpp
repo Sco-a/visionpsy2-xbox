@@ -1412,7 +1412,7 @@ struct Gpu {
     bool fa_d256 = true; // d3d12-fa-d256.txt = 0 disables the dk=256 FA
     bool fa_d256_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_tower; // vision-tower FA, dk=64 no-mask
-    bool fa_tower = false; // d3d12-fa-tower.txt = 1 enables; absent/0 = generic dk64 FA
+    bool fa_tower = true; // d3d12-fa-tower.txt = 0 disables (opt-out, porteiro PASS)
     bool fa_tower_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_f32; // CLIP encoder, F32 K/V, d=64
     bool fa_f32_ready = false;
@@ -2047,7 +2047,16 @@ bool init_gpu(Gpu& g) {
     {
         // Opt-in (default off): the planner swaps in the tower PSO only
         // when this knob is on, so production keeps the generic dk64 FA.
-        g.fa_tower = d3d12_flag_enabled(read_local_text("d3d12-fa-tower.txt"));
+        // Opt-out (default on): the tower FA porteiro passed on console
+        // (rel=1.49e-06, 21.74ms -> 11.88ms/layer, TTFT -~120ms). Exact "0"
+        // content falls back to the generic dk64 FA kernel.
+        {
+            const std::string fa_tower_knob = read_local_text("d3d12-fa-tower.txt");
+            const auto fa_first = fa_tower_knob.find_first_not_of(" \t\r\n");
+            g.fa_tower =
+                !(fa_first != std::string::npos && fa_tower_knob[fa_first] == '0' &&
+                  fa_tower_knob.find_first_not_of(" \t\r\n", fa_first + 1) == std::string::npos);
+        }
     }
             #endif
             #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
