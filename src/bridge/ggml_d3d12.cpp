@@ -4072,7 +4072,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         // The shader reads the packed C/N from u1; the cbuffer
                         // dword layout is not stable under fxc /Od on GCN2.
                         c[0] = 0;
-                    } else if (op.elem == 17 || op.elem == 23) { // 23: cast, same layout
+                    } else if (op.elem == 17 || op.elem == 24) { // 24: cast, same layout
                         c[0] = op.sc_d;
                         c[1] = op.sc_e;
                         c[2] = op.sc_t;
@@ -4262,7 +4262,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_concat.Get());
                     else if (op.elem == 17)
                         cl->SetPipelineState(g.pso_copy_strided3d.Get());
-                    else if (op.elem == 23)
+                    else if (op.elem == 24)
                         cl->SetPipelineState(g.pso_cpy_f32_f16.Get());
                     else if (op.elem == 18)
                         cl->SetPipelineState((node->src[0] && node->src[0]->type == GGML_TYPE_F16
@@ -4326,7 +4326,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     cl->SetComputeRootShaderResourceView(1, src0_va);
                     if (op.elem == 1 || op.elem == 3 || op.elem == 4 || op.elem == 5 ||
                         op.elem == 6 || op.elem == 7 || op.elem == 14 || op.elem == 16 ||
-                        (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23)) {
+                        (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23 &&
+                         op.elem != 24)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
                             return;
@@ -4442,7 +4443,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((op.total + 127) / 128), 1, 1);
                     else if (op.elem == 16)
                         cl->Dispatch(static_cast<UINT>((op.sc_d * op.sc_e + 255) / 256), 1, 1);
-                    else if (op.elem == 17 || op.elem == 23)
+                    else if (op.elem == 17 || op.elem == 24)
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
                     else if (op.elem == 18) {
                         // The IM2COL shader reads the image through t0; src[0]
@@ -5499,7 +5500,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 if (last < 0 ||
                     last > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max() / 4))
                     return GGML_STATUS_FAILED;
-                o.elem = 23;
+                o.elem = 24;
                 o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
                 o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
                 o.sc_t = static_cast<std::uint32_t>(a->ne[2]);
