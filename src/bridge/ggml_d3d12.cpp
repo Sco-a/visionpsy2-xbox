@@ -1041,6 +1041,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA_D256 1
             #include "ggml_d3d12_flash_attn_f16_d256_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_tower_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_TOWER 1
+            #include "ggml_d3d12_flash_attn_f16_tower_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_F32 1
             #include "ggml_d3d12_flash_attn_f32_dxil.h"
@@ -1392,6 +1396,9 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_fa_d256;
     bool fa_d256 = true; // d3d12-fa-d256.txt = 0 disables the dk=256 FA
     bool fa_d256_ready = false;
+    ComPtr<ID3D12PipelineState> pso_fa_tower; // vision-tower FA, dk=64 no-mask
+    bool fa_tower = false; // d3d12-fa-tower.txt = 1 enables; absent/0 = generic dk64 FA
+    bool fa_tower_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_f32; // CLIP encoder, F32 K/V, d=64
     bool fa_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_q8, pso_fa_d128_q8; // q8_0 KV cache
@@ -2019,6 +2026,13 @@ bool init_gpu(Gpu& g) {
         const std::string fa256_knob = read_local_text("d3d12-fa-d256.txt");
         g.fa_d256 = fa256_knob.empty() || d3d12_flag_enabled(fa256_knob);
     }
+            #ifdef XLLAMA_D3D12_HAS_FA_TOWER
+    {
+        // Opt-in (default off): the planner swaps in the tower PSO only
+        // when this knob is on, so production keeps the generic dk64 FA.
+        g.fa_tower = d3d12_flag_enabled(read_local_text("d3d12-fa-tower.txt"));
+    }
+            #endif
             #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
     {
         const std::string vec_knob = read_local_text("d3d12-fa-gqa-vec.txt");
@@ -2630,6 +2644,23 @@ bool init_gpu(Gpu& g) {
             }
         }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_TOWER
+        if (g.flash_attn && g.fa_tower) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pdt = {};
+            pdt.pRootSignature = g.root.Get();
+            pdt.CS.pShaderBytecode = kGgmlD3d12FlashAttnF16TowerDxil;
+            pdt.CS.BytecodeLength = kGgmlD3d12FlashAttnF16TowerDxilSize;
+            const HRESULT hrt =
+                g.device->CreateComputePipelineState(&pdt, IID_PPV_ARGS(&g.pso_fa_tower));
+            if (FAILED(hrt)) {
+                log_output("[xllama] d3d12: FLASH_ATTN tower PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hrt) + "\n");
+                g.pso_fa_tower.Reset();
+            } else {
+                g.fa_tower_ready = true;
+            }
+        }
+            #endif
             #ifdef XLLAMA_D3D12_HAS_FA_F32
         if (g.flash_attn) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd32 = {};
@@ -2696,6 +2727,7 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
                " fa_ready=" + (g.fa_ready ? "1" : "0") + " fa128=" + (g.fa_d128_ready ? "1" : "0") +
                " fa32=" + (g.fa_f32_ready ? "1" : "0") + " fa256=" + (g.fa_d256_ready ? "1" : "0") +
+               " fa_tower=" + (g.fa_tower_ready ? "1" : "0") +
                " fa_gqa_vec=" + (g.fa_gqa_vec ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
@@ -3654,6 +3686,8 @@ struct Op {
     bool fa_split = false;
     // GQA variant: gid.x is the KV head and each group serves RATIO Q heads.
     bool fa_gqa = false;
+    // Tower variant (dk=64, no mask, GQA 1:1): dedicated PSO, same fa_c.
+    bool fa_tower = false;
     std::uint32_t fa_splits = 0;
     // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
     bool bcast_tok = false;
@@ -4235,6 +4269,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             missing_pso = true;
                             return;
         #endif
+                        } else if (op.fa_tower) {
+                            // Tower dk=64 no-mask PSO (same fa_c layout). The
+                            // planner only sets fa_tower when the tower PSO
+                            // was created, so pso_fa_tower is non-null here.
+                            cl->SetPipelineState(g.pso_fa_tower.Get());
                         } else {
                             // dk=256 has its own PSO. The gate (supports_op)
                             // only admits it with F16 KV and fa_d256_ready, so
@@ -4502,8 +4541,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
         #endif
                             (void)fa_split_raw;
                         } else {
-                            // Query tile is 16 rows for dk=64/128, 8 for dk=256.
-                            const UINT qtile = op.fa_c[4] == 256u ? 8u : 16u;
+                            // Query tile is 16 rows for dk=64/128, 8 for dk=256,
+                            // 32 for the tower PSO.
+                            const UINT qtile = op.fa_tower ? 32u : op.fa_c[4] == 256u ? 8u : 16u;
                             cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + qtile - 1u) / qtile),
                                          1);
                         }
@@ -5614,6 +5654,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                             8, std::max<std::int64_t>(2, (k->ne[1] + 255) / 256)))
                                       : 0);
             }
+            // Tower FA (dk=64, bidirectional, GQA 1:1, F16 KV): same fa_c
+            // layout as the generic kernel, dedicated PSO behind the
+            // opt-in knob. The planner only sets this when the PSO was
+            // created, so dispatch can trust pso_fa_tower is non-null.
+            o.fa_tower = g.fa_tower && g.fa_tower_ready && k->type == GGML_TYPE_F16 &&
+                         v->type == GGML_TYPE_F16 && q->ne[0] == 64 && mask == nullptr &&
+                         q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
             // No CPU pack: submit_ops binds Q/K/V/mask as their tensor VAs.
             // The ROPE/SET_ROWS writes in this command list are ordered by the
             // UAV barrier before the FA dispatch.

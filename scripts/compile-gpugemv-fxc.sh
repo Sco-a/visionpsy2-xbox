@@ -234,6 +234,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_d256.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_d256_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_d256.hlsl" "kGgmlD3d12FlashAttnF16D256Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" "kGgmlD3d12FlashAttnF16TowerDxil"
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_splitk_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" "kGgmlD3d12FlashAttnF16SplitkDxil"

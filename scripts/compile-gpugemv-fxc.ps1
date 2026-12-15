@@ -308,6 +308,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_d256.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_d256_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f16_d256.hlsl" -Symbol "kGgmlD3d12FlashAttnF16D256Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower_dxil.h") `
+    -Source "shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" -Symbol "kGgmlD3d12FlashAttnF16TowerDxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_d128_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f16.hlsl -D DIM=128" `
