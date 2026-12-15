@@ -867,6 +867,7 @@ bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, 
         if ((tok == "get_rows" && type.rfind("get_rows", 0) == 0) ||
             (tok == "rope" && type.rfind("rope_", 0) == 0) ||
             (tok == "rmsnorm" && type.rfind("rmsnorm", 0) == 0) ||
+            (tok == "scale" && type.rfind("scale", 0) == 0) ||
             (tok == "bcast" && type.rfind("bcast", 0) == 0) || (tok == "add" && type == "add_f32"))
             return true;
         // type:n:k:ncols
@@ -1029,6 +1030,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         #if __has_include("ggml_d3d12_sigmoid_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_SIGMOID 1
             #include "ggml_d3d12_sigmoid_f32_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_scale_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_SCALE 1
+            #include "ggml_d3d12_scale_f32_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_dxil.h")
             #define XLLAMA_D3D12_HAS_FA 1
@@ -1371,7 +1376,8 @@ struct Gpu {
     // A2 elementwise kernels. `elementwise` also means the root signature has
     // the extra t1 SRV; the three `*_ready` flags are per created PSO.
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
-    ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa, pso_softplus, pso_sigmoid;
+    ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa, pso_softplus, pso_sigmoid,
+        pso_scale;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
         pso_concat;
@@ -1413,9 +1419,9 @@ struct Gpu {
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
     // bit0 RMS_NORM, bit1 SILU/SOFTPLUS/SIGMOID, bit2 same-shape ADD, bit3 same-shape MUL,
-    // bit4 broadcast MUL, bit5 broadcast ADD. Default all; a cleared bit keeps
+    // bit4 broadcast MUL, bit5 broadcast ADD, bit6 SCALE. Default all; a cleared bit keeps
     // that op on CPU. The vision encoder needs both broadcast paths.
-    unsigned elem_mask = 0x3Fu;
+    unsigned elem_mask = 0x7Fu;
     bool ssmconv = false; // d3d12-ssmconv.txt, independent opt-in
     bool softmax = false; // d3d12-softmax.txt, independent opt-in
     bool swiglu = false;  // d3d12-swiglu.txt, independent opt-in
@@ -1424,6 +1430,7 @@ struct Gpu {
     bool rmsnorm_ready = false, silu_ready = false, elem_add_ready = false;
     bool softplus_ready = false; // shares elem_mask bit1 with SiLU
     bool sigmoid_ready = false;  // shares elem_mask bit1 with SiLU/SOFTPLUS
+    bool scale_ready = false;    // elem_mask bit6 (SCALE, elem 25)
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
     // d3d12-bias-add.txt = 1: supports_op accepts the bias ADD, so llama.cpp
@@ -2055,7 +2062,7 @@ bool init_gpu(Gpu& g) {
             char* end = nullptr;
             const long v = std::strtol(raw.c_str(), &end, 0);
             if (end && end != raw.c_str() && v >= 0)
-                g.elem_mask = static_cast<unsigned>(v) & 0x3Fu;
+                g.elem_mask = static_cast<unsigned>(v) & 0x7Fu;
         }
     }
     g.ssmconv = d3d12_flag_enabled(read_local_text("d3d12-ssmconv.txt"));
@@ -2949,6 +2956,12 @@ bool init_gpu(Gpu& g) {
             #else
         log_output("[xllama] d3d12: sigmoid blob absent; SIGMOID stays on CPU\n");
             #endif
+            #ifdef XLLAMA_D3D12_HAS_SCALE
+        g.scale_ready =
+            try_elem_pso("scale", kGgmlD3d12ScaleF32Dxil, kGgmlD3d12ScaleF32DxilSize, g.pso_scale);
+            #else
+        log_output("[xllama] d3d12: scale blob absent; SCALE stays on CPU\n");
+            #endif
         g.elem_add_ready =
             try_elem_pso("add", kGgmlD3d12AddF32Dxil, kGgmlD3d12AddF32DxilSize, g.pso_elem_add);
         if (g.elementwise)
@@ -2984,7 +2997,8 @@ bool init_gpu(Gpu& g) {
         " elem_add=" + (g.elem_add_ready ? "1" : "0") + " mul=" + (g.mul_ready ? "1" : "0") +
         " ssm_conv=" + (g.ssmconv_ready ? "1" : "0") + " softmax=" + (g.softmax_ready ? "1" : "0") +
         " swiglu=" + (g.swiglu_ready ? "1" : "0") + " softplus=" + (g.softplus_ready ? "1" : "0") +
-        " sigmoid=" + (g.sigmoid_ready ? "1" : "0") + "\n");
+        " sigmoid=" + (g.sigmoid_ready ? "1" : "0") + " scale=" + (g.scale_ready ? "1" : "0") +
+        "\n");
         #if defined(XLLAMA_D3D12_HAS_GDN_PREFILL) || defined(XLLAMA_D3D12_HAS_GDN_PREFILL_V2)
     if (g.gdn_prefill) {
         bool pso_ok = false;
@@ -3681,7 +3695,7 @@ struct Op {
     int mode = 0;               // ROPE
     // 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV, 6 SOFT_MAX,
     // 7 SWIGLU, 8 FLASH_ATTN, 9 SET_ROWS, 10 CPY, 11 CONCAT,
-    // 12 fused shortconv, 13 fused shortconv state write, 21 GDN prefill.
+    // 12 fused shortconv, 13 fused shortconv state write, 21 GDN prefill, 25 SCALE.
     int elem = 0;
     // C8 fused shortconv: b*x and the recurrent state bypass the graph views.
     D3D12_GPU_VIRTUAL_ADDRESS fused_bx_va = 0, fused_state_va = 0;
@@ -3689,6 +3703,7 @@ struct Op {
     std::uint32_t total = 0; // SiLU / ADD / MUL / SSM_CONV element count
     std::uint32_t rows = 0;  // RMS_NORM: rows in this tensor
     std::uint32_t eps_bits = 0;
+    std::uint32_t scale_bits = 0, bias_bits = 0;          // SCALE (elem 25): op_params {s, b}
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
     bool f32x = false;      // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
@@ -3842,6 +3857,8 @@ const char* dispatch_op_name(const ggml_tensor* node) {
         if (ggml_get_unary_op(node) == GGML_UNARY_OP_SIGMOID)
             return "sigmoid";
         return ggml_get_unary_op(node) == GGML_UNARY_OP_GELU ? "gelu" : "silu";
+    case GGML_OP_SCALE:
+        return "scale";
     case GGML_OP_IM2COL:
         return "im2col";
     case GGML_OP_UPSCALE:
@@ -3923,6 +3940,9 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
                : ggml_get_unary_op(node) == GGML_UNARY_OP_SIGMOID  ? "sigmoid"
                                                                    : "silu";
         k.threads = gelu ? 128 : kD3d12ElemThreads;
+    } else if (node->op == GGML_OP_SCALE) {
+        k.op = "scale";
+        k.threads = kD3d12ElemThreads;
     } else if (node->op == GGML_OP_MUL) {
         k.op = "mul";
         k.threads = kD3d12ElemThreads;
@@ -4137,6 +4157,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[3] = 0;           // flags: w/b are separate nodes
                     } else if (op.elem == 15) {
                         c[0] = op.total;
+                    } else if (op.elem == 25) { // SCALE: total, asuint(s), asuint(b)
+                        c[0] = op.total;
+                        c[1] = op.scale_bits;
+                        c[2] = op.bias_bits;
                     } else if (op.elem == 16) {
                         // The shader reads the packed C/N from u1; the cbuffer
                         // dword layout is not stable under fxc /Od on GCN2.
@@ -4195,6 +4219,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_softplus.Get());
                     else if (op.elem == 23)
                         cl->SetPipelineState(g.pso_sigmoid.Get());
+                    else if (op.elem == 25)
+                        cl->SetPipelineState(g.pso_scale.Get());
                     else if (op.elem == 4)
                         cl->SetPipelineState(g.pso_mul.Get());
                     else if (op.elem == 5)
@@ -4409,7 +4435,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     if (op.elem == 1 || op.elem == 3 || op.elem == 4 || op.elem == 5 ||
                         op.elem == 6 || op.elem == 7 || op.elem == 14 || op.elem == 16 ||
                         (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23 &&
-                         op.elem != 24)) {
+                         op.elem != 24 && op.elem != 25)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
                             return;
@@ -4595,6 +4621,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         const int threads = op.elem == 5    ? kD3d12SsmConvThreads
                                             : op.elem == 22 ? kD3d12ElemThreads
                                             : op.elem == 23 ? kD3d12ElemThreads
+                                            : op.elem == 25 ? kD3d12ElemThreads
                                             : op.elem >= 9  ? kD3d12SetRowsThreads
                                                             : kD3d12ElemThreads;
                         cl->Dispatch(static_cast<UINT>((op.total + threads - 1) / threads), 1, 1);
@@ -5809,7 +5836,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         if (node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_NORM || node->op == GGML_OP_UNARY ||
             is_elem_add(node) || is_bcast_bin(node) || is_bcast_tok(node) ||
             node->op == GGML_OP_MUL || node->op == GGML_OP_SSM_CONV ||
-            node->op == GGML_OP_SOFT_MAX || node->op == GGML_OP_GLU) {
+            node->op == GGML_OP_SOFT_MAX || node->op == GGML_OP_GLU || node->op == GGML_OP_SCALE) {
             const ggml_tensor* a = node->src[0];
             const ggml_tensor* b = (is_elem_add(node) || is_bcast_bin(node) || is_bcast_tok(node) ||
                                     node->op == GGML_OP_MUL || node->op == GGML_OP_SSM_CONV ||
@@ -5947,6 +5974,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                      : node->op == GGML_OP_SSM_CONV                                          ? 5
                      : node->op == GGML_OP_NORM                                              ? 14
                      : (is_bcast_bin(node) || is_bcast_tok(node))                            ? 16
+                     : node->op == GGML_OP_SCALE                                             ? 25
                      : node->op == GGML_OP_GLU ? 7
                                                : 6; // SOFT_MAX
             o.bcast_tok = is_bcast_tok(node);
@@ -5964,6 +5992,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 float eps = 0.0f;
                 std::memcpy(&eps, node->op_params, sizeof(eps));
                 std::memcpy(&o.eps_bits, &eps, sizeof(eps));
+            }
+            if (o.elem == 25) { // SCALE: op_params are the floats {s, b}
+                float s = 0.0f, b = 0.0f;
+                std::memcpy(&s, node->op_params, sizeof(s));
+                std::memcpy(&b, node->op_params + 1, sizeof(b));
+                std::memcpy(&o.scale_bits, &s, sizeof(s));
+                std::memcpy(&o.bias_bits, &b, sizeof(b));
             }
             if (o.elem == 1 && rms_strided_src && !o.staged) {
                 o.rms_strided = true;
@@ -6818,6 +6853,17 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             }
         }
         return ret;
+    }
+    case GGML_OP_SCALE: {
+        // Dense F32 only, mirroring the UNARY case: the production SCALE
+        // (GDN-l2) sits on the dense RMS_NORM output with b = 0. Inplace or
+        // padded/strided layouts stay on the CPU (fail-closed), as do
+        // placements the generic collector cannot read in place.
+        if (!gpu().scale_ready || (gpu().elem_mask & 64u) == 0 || !f32_host(op->src[0]))
+            return false;
+        const ggml_tensor* a = op->src[0];
+        return op->type == GGML_TYPE_F32 && ggml_are_same_shape(a, op) && ggml_is_contiguous(op) &&
+               op->nb[0] == sizeof(float) && elem_total_ok(op);
     }
     case GGML_OP_MUL: {
         if (is_bcast_tok(op)) {
@@ -9333,6 +9379,171 @@ D3d12SelftestRow run_sigmoid_case(ggml_backend_t backend) {
     return row;
 }
 
+// SCALE vs the ggml-cpu definition (llama.cpp/ggml/src/ggml-cpu/ops.cpp
+// ggml_compute_forward_scale_f32): y = x * s + b with {s, b} in op_params.
+// The dense case drives a nonzero bias through ggml_scale_bias, so a dropped
+// bias constant fails here even though the GDN-l2 builder passes b = 0 (see
+// run_scale_gdn_case). Verdict: rel_err <= 1e-4 against max|ref|.
+D3d12SelftestRow run_scale_case(ggml_backend_t backend) {
+    constexpr int width = 257;
+    constexpr int columns = 2;
+    constexpr int count = width * columns;
+    constexpr float scale = -1.75f;
+    constexpr float bias = 0.5f;
+    D3d12SelftestRow row;
+    row.type = "scale";
+    row.n = width;
+    row.ncols = columns;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> activations(ggml_init(params),
+                                                                          ggml_free);
+    if (!activations) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* input = ggml_new_tensor_2d(activations.get(), GGML_TYPE_F32, width, columns);
+    ggml_tensor* output = ggml_scale_bias(activations.get(), input, scale, bias);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> host_buffer(
+        ggml_backend_alloc_ctx_tensors_from_buft(activations.get(), &kHostBuft),
+        ggml_backend_buffer_free);
+    if (!host_buffer) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+
+    float input_values[count], expected[count];
+    const float extremes[] = {-100.f, -50.f, -20.f, -1.f, 0.f, 1.f, 20.f, 20.5f, 50.f, 100.f};
+    const int n_extremes = static_cast<int>(sizeof(extremes) / sizeof(extremes[0]));
+    for (int i = 0; i < count; ++i) {
+        const float x = i < n_extremes ? extremes[i] : static_cast<float>(i - 64) * 0.25f;
+        input_values[i] = x;
+        expected[i] = static_cast<float>(static_cast<double>(x) * scale + bias);
+    }
+    ggml_backend_tensor_set(input, input_values, 0, sizeof(input_values));
+    ggml_cgraph* graph = ggml_new_graph(activations.get());
+    ggml_build_forward_expand(graph, output);
+    log_cold_scratch("scale");
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+
+    row.gpu_ms = gpu().last_gpu_ms;
+    float actual[count];
+    ggml_backend_tensor_get(output, actual, 0, sizeof(actual));
+    double max_diff = 0.0;
+    double max_ref = 0.0;
+    bool finite = true;
+    for (int i = 0; i < count; ++i) {
+        finite = finite && std::isfinite(actual[i]);
+        if (std::isfinite(actual[i])) {
+            max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - expected[i]));
+            max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
+        }
+    }
+    if (!finite)
+        max_diff = std::numeric_limits<double>::infinity();
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && row.rel_err <= 1e-4;
+    if (!row.ok)
+        row.error = finite ? "mismatch vs scale reference" : "non-finite scale output";
+    return row;
+}
+
+// SCALE chained after RMS_NORM over the GDN strided view: the production
+// build_gdn_l2_norm chain (models.h:14-18) on a [128, 16, 64, 1] view of a
+// [6144, 64] base (s1 = 128f, s2 = 6144f, sibling k/v blocks poisoned), with
+// eps/n and the 1/sqrt(n) scale of the builder. Proves the two dispatches
+// chain in one submission: the dense RMS output feeds the SCALE dispatch.
+// Encodes n=ne0, k=ne1, ncols=ne2. Verdict: rel_err <= 1e-4 against max|ref|.
+D3d12SelftestRow run_scale_gdn_case(ggml_backend_t backend) {
+    constexpr int ne0 = 128, ne1 = 16, ne2 = 64;
+    constexpr float eps = 1e-6f / ne0; // build_gdn_l2_norm passes eps/n
+    D3d12SelftestRow row;
+    row.type = "scale_gdn";
+    row.n = ne0;
+    row.k = ne1;
+    row.ncols = ne2;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* base = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 3 * ne0 * ne1, ne2);
+    ggml_tensor* input =
+        ggml_view_4d(ctx.get(), base, ne0, ne1, ne2, 1, ne0 * sizeof(float),
+                     3 * ne0 * ne1 * sizeof(float), 3 * ne0 * ne1 * ne2 * sizeof(float), 0);
+    ggml_tensor* normed = ggml_rms_norm(ctx.get(), input, eps);
+    ggml_tensor* output = ggml_scale(ctx.get(), normed, 1.0f / std::sqrt(static_cast<float>(ne0)));
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buf(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
+    if (!buf) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    std::vector<float> base_vals(static_cast<std::size_t>(ggml_nelements(base)));
+    std::mt19937 rng(20261215u + 777u);
+    std::uniform_real_distribution<float> uni(-2.f, 2.f);
+    for (float& v : base_vals)
+        v = uni(rng);
+    for (int t = 0; t < ne2; ++t) // poison the sibling k/v blocks of every token
+        for (std::size_t i = static_cast<std::size_t>(t) * 3 * ne0 * ne1 + ne0 * ne1;
+             i < static_cast<std::size_t>(t + 1) * 3 * ne0 * ne1; ++i)
+            base_vals[i] += 100.f;
+    std::vector<float> expected(static_cast<std::size_t>(ne0) * ne1 * ne2);
+    const double outer = 1.0 / std::sqrt(static_cast<double>(ne0));
+    for (int t = 0; t < ne2; ++t) {
+        for (int h = 0; h < ne1; ++h) {
+            const std::size_t off =
+                static_cast<std::size_t>(t) * 3 * ne0 * ne1 + static_cast<std::size_t>(h) * ne0;
+            double ss = 0.0;
+            for (int i = 0; i < ne0; ++i) {
+                const double v = base_vals[off + i];
+                ss += v * v;
+            }
+            const double gain = outer / std::sqrt(ss / ne0 + static_cast<double>(eps));
+            for (int i = 0; i < ne0; ++i) {
+                const std::size_t idx =
+                    static_cast<std::size_t>(i) +
+                    static_cast<std::size_t>(ne0) *
+                        (static_cast<std::size_t>(h) + static_cast<std::size_t>(t) * ne1);
+                expected[idx] = static_cast<float>(base_vals[off + i] * gain);
+            }
+        }
+    }
+    ggml_backend_tensor_set(base, base_vals.data(), 0, base_vals.size() * sizeof(float));
+    ggml_cgraph* graph = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(graph, output);
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    std::vector<float> actual(expected.size());
+    ggml_backend_tensor_get(output, actual.data(), 0, actual.size() * sizeof(float));
+    double max_diff = 0.0, max_ref = 0.0;
+    bool finite = true;
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        finite = finite && std::isfinite(actual[i]);
+        if (std::isfinite(actual[i])) {
+            max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - expected[i]));
+            max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
+        }
+    }
+    if (!finite)
+        max_diff = std::numeric_limits<double>::infinity();
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && row.rel_err <= 1e-4;
+    if (!row.ok)
+        row.error = finite ? "mismatch vs scale_gdn reference" : "non-finite scale_gdn output";
+    return row;
+}
+
 // RMS_NORM over dense and strided-row inputs (elem==1). Encodes n=ne0,
 // k=ne1, ncols=ne2. Layouts: 0 = dense [ne0,ne1,ne2] input; 1 = Q-like
 // Q+gate interleave (base [2*ne0*ne1, ne2], view nb1=2*ne0 floats, the gate
@@ -9473,7 +9684,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     ggml_backend_t backend = dev_init_backend(&kDevice, nullptr);
     // The selftest exercises every kernel; the vision bring-up mask only
     // applies to model graphs.
-    gpu().elem_mask = 0x3Fu;
+    gpu().elem_mask = 0x7Fu;
     const std::string selected = read_local_text("d3d12-selftest-cases.txt");
     const bool no_filter = selected.find_first_not_of(" \t\r\n,") == std::string::npos;
     const auto include = [&](const char* type, int n = 0, int k = 0, int ncols = 0) {
@@ -9663,6 +9874,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_softplus_case(backend));
     if (gpu().sigmoid_ready && include("sigmoid"))
         out->push_back(run_sigmoid_case(backend));
+    // SCALE (elem==25): the dense case drives the bias parameter; the chained
+    // case is the production GDN-l2 shape (RMS_NORM over the strided 4D view,
+    // then SCALE 1/sqrt(128)), so it also needs the rmsnorm PSO and bit0.
+    if (gpu().scale_ready && (gpu().elem_mask & 64u) != 0 && include("scale"))
+        out->push_back(run_scale_case(backend));
+    if (gpu().scale_ready && gpu().rmsnorm_ready && (gpu().elem_mask & 64u) != 0 &&
+        (gpu().elem_mask & 1u) != 0 && include("scale_gdn"))
+        out->push_back(run_scale_gdn_case(backend));
     // RMS_NORM (elem==1): dense fused regression, the Q+gate strided fused
     // shape (prefill and T=1 decode), the strided unfused generic dispatch,
     // and the GDN-like 4D view. All behind the same rmsnorm PSO/elem bit0

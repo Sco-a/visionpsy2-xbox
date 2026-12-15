@@ -102,6 +102,12 @@ EXTRA = MINISTRAL | PREFILL | {
     # SIGMOID unary case (elem 23), emitted when its PSO exists. Encodes
     # n=width, k=0, ncols=columns (run_sigmoid_case in ggml_d3d12.cpp).
     ("sigmoid", 257, 0, 2),
+    # SCALE unary case (elem 25), emitted when its PSO exists. Encodes
+    # n=width, k=0, ncols=columns (run_scale_case in ggml_d3d12.cpp); the
+    # chained GDN-l2 shape encodes n=ne0, k=ne1, ncols=ne2 (rms_norm over a
+    # strided 4D view, then scale 1/sqrt(ne0)). Optional like the other rows.
+    ("scale", 257, 0, 2),
+    ("scale_gdn", 128, 16, 64),
     # RMS_NORM cases (elem 1), emitted when the rmsnorm PSO exists. Encode
     # n=ne0, k=ne1, ncols=ne2 (run_rmsnorm_case in ggml_d3d12.cpp): dense
     # fused, Q+gate strided fused at prefill (304) and decode (1), the
@@ -216,9 +222,9 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             if typ in DECODE:
                 tolerance = 1e-5
             elif typ in ("q8_0", "f16", "flash_attn", "flash_attn_d256", "gdn_prefill",
-                         "softplus", "sigmoid", "rope_vision", "rope_mrope", "rope_imrope",
-                         "f16_swapped", "flash_attn_tower", "rmsnorm", "rmsnorm_strided",
-                         "rmsnorm_strided_unfused"):
+                         "softplus", "sigmoid", "scale", "scale_gdn", "rope_vision",
+                         "rope_mrope", "rope_imrope", "f16_swapped", "flash_attn_tower",
+                         "rmsnorm", "rmsnorm_strided", "rmsnorm_strided_unfused"):
                 tolerance = 1e-4
             else:
                 tolerance = 0
