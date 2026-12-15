@@ -602,14 +602,18 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
         llama_pos n_past = 0;
         log_output("[xllama] vision: eval chunks\n");
-        // Presence knob: an empty/whitespace file or the usual "1" content
-        // enables it (d3d12_flag_enabled alone would require "1"); any other
-        // content (e.g. "0") leaves the helper path in charge.
+        // Opt-out knob: absent/empty/"1" enables the single mixed batch; an
+        // exact "0" content leaves the helper path in charge. Preconditions
+        // inside the function still fail closed to the helper.
         const auto single_content = read_local_file("d3d12-vision-single-batch.txt");
-        const bool single_batch =
-            single_content.has_value() &&
-            (single_content->find_first_not_of(" \t\r\n") == std::string::npos ||
-             d3d12_flag_enabled(*single_content));
+        bool single_opt_out = false;
+        if (single_content) {
+            const auto& s = *single_content;
+            const auto first = s.find_first_not_of(" \t\r\n");
+            single_opt_out = first != std::string::npos && s[first] == '0' &&
+                             s.find_first_not_of(" \t\r\n", first + 1) == std::string::npos;
+        }
+        const bool single_batch = !single_opt_out;
         const char* single_reason = nullptr;
         int32_t rc = -2;
         bool single_ok = false;

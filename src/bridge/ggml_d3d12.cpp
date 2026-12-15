@@ -542,7 +542,16 @@ const char* d3d12_selftest_csv_header() {
 
 bool d3d12_flash_attn_enabled() {
     #ifdef _WIN32
-    return d3d12_flag_enabled(read_local_text("d3d12-flash-attn.txt"));
+    // Default-on opt-out: FA PSOs are created at init and the AUTO probe
+    // picks them up where the gate accepts; "0" in either file disables.
+    if (d3d12_flag_enabled(read_local_text("d3d12-no-flash-attn.txt")))
+        return false;
+    const std::string raw = read_local_text("d3d12-flash-attn.txt");
+    const auto first = raw.find_first_not_of(" \t\r\n");
+    if (first != std::string::npos && raw[first] == '0' &&
+        raw.find_first_not_of(" \t\r\n", first + 1) == std::string::npos)
+        return false;
+    return true;
     #else
     return false;
     #endif
@@ -2025,18 +2034,25 @@ bool init_gpu(Gpu& g) {
     g.softmax = d3d12_flag_enabled(read_local_text("d3d12-softmax.txt"));
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
         #endif
+    // Opt-out knobs: absent/empty/"1" = on, exact "0" content = off.
+    const auto knob_opt_out = [](const char* name) {
+        const std::string raw = read_local_text(name);
+        const auto first = raw.find_first_not_of(" \t\r\n");
+        return first != std::string::npos && raw[first] == '0' &&
+               raw.find_first_not_of(" \t\r\n", first + 1) == std::string::npos;
+    };
         #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL
-    g.gdn_prefill = d3d12_flag_enabled(read_local_text("d3d12-gdn-prefill.txt"));
+    g.gdn_prefill = !knob_opt_out("d3d12-gdn-prefill.txt");
         #endif
         #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL_V2
     // The v2 knob implies the feature (the root-signature shaping below keys
     // on gdn_prefill); dispatch picks the v2 PSO only when it is ready.
-    g.gdn_prefill_v2 = d3d12_flag_enabled(read_local_text("d3d12-gdn-v2.txt"));
+    g.gdn_prefill_v2 = !knob_opt_out("d3d12-gdn-v2.txt");
     if (g.gdn_prefill_v2)
         g.gdn_prefill = true;
         #endif
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
-    g.gemm_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-v2.txt"));
+    g.gemm_v2 = !knob_opt_out("d3d12-gemm-v2.txt");
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
