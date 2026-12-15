@@ -382,6 +382,26 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_shortconv_state_f32.hlsl") `
     -Source "shaders/ggml_d3d12_shortconv_state_f32.hlsl" `
     -Symbol "kGgmlD3d12ShortconvStateF32Dxil"
 
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_half2_probe.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_half2_probe_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_half2_probe.hlsl -D MODE=0" `
+    -Symbol "kGgmlD3d12Half2ProbeF32Dxil" -Defines @("/D", "MODE=0") -FastMath
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_half2_probe.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_half2_probe_f16_dxil.h") `
+        -Source "shaders/ggml_d3d12_half2_probe.hlsl -D MODE=1" `
+        -Symbol "kGgmlD3d12Half2ProbeF16Dxil" -Defines @("/D", "MODE=1") -FastMath
+}
+catch {
+    # FXC may refuse half2/mad on half2 vectors at cs_5_1. That refusal is
+    # itself a finding (packed half unreachable through this toolchain), so
+    # skip only this header: the host's __has_include guard then leaves the
+    # half2_probe case absent instead of failing the whole regeneration.
+    Write-Host "WARNING: fxc refused half2 probe MODE=1 (cs_5_1); skipping probe_f16 header"
+    $probeF16Out = Join-Path $Generated "ggml_d3d12_half2_probe_f16_dxil.h"
+    if (Test-Path $probeF16Out) { Remove-Item -Force $probeF16Out }
+}
+
 if ($Cols2) {
     function Compile-MmvCols2 {
         param([string]$Type, [int]$Threads)

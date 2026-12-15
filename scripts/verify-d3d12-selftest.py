@@ -108,6 +108,11 @@ EXTRA = MINISTRAL | PREFILL | {
     # strided 4D view, then scale 1/sqrt(ne0)). Optional like the other rows.
     ("scale", 257, 0, 2),
     ("scale_gdn", 128, 16, 64),
+    # H27 half2 probe (elem 26), emitted when both probe PSOs exist. Encodes
+    # n=k=ncols=1 by convention (no tensor shape; the measurement travels in
+    # the error/note field as f32_ms/half2_ms/ratio, like the RoPE rows carry
+    # their comparison). Optional like the other rows.
+    ("half2_probe", 1, 1, 1),
     # RMS_NORM cases (elem 1), emitted when the rmsnorm PSO exists. Encode
     # n=ne0, k=ne1, ncols=ne2 (run_rmsnorm_case in ggml_d3d12.cpp): dense
     # fused, Q+gate strided fused at prefill (304) and decode (1), the
@@ -211,6 +216,22 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             if nmse != err or not math.isfinite(max_abs) or max_abs < 0:
                 raise ValueError(f"{key}: invalid RoPE comparison")
             tolerance = 1e-7
+        elif typ == "half2_probe":
+            # Measurement row: rel_err stays 0 and no numeric tolerance
+            # applies; the note carries both GPU times (ratio=f32/half2).
+            # "-" is accepted for synthetic fixtures (tests/test_d3d12_selftest.py
+            # builds EXTRA rows with the placeholder error).
+            if row["error"] != "-":
+                note = re.fullmatch(r"f32_ms=(\S+) half2_ms=(\S+) ratio=(\S+)", row["error"])
+                if not note:
+                    raise ValueError(f"{key}: missing half2 probe measurement")
+                f32_ms, half2_ms, ratio = map(float, note.groups())
+                if not all(math.isfinite(x) and x > 0 for x in (f32_ms, half2_ms, ratio)):
+                    raise ValueError(f"{key}: invalid half2 probe measurement")
+                expected_ratio = f32_ms / half2_ms
+                if abs(ratio - expected_ratio) > 0.02 * max(1.0, expected_ratio):
+                    raise ValueError(f"{key}: inconsistent half2 probe ratio")
+            tolerance = 0
         else:
             if row["error"] != "-":
                 raise ValueError(f"{key}: {row['error']}")

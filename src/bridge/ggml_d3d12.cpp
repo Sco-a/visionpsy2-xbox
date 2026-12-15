@@ -1035,6 +1035,12 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_SCALE 1
             #include "ggml_d3d12_scale_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_half2_probe_f32_dxil.h") && \
+                          __has_include("ggml_d3d12_half2_probe_f16_dxil.h")
+            #define XLLAMA_D3D12_HAS_HALF2_PROBE 1
+            #include "ggml_d3d12_half2_probe_f16_dxil.h"
+            #include "ggml_d3d12_half2_probe_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_dxil.h")
             #define XLLAMA_D3D12_HAS_FA 1
             #include "ggml_d3d12_flash_attn_f16_dxil.h"
@@ -1378,6 +1384,8 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
     ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa, pso_softplus, pso_sigmoid,
         pso_scale;
+    // H27 half2 probe (elem 26): MODE=0 float and MODE=1 half2 PSOs.
+    ComPtr<ID3D12PipelineState> pso_half2_probe_f32, pso_half2_probe_f16;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
         pso_concat;
@@ -1428,9 +1436,10 @@ struct Gpu {
     int t1_param = -1;    // root parameter index of the optional t1 SRV
     int t2_param = -1;    // root parameter index of the optional t2 SRV (layernorm/FA K)
     bool rmsnorm_ready = false, silu_ready = false, elem_add_ready = false;
-    bool softplus_ready = false; // shares elem_mask bit1 with SiLU
-    bool sigmoid_ready = false;  // shares elem_mask bit1 with SiLU/SOFTPLUS
-    bool scale_ready = false;    // elem_mask bit6 (SCALE, elem 25)
+    bool softplus_ready = false;    // shares elem_mask bit1 with SiLU
+    bool sigmoid_ready = false;     // shares elem_mask bit1 with SiLU/SOFTPLUS
+    bool scale_ready = false;       // elem_mask bit6 (SCALE, elem 25)
+    bool half2_probe_ready = false; // both half2 probe PSOs created (elem 26)
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
     // d3d12-bias-add.txt = 1: supports_op accepts the bias ADD, so llama.cpp
@@ -2962,6 +2971,19 @@ bool init_gpu(Gpu& g) {
             #else
         log_output("[xllama] d3d12: scale blob absent; SCALE stays on CPU\n");
             #endif
+            #ifdef XLLAMA_D3D12_HAS_HALF2_PROBE
+        {
+            const bool probe_f32 =
+                try_elem_pso("half2_probe_f32", kGgmlD3d12Half2ProbeF32Dxil,
+                             kGgmlD3d12Half2ProbeF32DxilSize, g.pso_half2_probe_f32);
+            const bool probe_f16 =
+                try_elem_pso("half2_probe_f16", kGgmlD3d12Half2ProbeF16Dxil,
+                             kGgmlD3d12Half2ProbeF16DxilSize, g.pso_half2_probe_f16);
+            g.half2_probe_ready = probe_f32 && probe_f16;
+        }
+            #else
+        log_output("[xllama] d3d12: half2 probe blobs absent; half2_probe case skipped\n");
+            #endif
         g.elem_add_ready =
             try_elem_pso("add", kGgmlD3d12AddF32Dxil, kGgmlD3d12AddF32DxilSize, g.pso_elem_add);
         if (g.elementwise)
@@ -2998,7 +3020,7 @@ bool init_gpu(Gpu& g) {
         " ssm_conv=" + (g.ssmconv_ready ? "1" : "0") + " softmax=" + (g.softmax_ready ? "1" : "0") +
         " swiglu=" + (g.swiglu_ready ? "1" : "0") + " softplus=" + (g.softplus_ready ? "1" : "0") +
         " sigmoid=" + (g.sigmoid_ready ? "1" : "0") + " scale=" + (g.scale_ready ? "1" : "0") +
-        "\n");
+        " half2_probe=" + (g.half2_probe_ready ? "1" : "0") + "\n");
         #if defined(XLLAMA_D3D12_HAS_GDN_PREFILL) || defined(XLLAMA_D3D12_HAS_GDN_PREFILL_V2)
     if (g.gdn_prefill) {
         bool pso_ok = false;
@@ -3692,10 +3714,11 @@ struct Op {
     std::size_t tab_off = 0;    // ROPE: cos/sin table in g.xq
     std::size_t params_off = 0; // broadcast MUL/ADD: packed C/N in g.xq (u1)
     int n_dims = 0;             // ROPE
-    int mode = 0;               // ROPE
+    int mode = 0;               // ROPE; elem 26 probe: 0 = MODE=0 float, 1 = MODE=1 half2
     // 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV, 6 SOFT_MAX,
     // 7 SWIGLU, 8 FLASH_ATTN, 9 SET_ROWS, 10 CPY, 11 CONCAT,
-    // 12 fused shortconv, 13 fused shortconv state write, 21 GDN prefill, 25 SCALE.
+    // 12 fused shortconv, 13 fused shortconv state write, 21 GDN prefill, 25 SCALE,
+    // 26 half2 probe (direct submit_ops only; sc_d = iters, total = threads).
     int elem = 0;
     // C8 fused shortconv: b*x and the recurrent state bypass the graph views.
     D3D12_GPU_VIRTUAL_ADDRESS fused_bx_va = 0, fused_state_va = 0;
@@ -4161,6 +4184,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[0] = op.total;
                         c[1] = op.scale_bits;
                         c[2] = op.bias_bits;
+                    } else if (op.elem == 26) { // half2 probe: total threads, iters
+                        c[0] = op.total;
+                        c[1] = op.sc_d;
                     } else if (op.elem == 16) {
                         // The shader reads the packed C/N from u1; the cbuffer
                         // dword layout is not stable under fxc /Od on GCN2.
@@ -4399,7 +4425,15 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             (g.gdn_prefill_v2 && g.gdn_prefill_v2_ready && g.pso_gdn_prefill_v2)
                                 ? g.pso_gdn_prefill_v2.Get()
                                 : g.pso_gdn_prefill.Get());
-                    else
+                    else if (op.elem == 26) {
+                        ID3D12PipelineState* probe_pso =
+                            op.mode ? g.pso_half2_probe_f16.Get() : g.pso_half2_probe_f32.Get();
+                        if (!probe_pso) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetPipelineState(probe_pso);
+                    } else
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     if (op.elem == 8 || op.elem == 21)
                         cl->SetComputeRoot32BitConstants(0, 16, op.fa_c, 0);
@@ -4435,7 +4469,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     if (op.elem == 1 || op.elem == 3 || op.elem == 4 || op.elem == 5 ||
                         op.elem == 6 || op.elem == 7 || op.elem == 14 || op.elem == 16 ||
                         (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23 &&
-                         op.elem != 24 && op.elem != 25)) {
+                         op.elem != 24 && op.elem != 25 && op.elem != 26)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
                             return;
@@ -4553,7 +4587,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((op.total + 127) / 128), 1, 1);
                     else if (op.elem == 16)
                         cl->Dispatch(static_cast<UINT>((op.sc_d * op.sc_e + 255) / 256), 1, 1);
-                    else if (op.elem == 17 || op.elem == 24)
+                    else if (op.elem == 17 || op.elem == 24 || op.elem == 26)
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
                     else if (op.elem == 18) {
                         // The IM2COL shader reads the image through t0; src[0]
@@ -9669,6 +9703,96 @@ D3d12SelftestRow run_rmsnorm_case(ggml_backend_t backend, const char* type, int 
     return row;
 }
 
+// H27 half2 probe (elem 26; direct submit_ops, not a ggml op, so no
+// dev_supports_op gate). Runs MODE=0 (float) and MODE=1 (half2) on the same
+// buffers with equal scalar-equivalent FMA work (8 scalar chains vs 4 packed
+// chains per iteration; see shaders/ggml_d3d12_half2_probe.hlsl), times each
+// submission via last_gpu_ms and reports "f32_ms=X half2_ms=Y ratio=Z" with
+// ratio = f32_ms / half2_ms in the error/note field (the rope_* precedent).
+// ok=1 iff both measured dispatches ran and overwrote the sentinel-prefilled
+// checksum with a finite value; this row is a measurement, not a numeric
+// gate, so rel_err stays 0. Encodes n=k=ncols=1 by convention (the probe has
+// no tensor shape; the measurement travels in the note). row.gpu_ms carries
+// the MODE=0 time.
+D3d12SelftestRow run_half2_probe_case() {
+    constexpr std::uint32_t kThreads = 65536; // 256 workgroups x 256 threads
+    constexpr std::uint32_t kIters = 131072;
+    constexpr float kSentinel = 12345.678f;
+    D3d12SelftestRow row;
+    row.type = "half2_probe";
+    row.n = 1;
+    row.k = 1;
+    row.ncols = 1;
+    const ggml_init_params params = {4 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* input = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 2 * kThreads);
+    ggml_tensor* output = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, kThreads);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> host_buffer(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
+    if (!host_buffer) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    std::vector<float> values(2 * static_cast<std::size_t>(kThreads));
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const std::uint32_t h = static_cast<std::uint32_t>(i * 2654435761u);
+        values[i] = static_cast<float>(static_cast<int>(h % 2001u) - 1000) * 0.001f;
+    }
+    ggml_backend_tensor_set(input, values.data(), 0, values.size() * sizeof(float));
+    output->src[0] = input; // submit_ops elem path: staged=false reads src[0]
+
+    Gpu& g = gpu();
+    const auto run_mode = [&](int mode, std::uint32_t iters, double* ms_out) {
+        float sentinel = kSentinel;
+        ggml_backend_tensor_set(output, &sentinel, 0, sizeof(sentinel));
+        Op op{};
+        op.node = output;
+        op.elem = 26;
+        op.mode = mode;
+        op.staged = false;
+        op.staged1 = false;
+        op.total = kThreads;
+        op.sc_d = iters;
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(g.mu);
+            g.last_gpu_ms = 0.0;
+            g.last_error.clear();
+            ok = submit_ops(g, std::vector<Op>{op});
+            *ms_out = g.last_gpu_ms;
+        }
+        float checksum = kSentinel;
+        if (ok)
+            ggml_backend_tensor_get(output, &checksum, 0, sizeof(checksum));
+        return ok && std::isfinite(checksum) && checksum != kSentinel;
+    };
+    double warm_ms = 0.0;
+    const bool warm_f32 = run_mode(0, 1024, &warm_ms);
+    const bool warm_f16 = run_mode(1, 1024, &warm_ms);
+    if (!warm_f32 || !warm_f16)
+        log_output("[xllama] d3d12be: half2_probe warmup dispatch failed\n");
+    double f32_ms = 0.0;
+    double half2_ms = 0.0;
+    const bool ran_f32 = run_mode(0, kIters, &f32_ms);
+    const bool ran_f16 = run_mode(1, kIters, &half2_ms);
+    row.d3d12_ran = ran_f32 && ran_f16;
+    row.ok = row.d3d12_ran;
+    row.gpu_ms = f32_ms;
+    const double ratio = half2_ms > 0.0 ? f32_ms / half2_ms : 0.0;
+    char note[96];
+    std::snprintf(note, sizeof(note), "f32_ms=%.3f half2_ms=%.3f ratio=%.3f", f32_ms, half2_ms,
+                  ratio);
+    row.error = note;
+    if (!row.ok)
+        log_output("[xllama] d3d12be: half2_probe failed: " + gpu().last_error + "\n");
+    return row;
+}
+
 } // namespace
 
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
@@ -9882,6 +10006,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (gpu().scale_ready && gpu().rmsnorm_ready && (gpu().elem_mask & 64u) != 0 &&
         (gpu().elem_mask & 1u) != 0 && include("scale_gdn"))
         out->push_back(run_scale_gdn_case(backend));
+    // H27 half2 probe (elem 26): emitted when both probe PSOs exist, which
+    // needs the elementwise block at init (d3d12-elementwise.txt). Direct
+    // submit_ops measurement, no ggml graph; see run_half2_probe_case.
+    if (gpu().half2_probe_ready && include("half2_probe", 1, 1, 1))
+        out->push_back(run_half2_probe_case());
     // RMS_NORM (elem==1): dense fused regression, the Q+gate strided fused
     // shape (prefill and T=1 decode), the strided unfused generic dispatch,
     // and the GDN-like 4D view. All behind the same rmsnorm PSO/elem bit0
