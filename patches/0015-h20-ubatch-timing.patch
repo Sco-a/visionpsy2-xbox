@@ -1,0 +1,72 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 07b4c61..a1acd25 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include <cinttypes>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -1398,6 +1399,12 @@ bool llama_context::set_adapter_cvec(
+ }
+ 
+ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
++    static const bool h20_on = std::getenv("XLLAMA_H20_TIMING") != nullptr;
++
++    bool   reused        = false;
++    double build_ms      = 0.0;
++    double set_inputs_ms = 0.0;
++
+     if (mctx && !mctx->apply()) {
+         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
+         ret = GGML_STATUS_FAILED;
+@@ -1421,6 +1428,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+             ggml_backend_sched_synchronize(sched.get());
+         }
+ 
++        reused = true;
+         n_reused++;
+     } else {
+         gf_res_prev_active = nullptr;
+@@ -1429,11 +1437,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         ggml_backend_sched_reset(sched.get());
+         ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+ 
+-        //const auto t_start_us = ggml_time_us();
++        const auto t_start_us = h20_on ? ggml_time_us() : 0;
+ 
+         gf = model.build_graph(gparams);
+ 
+-        //LLAMA_LOG_INFO("graph build time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
++        if (h20_on) {
++            build_ms = (ggml_time_us() - t_start_us) / 1000.0;
++        }
+ 
+         if (!gf) {
+             LLAMA_LOG_ERROR("%s: failed to initialize graph\n", __func__);
+@@ -1452,12 +1462,20 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+ 
+     // set the input data for the input tensors
+     {
+-        //const auto t_start_us = ggml_time_us();
++        const auto t_start_us = h20_on ? ggml_time_us() : 0;
+ 
+         // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
+         res->set_inputs(&ubatch);
+ 
+-        //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
++        if (h20_on) {
++            set_inputs_ms = (ggml_time_us() - t_start_us) / 1000.0;
++        }
++    }
++
++    if (h20_on && (!reused || ubatch.n_tokens > 1)) {
++        LLAMA_LOG_INFO("h20-ubatch reused=%d build_ms=%.3f set_inputs_ms=%.3f nodes=%d tokens=%d\n",
++                       reused ? 1 : 0, build_ms, set_inputs_ms,
++                       gf ? gf->n_nodes : 0, (int) ubatch.n_tokens);
+     }
+ 
+     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
