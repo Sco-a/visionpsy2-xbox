@@ -1,0 +1,141 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 5bdade6..3455874 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -20,6 +20,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <algorithm>
++#include <cstdlib>
+ #include <unordered_map>
+ #include <vector>
+ 
+@@ -978,6 +979,9 @@ struct ggml_backend_sched {
+     int debug_realloc;
+     int debug_graph_size;
+     int debug_prev_graph_size;
++
++    // backend_ids_changed of the last alloc_splits, exposed for h20 timing
++    bool last_backend_ids_changed;
+ };
+ 
+ #define hash_id(tensor) ggml_hash_find_or_insert(&sched->hash_set, tensor)
+@@ -1744,6 +1748,12 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+     }
+ }
+ 
++// xllama H20 instrumentation: env set by init_gpu from d3d12-h20-timing.txt
++static bool ggml_backend_sched_h20_on() {
++    static const bool h20_on = std::getenv("XLLAMA_H20_TIMING") != nullptr;
++    return h20_on;
++}
++
+ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+     bool backend_ids_changed = false;
+     for (int i = 0; i < sched->graph.n_nodes; i++) {
+@@ -1763,6 +1773,8 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+         }
+     }
+ 
++    sched->last_backend_ids_changed = backend_ids_changed;
++
+     // allocate graph
+     if (backend_ids_changed || !ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
+ #ifndef NDEBUG
+@@ -1801,6 +1813,15 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+ 
+ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
+     GGML_ASSERT(sched);
++    const bool h20_on = ggml_backend_sched_h20_on();
++    // consume the flag so reused decode computes do not re-log on it
++    const bool h20_changed = h20_on && sched->last_backend_ids_changed;
++    if (h20_on) {
++        sched->last_backend_ids_changed = false;
++    }
++    int64_t h20_sync_us    = 0;
++    int64_t h20_copy_us    = 0;
++    int64_t h20_compute_us = 0;
+     struct ggml_backend_sched_split * splits = sched->splits;
+ 
+     ggml_tensor * prev_ids_tensor = nullptr;
+@@ -1816,6 +1837,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+ 
+         // ensure the previous split's async work has completed before we start
+         // this split, the allocator may have reused buffer regions across splits
++        const int64_t t_sync_us = h20_on ? ggml_time_us() : 0;
+         if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
+             if (sched->events[prev_backend_id][sched->cur_copy] != NULL) {
+                 ggml_backend_event_synchronize(sched->events[prev_backend_id][sched->cur_copy]);
+@@ -1823,7 +1845,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+                 ggml_backend_synchronize(sched->backends[prev_backend_id]);
+             }
+         }
++        if (h20_on) {
++            h20_sync_us += ggml_time_us() - t_sync_us;
++        }
+ 
++        const int64_t t_copy_us = h20_on ? ggml_time_us() : 0;
+         // copy the input tensors to the split backend
+         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+             ggml_backend_t input_backend = ggml_backend_sched_get_tensor_backend(sched, split->inputs[input_id]);
+@@ -1950,7 +1976,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+                 }
+             }
+         }
++        if (h20_on) {
++            h20_copy_us += ggml_time_us() - t_copy_us;
++        }
+ 
++        const int64_t t_compute_us = h20_on ? ggml_time_us() : 0;
+         if (!sched->callback_eval) {
+             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
+             if (ec != GGML_STATUS_SUCCESS) {
+@@ -1990,6 +2020,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+             }
+         }
+ 
++        if (h20_on) {
++            h20_compute_us += ggml_time_us() - t_compute_us;
++        }
++
+         // record the event of this split
+         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+             ggml_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
+@@ -1998,6 +2032,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+         prev_backend_id = split_backend_id;
+     }
+ 
++    if (h20_on && (sched->n_splits > 1 || h20_changed)) {
++        GGML_LOG_INFO("h20-compute splits=%d sync_ms=%.3f copy_ms=%.3f compute_ms=%.3f\n",
++                      sched->n_splits, h20_sync_us / 1000.0, h20_copy_us / 1000.0, h20_compute_us / 1000.0);
++    }
++
+     return GGML_STATUS_SUCCESS;
+ }
+ 
+@@ -2149,13 +2188,24 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
+     GGML_ASSERT(sched);
+     GGML_ASSERT((int)sched->hash_set.size >= graph->n_nodes + graph->n_leafs);
+     GGML_ASSERT(!sched->is_alloc);
++    const bool h20_on = ggml_backend_sched_h20_on();
+ 
+     sched->cur_copy = sched->next_copy;
+     sched->next_copy = (sched->next_copy + 1) % sched->n_copies;
+ 
++    const int64_t t_split_us = h20_on ? ggml_time_us() : 0;
+     ggml_backend_sched_split_graph(sched, graph);
++    const int64_t t_alloc_us = h20_on ? ggml_time_us() : 0;
++
++    const bool alloc_ok = ggml_backend_sched_alloc_splits(sched);
++
++    if (h20_on) {
++        GGML_LOG_INFO("h20-sched split_ms=%.3f alloc_ms=%.3f changed=%d splits=%d nodes=%d\n",
++                      (t_alloc_us - t_split_us) / 1000.0, (ggml_time_us() - t_alloc_us) / 1000.0,
++                      sched->last_backend_ids_changed ? 1 : 0, sched->n_splits, (int) graph->n_nodes);
++    }
+ 
+-    if (!ggml_backend_sched_alloc_splits(sched)) {
++    if (!alloc_ok) {
+         return false;
+     }
+ 

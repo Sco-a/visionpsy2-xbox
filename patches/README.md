@@ -25,6 +25,7 @@ backports. Each backport identifies its upstream source for the next pin review.
 | `0013-im2col-f32-out-for-f16-kernel.patch`         | xllama-only. `ggml_conv_2d` emits F32 im2col output for F16 kernels (the Qwen-VL patch embed) instead of F16, so the following F32X GEMM accepts the activation on the D3D12 backend; F32 kernels keep the F16 output (SmolVLM path unchanged). Without it the im2col+GEMM patch embed falls back to CPU islands in the tower graph.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `0014-cpu-mul-mat-f32-act-f16-weight.patch`        | xllama-only. CPU backend `supports_op` accepts `MUL_MAT` with an F32 activation as src0 and an F16 kernel as src1 (the `ggml_conv_2d` decomposition under 0013). The compute kernel already handles the combination; without it no backend supports the patch-embed GEMM and `ggml_backend_sched_split_graph` aborts on its pass-4 assert, killing the app at the first tower encode.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `0015-h20-ubatch-timing.patch`                     | xllama-only, H20 instrumentation. `llama_context::process_ubatch` (`src/llama-context.cpp`) times `build_graph` and `set_inputs` with `ggml_time_us()` only when env `XLLAMA_H20_TIMING` is set (by `init_gpu` from `d3d12-h20-timing.txt`), and emits one `h20-ubatch reused=... build_ms=... set_inputs_ms=... nodes=... tokens=...` line per ubatch, only on a rebuild or a prefill (`n_tokens > 1`). Separates LM graph build/reuse from compute in the H20 profile (design `h20-outside-instrumentation.md` sections 3.2/5.4); with the knob off no clock is read and nothing is logged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `0016-h20-sched-timing.patch`                      | xllama-only, H20 instrumentation. In `ggml/src/ggml-backend.cpp`, `ggml_backend_sched_alloc_graph` times `split_graph` separately from `alloc_splits` and emits one `h20-sched split_ms=... alloc_ms=... changed=... splits=... nodes=...` line per allocation; `changed` is the `backend_ids_changed` computed inside `alloc_splits`, exposed as `last_backend_ids_changed` on the sched rather than recomputed in the caller. `ggml_backend_sched_compute_splits` accumulates the pre-split sync block, the boundary-copy loop and the compute segment, and emits one `h20-compute splits=... sync_ms=... copy_ms=... compute_ms=...` line only when multi-split or on the first compute after a changed allocation. Both lines are gated by env `XLLAMA_H20_TIMING`, set by `init_gpu` from `d3d12-h20-timing.txt`; with the knob off no clock is read and nothing is logged. Design `h20-outside-instrumentation.md` sections 3.3/5.5.                                                                                                                                                  |
 
 Rebased against `d81235049` on 2026-10-12; the `common.cpp` guard was added on 2026-10-14. Patch 0002 was retired because
 upstream `ggml/src/ggml-cpu/ops.h` now uses fixed cache-line sizes and no longer
@@ -107,3 +108,37 @@ rep answers "did the LM rebuild?" without the commented-out upstream timers.
 `build_ms` covers only `model.build_graph`, not `ggml_backend_sched_alloc_graph`
 (split+alloc); the reuse branch reports `reused=1` with `build_ms=0`. With the
 knob off no clock is read and nothing is logged: zero timing cost.
+
+## 0016-h20-sched-timing
+
+xllama-only, H20 profile instrumentation (design:
+`Plano/Agentes/TTFT/heavy/h20-outside-instrumentation.md` sections 3.3/5.5).
+The H20 profile left `lm_outside_ms` (median about 162 ms) with no owner after
+`build_ms` came back at about 1.4 ms, so split and allocation inside the
+scheduler were still invisible. `ggml_backend_sched_alloc_graph` now times
+`ggml_backend_sched_split_graph` (`split_ms`) separately from
+`ggml_backend_sched_alloc_splits` (`alloc_ms`, which covers the `gallocr`
+reserve/alloc work, including any per-buffer resource creation) and emits one
+`h20-sched split_ms=... alloc_ms=... changed=... splits=... nodes=...` line
+per allocation, also on the `alloc_splits` failure path. `changed` is not
+recomputed in the caller: `alloc_splits` stores its own `backend_ids_changed`
+result in the new sched field `last_backend_ids_changed`, the single
+computation of that predicate. `ggml_backend_sched_compute_splits`
+accumulates three segments per compute in microseconds: `sync_ms` for the
+pre-split sync block, `copy_ms` for the whole boundary-copy loop (including
+the waits inside that loop), and `compute_ms` for the compute block (the
+normal path is the single `ggml_backend_graph_compute_async` call; the
+`callback_eval` path's chunked computes and syncs are included). It emits one
+`h20-compute splits=... sync_ms=... copy_ms=... compute_ms=...` line at the
+end, only when `sched->n_splits > 1` or on the first compute after a changed
+allocation: `compute_splits` consumes `last_backend_ids_changed` (clears it,
+only under the knob) so a reused decode compute does not re-log on a stale
+flag, while a multi-split graph still logs per compute by design. A compute
+failure returns before the line. Both timers read the env once through a
+`static const bool` helper (`XLLAMA_H20_TIMING`, set by `init_gpu` from
+`d3d12-h20-timing.txt` before the first graph) and guard every clock read
+with a ternary/`if`, so the knob off reads no clock and logs nothing; the
+`h20-` substring in the bridge log allowlist (`src/bridge/llama_gpu.h`) lets
+the `GGML_LOG_INFO` lines reach `xllama.log`. Reading care: on the synchronous
+D3D12 backend `compute_ms` includes the fence wait, so it approximates the
+graph wall time and must not be summed with the `d3d12-phase` wall.
