@@ -40,10 +40,10 @@ inline void llama_bridge_log(ggml_log_level level, const char* text, void*) noex
         level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR ||
         std::strstr(text, "buffer size") || std::strstr(text, "offload") ||
         std::strstr(text, "graph splits") || std::strstr(text, "splits =") ||
-        std::strstr(text, "D3D12") || std::strstr(text, "Flash Attention") ||
-        std::strstr(text, "slice encoded") || std::strstr(text, "decoded (batch") ||
-        std::strstr(text, "MTMD_DEBUG") || std::strstr(text, "Token 0 (") ||
-        std::strstr(text, "Stats: mean=") ||
+        std::strstr(text, "D3D12") || std::strstr(text, "h20-") ||
+        std::strstr(text, "Flash Attention") || std::strstr(text, "slice encoded") ||
+        std::strstr(text, "decoded (batch") || std::strstr(text, "MTMD_DEBUG") ||
+        std::strstr(text, "Token 0 (") || std::strstr(text, "Stats: mean=") ||
         (sched_debug && (std::strstr(text, "## SPLIT") || std::strstr(text, "node #")));
     if (!keep)
         return;

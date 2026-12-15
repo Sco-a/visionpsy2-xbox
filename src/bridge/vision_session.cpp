@@ -31,6 +31,7 @@
     #include <cstdio>
     #include <cstdlib>
     #include <cstring>
+    #include <functional>
     #include <mutex>
     #include <optional>
     #include <string>
@@ -172,10 +173,21 @@ void log_single_batch_route(bool on, const char* reason) {
 // fails before any llama_process (memory untouched, caller falls back to
 // mtmd_helper_eval_chunks); any other negative/positive code means the
 // encode/process step failed (caller must clear memory before falling back).
+// H20 timing segments (knob d3d12-h20-timing.txt, default off): host-side
+// intervals around encode/batch/process so the tower/LM "outside" time
+// (build/split/alloc) can be subtracted from the phase walls (H20 design).
+struct H20Segments {
+    double tower_ms = 0.0;
+    double batch_ms = 0.0;
+    double lm_ms = 0.0;
+};
+
 int32_t vision_eval_chunks_single_batch(mtmd_context* mctx, llama_context* ctx,
                                         const mtmd_input_chunks* chunks, llama_pos n_past0,
                                         llama_seq_id seq_id, bool logits_last,
-                                        llama_pos* new_n_past, const char** fallback_reason) {
+                                        llama_pos* new_n_past, const char** fallback_reason,
+                                        H20Segments* seg = nullptr,
+                                        const std::function<void()>* on_encode_done = nullptr) {
     auto bail = [&](const char* reason) {
         if (fallback_reason)
             *fallback_reason = reason;
@@ -276,11 +288,18 @@ int32_t vision_eval_chunks_single_batch(mtmd_context* mctx, llama_context* ctx,
 
     // Encode before adding image rows: add_embd copies the row into the batch
     // (llama-batch.cpp:1231), so the encoder buffer only needs to live here.
+    const auto t_enc0 =
+        seg ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (mtmd_encode_chunk(mctx, c1) != 0) {
         if (fallback_reason)
             *fallback_reason = "encode-failed";
         return int32_t{-1};
     }
+    const auto t_enc1 = seg ? std::chrono::steady_clock::now() : t_enc0;
+    if (seg)
+        seg->tower_ms = std::chrono::duration<double, std::milli>(t_enc1 - t_enc0).count();
+    if (on_encode_done && *on_encode_done)
+        (*on_encode_done)();
     const float* embd = mtmd_get_output_embd(mctx);
     if (!embd)
         return bail("embd-null");
@@ -309,7 +328,17 @@ int32_t vision_eval_chunks_single_batch(mtmd_context* mctx, llama_context* ctx,
             return bail("set-logits");
     }
 
+    // batch_ms covers encode-end -> process-start (add_embd loop, trailing
+    // text add, logits flag); lm_ms covers llama_process itself.
+    const auto t_lm0 =
+        seg ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if (seg)
+        seg->batch_ms = std::chrono::duration<double, std::milli>(t_lm0 - t_enc1).count();
     const int32_t ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+    if (seg)
+        seg->lm_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_lm0)
+                .count();
     if (ret != 0) {
         if (fallback_reason)
             *fallback_reason = "process-failed";
@@ -544,6 +573,15 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                                    std::chrono::steady_clock::time_point b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
+        // H20 outside-residual timers (knob, default off): partition the
+        // prefill window into decode/tokenize/tower/batch/lm host segments so
+        // tower_ms - vision_tower wall = tower build/split/alloc (idem LM).
+        const bool h20 = d3d12_flag_enabled(read_local_text("d3d12-h20-timing.txt"));
+        if (h20)
+            ggml_d3d12_take_stats(nullptr); // discard residual; tower take counts only the tower
+        double h20_decode_ms = 0.0;
+        double h20_tokenize_ms = 0.0;
+        const auto h20_now = [] { return std::chrono::steady_clock::now(); };
         // Phase stats: take_stats resets the backend counters, so the prefill
         // line covers the encoder + LLM prefill and the decode line the loop.
         const auto log_phase = [&](const char* phase) {
@@ -581,8 +619,11 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         // mtmd_bitmap_init(nx, ny, rgb) at line 406; it also sets a SHA-256 id.
         mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
         log_output("[xllama] vision: decode image\n");
+        const auto t_h20_dec = h20 ? h20_now() : t_begin;
         auto decoded = mtmd_helper_bitmap_init_from_buf(r.state.mctx.get(), request.image.data(),
                                                         request.image.size(), false, opt);
+        if (h20)
+            h20_decode_ms = elapsed_ms(t_h20_dec, h20_now());
         if (!decoded.bitmap)
             return set_err("failed to decode image bytes");
         mtmd::bitmap_ptr bitmap(decoded.bitmap);
@@ -595,8 +636,11 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             return set_err("failed to allocate input chunks");
         log_output("[xllama] vision: prompt=\"" + escape_log(request.prompt, 512) + "\"\n");
         log_output("[xllama] vision: tokenize\n");
+        const auto t_h20_tok = h20 ? h20_now() : t_begin;
         if (mtmd_tokenize(r.state.mctx.get(), chunks.ptr.get(), &text, bitmaps, 1) != 0)
             return set_err("mtmd_tokenize failed");
+        if (h20)
+            h20_tokenize_ms = elapsed_ms(t_h20_tok, h20_now());
         // eval_chunks requests logits on the last TEXT chunk only. A trailing
         // image chunk would leave no logits for the first sampled token.
         const size_t n_chunks = mtmd_input_chunks_size(chunks.ptr.get());
@@ -627,10 +671,12 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         const char* single_reason = nullptr;
         int32_t rc = -2;
         bool single_ok = false;
+        H20Segments h20_seg;
+        const std::function<void()> on_tower_done = [&] { log_phase("vision_tower"); };
         if (single_batch) {
-            rc = vision_eval_chunks_single_batch(r.state.mctx.get(), r.state.ctx.get(),
-                                                 chunks.ptr.get(), 0, 0, /*logits_last=*/true,
-                                                 &n_past, &single_reason);
+            rc = vision_eval_chunks_single_batch(
+                r.state.mctx.get(), r.state.ctx.get(), chunks.ptr.get(), 0, 0, /*logits_last=*/true,
+                &n_past, &single_reason, h20 ? &h20_seg : nullptr, h20 ? &on_tower_done : nullptr);
             single_ok = (rc == 0);
             if (rc != 0 && rc != -2) {
                 // Encode/process may have left partial ubatches behind; the
@@ -647,13 +693,25 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         if (rc != 0)
             return set_err("failed to evaluate prompt + image");
         const auto t_prefill = std::chrono::steady_clock::now();
+        const double prefill_ms = elapsed_ms(t_begin, t_prefill);
         {
-            const double ms = elapsed_ms(t_begin, t_prefill);
+            const double ms = prefill_ms;
             char msg[160];
             std::snprintf(msg, sizeof(msg),
                           "[xllama] vision: prefill tokens=%d ms=%.0f tok_s=%.2f\n",
                           static_cast<int>(n_past), ms,
                           ms > 0.0 ? static_cast<double>(n_past) * 1000.0 / ms : 0.0);
+            log_output(msg);
+        }
+        if (h20) {
+            const double seg_sum = h20_decode_ms + h20_tokenize_ms + h20_seg.tower_ms +
+                                   h20_seg.batch_ms + h20_seg.lm_ms;
+            char msg[256];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] h20-vision single=%d decode_ms=%.3f tokenize_ms=%.3f "
+                          "tower_ms=%.3f batch_ms=%.3f lm_ms=%.3f gap_ms=%.3f prefill_ms=%.3f\n",
+                          single_ok ? 1 : 0, h20_decode_ms, h20_tokenize_ms, h20_seg.tower_ms,
+                          h20_seg.batch_ms, h20_seg.lm_ms, prefill_ms - seg_sum, prefill_ms);
             log_output(msg);
         }
         log_phase("vision_prefill");

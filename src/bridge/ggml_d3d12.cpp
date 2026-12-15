@@ -1936,6 +1936,12 @@ bool init_gpu(Gpu& g) {
         _putenv_s("GGML_SCHED_DEBUG", "2");
         log_output("[xllama] d3d12: scheduler debug on\n");
     }
+    if (d3d12_flag_enabled(read_local_text("d3d12-h20-timing.txt"))) {
+        // Read once by the (future) h20 ubatch/sched timers in llama.cpp;
+        // must be set before the first graph, same as GGML_SCHED_DEBUG.
+        _putenv_s("XLLAMA_H20_TIMING", "1");
+        log_output("[xllama] d3d12: h20_timing=1\n");
+    }
     g.device = d3d12c::create_device(&err);
     if (!g.device)
         return false;
@@ -2489,7 +2495,8 @@ bool init_gpu(Gpu& g) {
                " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
                " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
                " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") +
-               " f16_swapped=" + (g.f32x_gemm_f16_swapped_ready ? "1" : "0") +
+               " f16_swapped=" + (g.f32x_gemm_f16_swapped_ready ? "1" : "0") + " vision_max_ops=" +
+               std::to_string(g.vision_max_ops) + " attn_noflush=" + (g.attn_noflush ? "1" : "0") +
                " elem_mask=" + std::to_string(g.elem_mask) + "\n");
         #ifdef XLLAMA_D3D12_HAS_VISION_OPS
     if (g.vision) {
