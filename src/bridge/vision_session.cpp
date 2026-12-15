@@ -123,6 +123,201 @@ std::string escape_log(std::string_view in, std::size_t max) {
     return out;
 }
 
+// Mirror of llm_arch_supports_mixed_batch (llama.cpp/src/llama-arch.cpp:1182-1194).
+// This pin exposes no llama_model_arch(), so compare the public
+// general.architecture metadata (llama.h llama_model_meta_val_str) against the
+// arch-name strings from llama-arch.cpp: gemma4-assistant:61, deepseek4:84,
+// graniteswitch:107, cogvlm:142, eagle3/dflash:146-147. An unknown or
+// truncated arch fails closed (treated as blocked).
+bool arch_blocks_mixed_batch(const llama_model* model) {
+    if (!model)
+        return true;
+    char arch[64] = {};
+    const int32_t n = llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    if (n < 0 || static_cast<size_t>(n) >= sizeof(arch) || arch[0] == '\0')
+        return true;
+    static const char* const kBlocked[] = {"cogvlm", "deepseek4", "graniteswitch",
+                                           "eagle3", "dflash",    "gemma4-assistant"};
+    for (const char* blocked : kBlocked)
+        if (std::strcmp(arch, blocked) == 0)
+            return true;
+    return false;
+}
+
+// One line per process per distinct effective route: a repeated gen with the
+// same outcome stays silent, a knob toggle (A/B in one session) logs again.
+void log_single_batch_route(bool on, const char* reason) {
+    static std::atomic<int> logged{-1};
+    const int desired = on ? 1 : 0;
+    if (logged.exchange(desired, std::memory_order_acq_rel) == desired)
+        return;
+    if (on) {
+        log_output("[xllama] vision: single-batch=1\n");
+    } else if (reason && *reason) {
+        log_output(std::string("[xllama] vision: single-batch=0 reason=") + reason + "\n");
+    } else {
+        log_output("[xllama] vision: single-batch=0\n");
+    }
+}
+
+// Single mixed batch for the vision caller: [text, image, text] on seq 0 with
+// a freshly cleared memory (the caller owns llama_memory_clear). Positions
+// replicate mtmd_helper_eval_chunks exactly: text tokens advance the scalar
+// cursor one by one (mtmd-helper.cpp:227-228, only pos[0] is read for a token
+// entry, llama-batch.cpp:1246), image rows use {t, y, x, z} from
+// mtmd_image_tokens_get_decoder_pos (section 1 = y, section 2 = x,
+// mtmd-helper-common.h:108-111), and the scalar advances by
+// mtmd_input_chunk_get_n_pos (max(nx, ny) for M-RoPE, mtmd.cpp:2539-2540),
+// not by the image row count. Returns 0 on success; -2 when a precondition
+// fails before any llama_process (memory untouched, caller falls back to
+// mtmd_helper_eval_chunks); any other negative/positive code means the
+// encode/process step failed (caller must clear memory before falling back).
+int32_t vision_eval_chunks_single_batch(mtmd_context* mctx, llama_context* ctx,
+                                        const mtmd_input_chunks* chunks, llama_pos n_past0,
+                                        llama_seq_id seq_id, bool logits_last,
+                                        llama_pos* new_n_past, const char** fallback_reason) {
+    auto bail = [&](const char* reason) {
+        if (fallback_reason)
+            *fallback_reason = reason;
+        return int32_t{-2};
+    };
+    if (!mctx || !ctx || !chunks || !new_n_past)
+        return bail("bad-args");
+    if (n_past0 != 0)
+        return bail("n-past");
+    if (mtmd_input_chunks_size(chunks) != 3)
+        return bail("chunk-count");
+    const mtmd_input_chunk* c0 = mtmd_input_chunks_get(chunks, 0);
+    const mtmd_input_chunk* c1 = mtmd_input_chunks_get(chunks, 1);
+    const mtmd_input_chunk* c2 = mtmd_input_chunks_get(chunks, 2);
+    if (!c0 || !c1 || !c2 || mtmd_input_chunk_get_type(c0) != MTMD_INPUT_CHUNK_TYPE_TEXT ||
+        mtmd_input_chunk_get_type(c1) != MTMD_INPUT_CHUNK_TYPE_IMAGE ||
+        mtmd_input_chunk_get_type(c2) != MTMD_INPUT_CHUNK_TYPE_TEXT)
+        return bail("chunk-types");
+    // Non-causal attention is ctx-global (mtmd-helper.cpp:95-115): a mixed
+    // ubatch cannot express "image non-causal, text causal".
+    if (mtmd_decode_use_non_causal(mctx, c1))
+        return bail("non-causal");
+    // Fail closed on non-M-RoPE models until a second vision model needs the
+    // normal-position branch (see h14-single-batch.md section 8.6).
+    if (!mtmd_decode_use_mrope(mctx))
+        return bail("non-mrope");
+    const llama_model* model = llama_get_model(ctx);
+    if (!model)
+        return bail("no-model");
+    if (arch_blocks_mixed_batch(model))
+        return bail("arch-blacklist");
+    const int32_t n_embd = llama_model_n_embd_inp(model);
+    if (n_embd <= 0)
+        return bail("n-embd-inp");
+    const mtmd_image_tokens* img = mtmd_input_chunk_get_tokens_image(c1);
+    if (!img)
+        return bail("image-tokens");
+    const size_t n_img = mtmd_input_chunk_get_n_tokens(c1);
+    if (n_img == 0 || n_img != mtmd_image_tokens_get_n_tokens(img))
+        return bail("image-tokens");
+    size_t n0 = 0, n2 = 0;
+    const llama_token* t0 = mtmd_input_chunk_get_tokens_text(c0, &n0);
+    const llama_token* t2 = mtmd_input_chunk_get_tokens_text(c2, &n2);
+    if ((n0 > 0 && !t0) || (n2 > 0 && !t2) || (logits_last && n2 == 0) ||
+        n0 != mtmd_input_chunk_get_n_tokens(c0) || n2 != mtmd_input_chunk_get_n_tokens(c2))
+        return bail("text-tokens");
+    // One ubatch or nothing: the helper splits per chunk, this route must fit
+    // a single graph (vision ctx sets n_ubatch == n_batch, see vision_load).
+    const size_t n_rows = mtmd_helper_get_n_tokens(chunks);
+    if (n_rows == 0 || n0 > n_rows || n_img > n_rows - n0 || n2 != n_rows - n0 - n_img)
+        return bail("row-count");
+    const uint32_t n_batch = llama_n_batch(ctx);
+    const uint32_t n_ubatch = llama_n_ubatch(ctx);
+    if (n_rows > n_batch || (n_ubatch > 0 && n_rows > n_ubatch))
+        return bail("batch-cap");
+    const llama_pos total_pos = mtmd_helper_get_n_pos(chunks);
+    const uint32_t n_ctx = llama_n_ctx(ctx);
+    if (total_pos <= 0 ||
+        (n_ctx > 0 && static_cast<int64_t>(total_pos) >= static_cast<int64_t>(n_ctx)))
+        return bail("ctx-cap");
+
+    struct BatchGuard {
+        llama_batch_ext* batch = nullptr;
+        ~BatchGuard() {
+            if (batch)
+                llama_batch_ext_free(batch);
+        }
+        BatchGuard(const BatchGuard&) = delete;
+        BatchGuard& operator=(const BatchGuard&) = delete;
+    } guard;
+    guard.batch = llama_batch_ext_init(ctx);
+    llama_batch_ext* batch = guard.batch;
+    if (!batch)
+        return bail("batch-init");
+
+    llama_pos pos = n_past0;
+    int32_t last_idx = -1;
+    const auto add_text = [&](const mtmd_input_chunk* chunk) -> bool {
+        size_t n = 0;
+        const llama_token* toks = mtmd_input_chunk_get_tokens_text(chunk, &n);
+        if (n > 0 && !toks)
+            return false;
+        for (size_t i = 0; i < n; ++i) {
+            const int32_t idx = llama_batch_ext_add_token(batch, seq_id, toks[i]);
+            if (idx < 0)
+                return false;
+            const llama_pos p[GGML_MROPE_SECTIONS] = {pos, pos, pos, 0};
+            if (!llama_batch_ext_set_pos(batch, idx, p))
+                return false;
+            ++pos;
+            last_idx = idx;
+        }
+        return true;
+    };
+    if (!add_text(c0))
+        return bail("batch-full");
+
+    // Encode before adding image rows: add_embd copies the row into the batch
+    // (llama-batch.cpp:1231), so the encoder buffer only needs to live here.
+    if (mtmd_encode_chunk(mctx, c1) != 0) {
+        if (fallback_reason)
+            *fallback_reason = "encode-failed";
+        return int32_t{-1};
+    }
+    const float* embd = mtmd_get_output_embd(mctx);
+    if (!embd)
+        return bail("embd-null");
+    for (size_t i = 0; i < n_img; ++i) {
+        const int32_t idx = llama_batch_ext_add_embd(
+            batch, seq_id,
+            {embd + i * static_cast<size_t>(n_embd), 1, static_cast<size_t>(n_embd)});
+        if (idx < 0)
+            return bail("batch-full");
+        const mtmd_decoder_pos rel = mtmd_image_tokens_get_decoder_pos(img, pos, i);
+        const llama_pos p[GGML_MROPE_SECTIONS] = {
+            static_cast<llama_pos>(rel.t), static_cast<llama_pos>(rel.y),
+            static_cast<llama_pos>(rel.x), static_cast<llama_pos>(rel.z)};
+        if (!llama_batch_ext_set_pos(batch, idx, p))
+            return bail("set-pos");
+        last_idx = idx;
+    }
+    pos += mtmd_input_chunk_get_n_pos(c1);
+
+    if (!add_text(c2))
+        return bail("batch-full");
+    if (logits_last) {
+        if (last_idx < 0)
+            return bail("no-logits");
+        if (!llama_batch_ext_set_output_logits(batch, last_idx, true))
+            return bail("set-logits");
+    }
+
+    const int32_t ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+    if (ret != 0) {
+        if (fallback_reason)
+            *fallback_reason = "process-failed";
+        return ret;
+    }
+    *new_n_past = pos;
+    return 0;
+}
+
 struct VisionState {
     // Reverse destruction order: sampler, mctx, ctx, pools, model. mctx and ctx
     // hold non-owning pointers into model and into the threadpools.
@@ -406,9 +601,35 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
         llama_pos n_past = 0;
         log_output("[xllama] vision: eval chunks\n");
-        if (mtmd_helper_eval_chunks(r.state.mctx.get(), r.state.ctx.get(), chunks.ptr.get(), 0, 0,
-                                    static_cast<int32_t>(llama_n_batch(r.state.ctx.get())),
-                                    /*logits_last=*/true, &n_past) != 0)
+        // Presence knob: an empty/whitespace file or the usual "1" content
+        // enables it (d3d12_flag_enabled alone would require "1"); any other
+        // content (e.g. "0") leaves the helper path in charge.
+        const auto single_content = read_local_file("d3d12-vision-single-batch.txt");
+        const bool single_batch =
+            single_content.has_value() &&
+            (single_content->find_first_not_of(" \t\r\n") == std::string::npos ||
+             d3d12_flag_enabled(*single_content));
+        const char* single_reason = nullptr;
+        int32_t rc = -2;
+        bool single_ok = false;
+        if (single_batch) {
+            rc = vision_eval_chunks_single_batch(r.state.mctx.get(), r.state.ctx.get(),
+                                                 chunks.ptr.get(), 0, 0, /*logits_last=*/true,
+                                                 &n_past, &single_reason);
+            single_ok = (rc == 0);
+            if (rc != 0 && rc != -2) {
+                // Encode/process may have left partial ubatches behind; the
+                // fresh-KV context makes clear + helper retry safe.
+                llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
+            }
+        }
+        log_single_batch_route(single_ok, single_ok ? nullptr : single_reason);
+        if (rc != 0) {
+            rc = mtmd_helper_eval_chunks(r.state.mctx.get(), r.state.ctx.get(), chunks.ptr.get(), 0,
+                                         0, static_cast<int32_t>(llama_n_batch(r.state.ctx.get())),
+                                         /*logits_last=*/true, &n_past);
+        }
+        if (rc != 0)
             return set_err("failed to evaluate prompt + image");
         const auto t_prefill = std::chrono::steady_clock::now();
         {
