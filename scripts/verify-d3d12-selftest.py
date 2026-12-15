@@ -134,6 +134,17 @@ EXTRA = MINISTRAL | PREFILL | {
     ("gemm_f16packed", 3072, 3072, 256),
     ("gemm_f16packed", 1024, 3072, 256),
     ("gemm_f16packed", 2304, 768, 256),
+    # H36 register-fragment GEMM cases (elem 29), emitted when the
+    # gemm_f16reg PSO exists (elementwise block at init). Same 7 tower
+    # shapes, same 3e-3 tolerance and tflops note as gemm_f16packed above:
+    # see the shared branch in verify().
+    ("gemm_f16reg", 2304, 768, 1024),
+    ("gemm_f16reg", 768, 768, 1024),
+    ("gemm_f16reg", 3072, 768, 1024),
+    ("gemm_f16reg", 768, 3072, 1024),
+    ("gemm_f16reg", 3072, 3072, 256),
+    ("gemm_f16reg", 1024, 3072, 256),
+    ("gemm_f16reg", 2304, 768, 256),
     # RMS_NORM cases (elem 1), emitted when the rmsnorm PSO exists. Encode
     # n=ne0, k=ne1, ncols=ne2 (run_rmsnorm_case in ggml_d3d12.cpp): dense
     # fused, Q+gate strided fused at prefill (304) and decode (1), the
@@ -258,25 +269,27 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                 if abs(ratio - expected_ratio) > 0.02 * max(1.0, expected_ratio):
                     raise ValueError(f"{key}: inconsistent half2 probe ratio")
             tolerance = 0
-        elif typ == "gemm_f16packed":
-            # Packed GEMM: rel_err is against a double reference over the
-            # F16-rounded operands, gated at 3e-3 (half2 accumulation error,
-            # H34 sec.4.1). The success note carries tflops, re-derived from
+        elif typ in ("gemm_f16packed", "gemm_f16reg"):
+            # Packed GEMMs (slice 1 LDS half2, H36 register fragments):
+            # rel_err is against a double reference over the F16-rounded
+            # operands, gated at 3e-3 (half2 accumulation error, H34
+            # sec.4.1; both kernels reduce every 32 k, so the tolerance is
+            # shared). The success note carries tflops, re-derived from
             # gpu_ms and the shape like the half2 ratio. "-" is accepted for
             # synthetic fixtures (tests/test_d3d12_selftest.py builds EXTRA
             # rows with the placeholder error).
             if row["error"] != "-":
                 note = re.fullmatch(r"tflops=(\S+)", row["error"])
                 if not note:
-                    raise ValueError(f"{key}: missing gemm_f16packed tflops note")
+                    raise ValueError(f"{key}: missing {typ} tflops note")
                 tflops = float(note.group(1))
                 if not math.isfinite(tflops) or tflops <= 0:
-                    raise ValueError(f"{key}: invalid gemm_f16packed tflops")
+                    raise ValueError(f"{key}: invalid {typ} tflops")
                 if ms <= 0:
-                    raise ValueError(f"{key}: invalid gemm_f16packed gpu_ms")
+                    raise ValueError(f"{key}: invalid {typ} gpu_ms")
                 expected_tflops = 2.0 * key[1] * key[2] * key[3] / (ms * 1e9)
                 if abs(tflops - expected_tflops) > 0.02 * max(1.0, expected_tflops):
-                    raise ValueError(f"{key}: inconsistent gemm_f16packed tflops")
+                    raise ValueError(f"{key}: inconsistent {typ} tflops")
             tolerance = 3e-3
         else:
             if row["error"] != "-":

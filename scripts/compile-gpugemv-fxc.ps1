@@ -279,6 +279,22 @@ catch {
     $packedF16Out = Join-Path $Generated "ggml_d3d12_gemm_f16packed_dxil.h"
     if (Test-Path $packedF16Out) { Remove-Item -Force $packedF16Out }
 }
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16reg.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_f16reg_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_f16reg.hlsl" `
+        -Symbol "kGgmlD3d12GemmF16regDxil" -FastMath
+}
+catch {
+    # FXC may refuse Load2 fragments / mad(half2) at cs_5_1 in this GEMM
+    # context. That refusal is itself a finding (packed half unreachable
+    # through this toolchain), so skip only this header: the host's
+    # __has_include guard then leaves the gemm_f16reg case absent instead
+    # of failing the whole regeneration (gemm_f16packed precedent above).
+    Write-Host "WARNING: fxc refused gemm_f16reg (cs_5_1); skipping gemm_f16reg header"
+    $regF16Out = Join-Path $Generated "ggml_d3d12_gemm_f16reg_dxil.h"
+    if (Test-Path $regF16Out) { Remove-Item -Force $regF16Out }
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_layernorm_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_layernorm_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_layernorm_f32.hlsl" -Symbol "kGgmlD3d12LayerNormF32Dxil" -FastMath

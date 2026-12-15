@@ -1088,6 +1088,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GEMM_F16PACKED 1
             #include "ggml_d3d12_gemm_f16packed_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_f16reg_dxil.h")
+            #define XLLAMA_D3D12_HAS_GEMM_F16REG 1
+            #include "ggml_d3d12_gemm_f16reg_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_dxil.h")
             #define XLLAMA_D3D12_HAS_FA 1
             #include "ggml_d3d12_flash_attn_f16_dxil.h"
@@ -1438,6 +1442,9 @@ struct Gpu {
     // H34 slice 1 packed GEMM (elem 28): direct submit_ops selftest only, no
     // production gate/collector yet. Created in the elementwise block.
     ComPtr<ID3D12PipelineState> pso_gemm_f16packed;
+    // H36 iteration 2 register-fragment GEMM (elem 29): same direct
+    // submit_ops selftest only; no LDS operand passing (see the shader).
+    ComPtr<ID3D12PipelineState> pso_gemm_f16reg;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
         pso_concat;
@@ -1494,6 +1501,7 @@ struct Gpu {
     bool fill_ready = false;           // elem_mask bit7 (FILL, elem 27)
     bool half2_probe_ready = false;    // both half2 probe PSOs created (elem 26)
     bool gemm_f16packed_ready = false; // packed GEMM PSO created (elem 28)
+    bool gemm_f16reg_ready = false;    // register-fragment GEMM PSO created (elem 29)
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
     // d3d12-bias-add.txt = 1: supports_op accepts the bias ADD, so llama.cpp
@@ -3079,6 +3087,12 @@ bool init_gpu(Gpu& g) {
             #else
         log_output("[xllama] d3d12: gemm_f16packed blob absent; gemm_f16packed case skipped\n");
             #endif
+            #ifdef XLLAMA_D3D12_HAS_GEMM_F16REG
+        g.gemm_f16reg_ready = try_elem_pso("gemm_f16reg", kGgmlD3d12GemmF16regDxil,
+                                           kGgmlD3d12GemmF16regDxilSize, g.pso_gemm_f16reg);
+            #else
+        log_output("[xllama] d3d12: gemm_f16reg blob absent; gemm_f16reg case skipped\n");
+            #endif
         g.elem_add_ready =
             try_elem_pso("add", kGgmlD3d12AddF32Dxil, kGgmlD3d12AddF32DxilSize, g.pso_elem_add);
         if (g.elementwise)
@@ -3117,7 +3131,8 @@ bool init_gpu(Gpu& g) {
         " sigmoid=" + (g.sigmoid_ready ? "1" : "0") + " scale=" + (g.scale_ready ? "1" : "0") +
         " fill=" + (g.fill_ready ? "1" : "0") +
         " half2_probe=" + (g.half2_probe_ready ? "1" : "0") +
-        " gemm_f16packed=" + (g.gemm_f16packed_ready ? "1" : "0") + "\n");
+        " gemm_f16packed=" + (g.gemm_f16packed_ready ? "1" : "0") +
+        " gemm_f16reg=" + (g.gemm_f16reg_ready ? "1" : "0") + "\n");
         #if defined(XLLAMA_D3D12_HAS_GDN_PREFILL) || defined(XLLAMA_D3D12_HAS_GDN_PREFILL_V2)
     if (g.gdn_prefill) {
         bool pso_ok = false;
@@ -4303,6 +4318,13 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[3] = op.sc_s;         // w_row_bytes
                         c[4] = op.eps_bits;     // x_stride (bytes)
                         c[5] = op.fa_dk;        // y_stride (floats)
+                    } else if (op.elem == 29) { // GEMM F16 reg: same 8-dword molde
+                        c[0] = op.sc_d;         // n
+                        c[1] = op.sc_e;         // k_dim
+                        c[2] = op.sc_t;         // ncols
+                        c[3] = op.sc_s;         // w_row_bytes
+                        c[4] = op.eps_bits;     // x_stride (bytes)
+                        c[5] = op.fa_dk;        // y_stride (floats)
                     } else if (op.elem == 16) {
                         // The shader reads the packed C/N from u1; the cbuffer
                         // dword layout is not stable under fxc /Od on GCN2.
@@ -4557,6 +4579,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                             return;
                         }
                         cl->SetPipelineState(g.pso_gemm_f16packed.Get());
+                    } else if (op.elem == 29) {
+                        if (!g.pso_gemm_f16reg) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetPipelineState(g.pso_gemm_f16reg.Get());
                     } else
                         cl->SetPipelineState(g.pso_elem_add.Get());
                     if (op.elem == 8 || op.elem == 21)
@@ -4594,7 +4622,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         op.elem == 6 || op.elem == 7 || op.elem == 14 || op.elem == 16 ||
                         (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23 &&
                          op.elem != 24 && op.elem != 25 && op.elem != 26 && op.elem != 27 &&
-                         op.elem != 28)) {
+                         op.elem != 28 && op.elem != 29)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
                             return;
@@ -4712,6 +4740,15 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         }
                         cl->SetComputeRootUnorderedAccessView(3, tensor_va(node->src[1]));
                     }
+                    if (op.elem == 29) {
+                        // Register-fragment GEMM: same binds as elem 28 (t0 =
+                        // weights, u1 = F16 activation src[1], u0 = output).
+                        if (!node->src[1]) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetComputeRootUnorderedAccessView(3, tensor_va(node->src[1]));
+                    }
                     if (op.elem == 12 || op.elem == 13)
                         cl->SetComputeRootUnorderedAccessView(3, op.fused_state_va);
                     if (op.elem == 1 && op.norm_add)
@@ -4724,6 +4761,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((op.sc_d * op.sc_e + 255) / 256), 1, 1);
                     else if (op.elem == 28)
                         cl->Dispatch(static_cast<UINT>((op.sc_d + 63u) / 64u),
+                                     static_cast<UINT>((op.sc_t + 63u) / 64u), 1);
+                    else if (op.elem == 29)
+                        // Register-fragment tile is 128x64 (shader contract).
+                        cl->Dispatch(static_cast<UINT>((op.sc_d + 127u) / 128u),
                                      static_cast<UINT>((op.sc_t + 63u) / 64u), 1);
                     else if (op.elem == 17 || op.elem == 24 || op.elem == 26)
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
@@ -10205,6 +10246,163 @@ D3d12SelftestRow run_gemm_f16packed_case(int n, int k, int ncols) {
     return row;
 }
 
+// H36 iteration 2 register-fragment GEMM (elem 29; direct submit_ops, not a
+// ggml op, so no dev_supports_op gate and no collector/repack yet). Same
+// F16-native operands, same 7 tower shapes and same double reference as
+// the slice-1 case above - only the kernel differs: packed half2 fragments
+// in registers, no LDS operand passing (see
+// shaders/ggml_d3d12_gemm_f16reg.hlsl; contract: n % 128 == 0, k % 32 == 0,
+// ncols % 64 == 0). The RNG seed is identical to slice 1's so the two rows
+// of a receipt see the same operands and stay directly comparable. The
+// accumulation segmentation is also slice 1's (half2 lanes reduced to F32
+// every 32 k), so the tolerance stays 3e-3 and the success note carries
+// tflops=<value> like slice 1.
+D3d12SelftestRow run_gemm_f16reg_case(int n, int k, int ncols) {
+    constexpr double kRegRelTol = 3e-3;
+    D3d12SelftestRow row;
+    row.type = "gemm_f16reg";
+    row.n = n;
+    row.k = k;
+    row.ncols = ncols;
+    if (n % 128 != 0 || k % 32 != 0 || ncols % 64 != 0) {
+        row.error = "shape violates the register-fragment GEMM contract";
+        return row;
+    }
+    ggml_init_params ip = {};
+    ip.mem_size = 8 * ggml_tensor_overhead() + ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx = ggml_init(ip);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* w = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, k, n);
+    ggml_tensor* x = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, k, ncols);
+    ggml_tensor* y = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, ncols);
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, &kHostBuft);
+    if (!buf) {
+        row.error = "buffer allocation failed";
+        ggml_free(ctx);
+        return row;
+    }
+    std::mt19937 rng(1234u + static_cast<unsigned>(n + k + ncols));
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> wf(static_cast<std::size_t>(n) * static_cast<std::size_t>(k));
+    for (float& v : wf)
+        v = uni(rng);
+    std::vector<std::uint8_t> wq(ggml_nbytes(w));
+    ggml_quantize_chunk(GGML_TYPE_F16, wf.data(), wq.data(), 0, n, k, nullptr);
+    ggml_backend_tensor_set(w, wq.data(), 0, wq.size());
+    std::vector<float> xf(static_cast<std::size_t>(k) * static_cast<std::size_t>(ncols));
+    for (float& v : xf)
+        v = uni(rng);
+    std::vector<std::uint8_t> xq(ggml_nbytes(x));
+    ggml_quantize_chunk(GGML_TYPE_F16, xf.data(), xq.data(), 0, ncols, k, nullptr);
+    ggml_backend_tensor_set(x, xq.data(), 0, xq.size());
+    y->src[0] = w; // submit_ops elem 29: t0 = weights, u1 = src[1] activation
+    y->src[1] = x;
+
+    Gpu& g = gpu();
+    const auto run_once = [&](double* ms_out) {
+        Op op{};
+        op.node = y;
+        op.elem = 29;
+        op.staged = false;
+        op.staged1 = false;
+        op.sc_d = static_cast<std::uint32_t>(n);
+        op.sc_e = static_cast<std::uint32_t>(k);
+        op.sc_t = static_cast<std::uint32_t>(ncols);
+        op.sc_s = static_cast<std::uint32_t>(k) * 2u;
+        op.eps_bits = static_cast<std::uint32_t>(k) * 2u;
+        op.fa_dk = static_cast<std::uint32_t>(n);
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(g.mu);
+            g.last_gpu_ms = 0.0;
+            g.last_error.clear();
+            ok = submit_ops(g, std::vector<Op>{op});
+            *ms_out = g.last_gpu_ms;
+        }
+        return ok;
+    };
+    double warm_ms = 0.0;
+    if (!run_once(&warm_ms))
+        log_output("[xllama] d3d12be: gemm_f16reg warmup dispatch failed\n");
+    std::vector<double> ms;
+    bool ran = true;
+    for (int i = 0; i < kSelftestTimedRuns; ++i) {
+        double run_ms = 0.0;
+        ran = run_once(&run_ms) && ran;
+        ms.push_back(run_ms);
+    }
+    row.d3d12_ran = ran;
+    if (!ran) {
+        row.error = gpu().last_error.empty() ? "submit_ops failed" : gpu().last_error;
+        ggml_backend_buffer_free(buf);
+        ggml_free(ctx);
+        return row;
+    }
+    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+    row.gpu_ms = ms[ms.size() / 2];
+    row.packed_gbs = row.gpu_ms > 0.0 ? static_cast<double>(wq.size()) / 1e6 / row.gpu_ms : 0.0;
+    const double tflops = row.gpu_ms > 0.0 ? 2.0 * static_cast<double>(n) * static_cast<double>(k) *
+                                                 static_cast<double>(ncols) / (row.gpu_ms * 1e9)
+                                           : 0.0;
+    std::vector<float> yf(static_cast<std::size_t>(n) * static_cast<std::size_t>(ncols));
+    ggml_backend_tensor_get(y, yf.data(), 0, yf.size() * sizeof(float));
+
+    // Double reference over the F16-rounded operands, as in slice 1.
+    const auto* traits = ggml_get_type_traits(GGML_TYPE_F16);
+    std::vector<float> w_ref(static_cast<std::size_t>(n) * static_cast<std::size_t>(k));
+    std::vector<float> x_ref(static_cast<std::size_t>(k) * static_cast<std::size_t>(ncols));
+    for (int r = 0; r < n; ++r)
+        traits->to_float(
+            wq.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(w->nb[1]),
+            w_ref.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(k), k);
+    for (int c = 0; c < ncols; ++c)
+        traits->to_float(
+            xq.data() + static_cast<std::size_t>(c) * static_cast<std::size_t>(x->nb[1]),
+            x_ref.data() + static_cast<std::size_t>(c) * static_cast<std::size_t>(k), k);
+    double max_ref = 0.0, max_diff = 0.0;
+    bool finite = true;
+    for (int c = 0; c < ncols; ++c) {
+        const float* xc = x_ref.data() + static_cast<std::size_t>(c) * static_cast<std::size_t>(k);
+        for (int r = 0; r < n; ++r) {
+            const float* wr =
+                w_ref.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(k);
+            double ref = 0.0;
+            for (int i = 0; i < k; ++i)
+                ref += static_cast<double>(wr[i]) * static_cast<double>(xc[i]);
+            const double got = yf[static_cast<std::size_t>(c) * static_cast<std::size_t>(n) +
+                                  static_cast<std::size_t>(r)];
+            if (!std::isfinite(ref) || !std::isfinite(got))
+                finite = false;
+            max_ref = std::max(max_ref, std::fabs(ref));
+            max_diff = std::max(max_diff, std::fabs(ref - got));
+        }
+    }
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    if (!finite)
+        max_diff = std::numeric_limits<double>::infinity();
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && row.rel_err <= kRegRelTol;
+    char note[256];
+    std::snprintf(note, sizeof(note),
+                  "[xllama] d3d12be: gemm_f16reg n=%d k=%d ncols=%d gpu_ms=%.4f "
+                  "tflops=%.3f rel_err=%.3g\n",
+                  n, k, ncols, row.gpu_ms, tflops, row.rel_err);
+    log_output(note);
+    if (!row.ok) {
+        row.error = finite ? "mismatch vs double reference on F16-rounded operands"
+                           : "non-finite gemm_f16reg output or reference";
+    } else {
+        std::snprintf(note, sizeof(note), "tflops=%.3f", tflops);
+        row.error = note;
+    }
+    return row;
+}
+
 } // namespace
 
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
@@ -10445,6 +10643,19 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         for (const auto& s : packed_shapes) {
             if (include("gemm_f16packed", s[0], s[1], s[2]))
                 out->push_back(run_gemm_f16packed_case(s[0], s[1], s[2]));
+        }
+    }
+    // H36 iteration 2 register-fragment GEMM (elem 29): the same 7 tower
+    // shapes as slice 1, emitted when its PSO exists (elementwise block at
+    // init). No production gate/repack/collector routes here yet; this case
+    // is the abort/continue gatekeeper for slice 2 (see the H36 report).
+    if (gpu().gemm_f16reg_ready) {
+        const int reg_shapes[][3] = {{2304, 768, 1024}, {768, 768, 1024},  {3072, 768, 1024},
+                                     {768, 3072, 1024}, {3072, 3072, 256}, {1024, 3072, 256},
+                                     {2304, 768, 256}};
+        for (const auto& s : reg_shapes) {
+            if (include("gemm_f16reg", s[0], s[1], s[2]))
+                out->push_back(run_gemm_f16reg_case(s[0], s[1], s[2]));
         }
     }
     // RMS_NORM (elem==1): dense fused regression, the Q+gate strided fused

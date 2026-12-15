@@ -211,6 +211,14 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16packed.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_f16packed_dxil.h"
 	echo "WARNING: fxc refused gemm_f16packed (cs_5_1); skipping gemm_f16packed header" >&2
 fi
+# Same skip-if-refused treatment for the H36 register-fragment sibling
+# (elem 29): a refusal is a finding, not a build failure.
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16reg.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16reg_dxil.h" \
+	"shaders/ggml_d3d12_gemm_f16reg.hlsl" "kGgmlD3d12GemmF16regDxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_f16reg_dxil.h"
+	echo "WARNING: fxc refused gemm_f16reg (cs_5_1); skipping gemm_f16reg header" >&2
+fi
 compile_one "$ROOT/shaders/ggml_d3d12_layernorm_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_layernorm_f32_dxil.h" \
 	"shaders/ggml_d3d12_layernorm_f32.hlsl" "kGgmlD3d12LayerNormF32Dxil"
