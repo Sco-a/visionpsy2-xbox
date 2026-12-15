@@ -91,6 +91,17 @@ EXTRA = MINISTRAL | PREFILL | {
     # the PSO ready. Encodes n=S, k=Hv, ncols=T (run_gdn_prefill_case in
     # ggml_d3d12.cpp). Optional: receipts without the knob stay valid.
     ("gdn_prefill", 128, 16, 256),
+    # Fused shortconv cases (elem 12/13), emitted only with
+    # d3d12-shortconv-fused.txt=1 (plus kv-ops/ssmconv) and both PSOs ready.
+    # Encode n=C, k=taps, ncols=T of the first block; a chained T=1 decode
+    # block over the same state adds one token (run_shortconv_fused_case in
+    # ggml_d3d12.cpp). Optional like gdn_prefill; tolerance 1e-4 below.
+    ("shortconv_fused", 256, 3, 1),
+    ("shortconv_fused", 256, 3, 2),
+    ("shortconv_fused", 256, 3, 304),
+    ("shortconv_fused", 256, 4, 1),
+    ("shortconv_fused", 256, 4, 2),
+    ("shortconv_fused", 256, 4, 304),
     # GDN decode cases (elem 21 v2 at T=1), emitted only with
     # d3d12-gdn-decode.txt on and the v2 PSO ready. Encode n=S, k=Hv,
     # ncols=T: B=1 production shape, B=2 distinct state per sequence, and
@@ -313,7 +324,8 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                          "gdn_decode", "gdn_decode_b2", "gdn_decode_chain",
                          "softplus", "sigmoid", "scale", "scale_gdn", "rope_vision",
                          "rope_mrope", "rope_imrope", "f16_swapped", "flash_attn_tower",
-                         "rmsnorm", "rmsnorm_strided", "rmsnorm_strided_unfused"):
+                         "rmsnorm", "rmsnorm_strided", "rmsnorm_strided_unfused",
+                         "shortconv_fused"):
                 tolerance = 1e-4
             elif typ.startswith("get_rows_"):
                 tolerance = 0  # GET_ROWS (Q6_K/Q4_K) compares bit-exactly

@@ -1484,6 +1484,9 @@ struct Gpu {
     bool cpy_f32_f16_ready = false;
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
     bool shortconv_fused = false, shortconv_fused_ready = false;
+    // Cumulative matched layers over every prescan; the selftest uses the
+    // delta to prove the fused path ran (the unfused chain is also correct).
+    std::size_t shortconv_fused_seen = 0;
     // GDN prefill (d3d12-gdn-prefill.txt): chunkwise WY kernel. The U scratch
     // holds one 64x128 delta block per workgroup; admission bounds the
     // workgroup count to the fixed allocation (64 workgroups = 2 MiB).
@@ -5573,10 +5576,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     if (mm.empty())
         return GGML_STATUS_SUCCESS;
 
-    // C8: recognise the LFM2 shortconv chain (CONCAT(state,bx) -> CPY(state)
-    // and SSM_CONV) and replace it with two kernels that read the state
-    // directly. Anything other than the single-slot, n_seq=1 causal path is
-    // left untouched. The knob is off by default; this only builds a plan.
+    // C8: recognise the shortconv chain (CONCAT(state,bx) -> CPY(state)
+    // and SSM_CONV; LFM2 taps=3, qwen35 taps=4) and replace it with two
+    // kernels that read the state directly. Anything other than the
+    // single-slot, n_seq=1 causal path is left untouched. The knob is off
+    // by default; this only builds a plan.
     struct FusedShortconv {
         const ggml_tensor* ssm;
         const ggml_tensor* bx;
@@ -5615,7 +5619,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (!state->buffer || state->buffer->buft != &kHostBuft || !bx->buffer ||
                 bx->buffer->buft != &kHostBuft || !weight)
                 continue;
-            if (node->src[0]->ne[0] != 2 || weight->ne[0] != 3 || node->ne[2] != 1 ||
+            const std::int64_t taps = weight->ne[0];
+            if (taps < 2 || taps > 4 || node->src[0]->ne[0] != taps - 1 || node->ne[2] != 1 ||
                 ssm->ne[2] != 1 || ssm->ne[0] <= 0 || ssm->ne[0] % 256 != 0 || ssm->ne[1] <= 0)
                 continue;
             // Only slot 0 (default n_rs_seq=0) may be written; rollback slots
@@ -5628,6 +5633,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             sc_skip.insert(cpy);
         }
         if (!sc_fuse.empty()) {
+            g.shortconv_fused_seen += sc_fuse.size();
             static bool fuse_logged = false;
             if (!fuse_logged) {
                 fuse_logged = true;
@@ -10019,6 +10025,223 @@ D3d12SelftestRow run_gdn_decode_chain_case(ggml_backend_t backend) {
     return row;
 }
 
+// Fused shortconv (elem 12/13) over the production chain
+// CONCAT(state, transpose(bx)) -> CPY(state slot 0) + SSM_CONV, chained as
+// two graph computes over one [taps-1, C] state tensor: a T-token block,
+// then a T=1 decode block that reads the state the first block wrote.
+// C=256 is the smallest channel count the prescan admits (ne[0] % 256).
+// Encodes n=C, k=taps, ncols=T of the first block (the decode block adds
+// one token on top). Reference: sequential double convolution over the
+// virtual concat [state0; bx_all], with state snapshots after each block.
+// Verdict: rel_err <= 1e-4 against max|ref| on both outputs and both
+// snapshots, and the prescan counter must advance on every block (the
+// unfused chain is numerically equivalent, so a pass without engagement
+// would prove nothing).
+D3d12SelftestRow run_shortconv_fused_case(ggml_backend_t backend, int taps, int tokens) {
+    constexpr int C = 256;
+    constexpr double kShortconvFusedRelTol = 1e-4;
+    const int rows = taps - 1;
+    const int total_tok = tokens + 1;
+    D3d12SelftestRow row;
+    row.type = "shortconv_fused";
+    row.n = C;
+    row.k = taps;
+    row.ncols = tokens;
+    const std::size_t state_count = static_cast<std::size_t>(rows) * C;
+    const std::size_t y1_count = static_cast<std::size_t>(tokens) * C;
+    const std::size_t y2_count = C;
+
+    ggml_init_params ip = {};
+    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx_in = ggml_init(ip);
+    ggml_context* ctx_g1 = ggml_init(ip);
+    ggml_context* ctx_g2 = ggml_init(ip);
+    if (!ctx_in || !ctx_g1 || !ctx_g2) {
+        row.error = "context allocation failed";
+        ggml_free(ctx_g2);
+        ggml_free(ctx_g1);
+        ggml_free(ctx_in);
+        return row;
+    }
+    ggml_tensor* state = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F32, rows, C, 1);
+    ggml_tensor* weight = ggml_new_tensor_2d(ctx_in, GGML_TYPE_F32, taps, C);
+    ggml_tensor* bx1_base = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F32, C, tokens, 1);
+    ggml_tensor* bx2_base = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F32, C, 1, 1);
+    ggml_backend_buffer_t inbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_in, &kHostBuft);
+    ggml_gallocr_t galloc1 = nullptr;
+    ggml_gallocr_t galloc2 = nullptr;
+    auto cleanup = [&] {
+        if (galloc2)
+            ggml_gallocr_free(galloc2);
+        if (galloc1)
+            ggml_gallocr_free(galloc1);
+        if (inbuf)
+            ggml_backend_buffer_free(inbuf);
+        ggml_free(ctx_g2);
+        ggml_free(ctx_g1);
+        ggml_free(ctx_in);
+    };
+    if (!inbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    std::mt19937 rng(20261216u + static_cast<unsigned>(taps * 131 + tokens));
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> state0(state_count), wf(static_cast<std::size_t>(taps) * C),
+        bx_all(static_cast<std::size_t>(total_tok) * C);
+    for (float& x : state0)
+        x = uni(rng);
+    for (float& x : wf)
+        x = uni(rng);
+    for (float& x : bx_all)
+        x = uni(rng);
+    ggml_backend_tensor_set(state, state0.data(), 0, state0.size() * sizeof(float));
+    ggml_backend_tensor_set(weight, wf.data(), 0, wf.size() * sizeof(float));
+    ggml_backend_tensor_set(bx1_base, bx_all.data(), 0, y1_count * sizeof(float));
+    ggml_backend_tensor_set(bx2_base, bx_all.data() + y1_count, 0, y2_count * sizeof(float));
+
+    // One production block in its own graph context: the CPY is expanded
+    // before SSM_CONV exists, as in build_conv_state.
+    const auto build_block = [&](ggml_context* gx, ggml_tensor* bx_base, int toks,
+                                 ggml_tensor** y_out, ggml_cgraph** graph_out) {
+        ggml_tensor* bx = ggml_transpose(gx, bx_base);
+        ggml_tensor* concat = ggml_concat(gx, state, bx, 0);
+        ggml_tensor* last = ggml_view_3d(gx, concat, rows, C, 1, concat->nb[1], concat->nb[2],
+                                         static_cast<std::size_t>(toks) * sizeof(float));
+        ggml_tensor* cpy = ggml_cpy(gx, last, state);
+        ggml_cgraph* graph = ggml_new_graph(gx);
+        ggml_build_forward_expand(graph, cpy);
+        *y_out = ggml_ssm_conv(gx, concat, weight);
+        ggml_build_forward_expand(graph, *y_out);
+        *graph_out = graph;
+    };
+    ggml_tensor* y1 = nullptr;
+    ggml_tensor* y2 = nullptr;
+    ggml_cgraph* graph1 = nullptr;
+    ggml_cgraph* graph2 = nullptr;
+    build_block(ctx_g1, bx1_base, tokens, &y1, &graph1);
+    build_block(ctx_g2, bx2_base, 1, &y2, &graph2);
+    galloc1 = ggml_gallocr_new(&kHostBuft);
+    galloc2 = ggml_gallocr_new(&kHostBuft);
+    if (!ggml_gallocr_alloc_graph(galloc1, graph1) || !ggml_gallocr_alloc_graph(galloc2, graph2)) {
+        row.error = "graph allocation failed";
+        cleanup();
+        return row;
+    }
+    const auto reset_state = [&] {
+        ggml_backend_tensor_set(state, state0.data(), 0, state0.size() * sizeof(float));
+    };
+    std::vector<float> got_y1(y1_count), got_y2(y2_count), got_mid(state_count),
+        got_final(state_count);
+    const auto run_chain = [&](bool capture, double* ms_out) {
+        reset_state();
+        double total_ms = 0.0;
+        if (ggml_backend_graph_compute(backend, graph1) != GGML_STATUS_SUCCESS)
+            return false;
+        total_ms += gpu().last_gpu_ms;
+        if (capture) {
+            ggml_backend_tensor_get(y1, got_y1.data(), 0, y1_count * sizeof(float));
+            ggml_backend_tensor_get(state, got_mid.data(), 0, state_count * sizeof(float));
+        }
+        if (ggml_backend_graph_compute(backend, graph2) != GGML_STATUS_SUCCESS)
+            return false;
+        total_ms += gpu().last_gpu_ms;
+        if (capture) {
+            ggml_backend_tensor_get(y2, got_y2.data(), 0, y2_count * sizeof(float));
+            ggml_backend_tensor_get(state, got_final.data(), 0, state_count * sizeof(float));
+        }
+        *ms_out = total_ms;
+        return true;
+    };
+    {
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] d3d12be: case shortconv_fused C=256 taps=%d T=%d+1 compute start\n",
+                      taps, tokens);
+        log_output(msg);
+    }
+    const std::size_t fused_before = gpu().shortconv_fused_seen;
+    int chains = 0;
+    double warm_ms = 0.0;
+    bool ok_chain = run_chain(false, &warm_ms);
+    if (ok_chain)
+        ++chains;
+    (void)warm_ms;
+    std::vector<double> ms;
+    for (int i = 0; i < kSelftestTimedRuns && ok_chain; ++i) {
+        double run_ms = 0.0;
+        ok_chain = run_chain(true, &run_ms);
+        if (ok_chain) {
+            ms.push_back(run_ms);
+            ++chains;
+        }
+    }
+    row.d3d12_ran = ok_chain;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+    row.gpu_ms = ms[ms.size() / 2];
+
+    // Sequential double reference over the virtual concat.
+    const auto concat_at = [&](int ci, int ch) -> double {
+        return ci < rows
+                   ? static_cast<double>(state0[static_cast<std::size_t>(ch) * rows + ci])
+                   : static_cast<double>(bx_all[static_cast<std::size_t>(ci - rows) * C + ch]);
+    };
+    std::vector<double> ref_y(static_cast<std::size_t>(total_tok) * C), ref_mid(state_count),
+        ref_final(state_count);
+    for (int t = 0; t < total_tok; ++t) {
+        for (int ch = 0; ch < C; ++ch) {
+            double sum = 0.0;
+            for (int k = 0; k < taps; ++k)
+                sum += static_cast<double>(wf[static_cast<std::size_t>(ch) * taps + k]) *
+                       concat_at(t + k, ch);
+            ref_y[static_cast<std::size_t>(t) * C + ch] = sum;
+        }
+    }
+    for (int ch = 0; ch < C; ++ch) {
+        for (int s = 0; s < rows; ++s) {
+            ref_mid[static_cast<std::size_t>(ch) * rows + s] = concat_at(tokens + s, ch);
+            ref_final[static_cast<std::size_t>(ch) * rows + s] = concat_at(total_tok + s, ch);
+        }
+    }
+    bool fin1 = true, fin2 = true, finm = true, finf = true;
+    long bad1 = -1, bad2 = -1, badm = -1, badf = -1;
+    const double rel1 = gdn_compare_segment(ref_y.data(), got_y1.data(), y1_count, &fin1, &bad1);
+    const double rel2 =
+        gdn_compare_segment(ref_y.data() + y1_count, got_y2.data(), y2_count, &fin2, &bad2);
+    const double relm =
+        gdn_compare_segment(ref_mid.data(), got_mid.data(), state_count, &finm, &badm);
+    const double relf =
+        gdn_compare_segment(ref_final.data(), got_final.data(), state_count, &finf, &badf);
+    const bool finite = fin1 && fin2 && finm && finf;
+    row.rel_err = std::max(std::max(rel1, rel2), std::max(relm, relf));
+    const std::size_t fused_delta = gpu().shortconv_fused_seen - fused_before;
+    const bool engaged = fused_delta == static_cast<std::size_t>(2 * chains);
+    row.ok = finite && engaged && row.rel_err <= kShortconvFusedRelTol;
+    {
+        char msg[512];
+        std::snprintf(msg, sizeof(msg),
+                      "shortconv_fused diag: taps=%d T=%d rel_y1=%.3g rel_y2=%.3g rel_mid=%.3g "
+                      "rel_final=%.3g fused_delta=%zu chains=%d bad_y1=%ld bad_y2=%ld "
+                      "bad_mid=%ld bad_final=%ld",
+                      taps, tokens, rel1, rel2, relm, relf, fused_delta, chains, bad1, bad2, badm,
+                      badf);
+        log_output(std::string("[xllama] d3d12be: ") + msg + "\n");
+    }
+    if (!row.ok)
+        row.error = !finite    ? "non-finite shortconv_fused output or reference"
+                    : !engaged ? "shortconv fused prescan did not engage on every block"
+                               : "mismatch vs sequential CPU shortconv reference";
+    cleanup();
+    return row;
+}
+
 // ROPE mode VISION (24) at the tower shape: ne0 = d_head = 64, 12 heads,
 // 1024 patches, n_dims = 32, sections 16/16/16/16, freq_base 10000 -- the
 // qwen3vl.cpp:104-109 call (n_ctx_orig 32768, freq_scale/attn_factor 1).
@@ -11423,6 +11646,17 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             out->push_back(run_gdn_decode_case(backend, 2));
         if (include("gdn_decode_chain", 128, 16, 264))
             out->push_back(run_gdn_decode_chain_case(backend));
+    }
+    // Fused shortconv (elem 12/13): only behind the fused PSOs, mirroring
+    // the production gate (knob + kv_ops_ready + ssmconv at init). The bare
+    // "shortconv_fused" token selects all six taps/T rows.
+    if (gpu().shortconv_fused_ready && gpu().kv_ops_ready && gpu().ssmconv_ready) {
+        for (const int taps : {3, 4}) {
+            for (const int toks : {1, 2, 304}) {
+                if (include("shortconv_fused", 256, taps, toks))
+                    out->push_back(run_shortconv_fused_case(backend, taps, toks));
+            }
+        }
     }
     if (gpu().rope_vision_ready && include("rope_vision"))
         out->push_back(run_rope_vision_case(backend));
