@@ -903,7 +903,9 @@ bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, 
             (tok == "rmsnorm" && type.rfind("rmsnorm", 0) == 0) ||
             (tok == "scale" && type.rfind("scale", 0) == 0) ||
             (tok == "fill" && type.rfind("fill", 0) == 0) ||
-            (tok == "bcast" && type.rfind("bcast", 0) == 0) || (tok == "add" && type == "add_f32"))
+            (tok == "bcast" && type.rfind("bcast", 0) == 0) ||
+            (tok == "add" && type == "add_f32") ||
+            (tok == "gdn_decode" && type.rfind("gdn_decode", 0) == 0))
             return true;
         // type:n:k:ncols
         const auto p1 = tok.find(':');
@@ -1490,7 +1492,8 @@ struct Gpu {
     D3D12_GPU_VIRTUAL_ADDRESS gdn_scratch_va = 0;
     bool gdn_prefill = false, gdn_prefill_ready = false;
     ComPtr<ID3D12PipelineState> pso_gdn_prefill_v2;
-    bool gdn_prefill_v2 = false, gdn_prefill_v2_ready = false;   // d3d12-gdn-v2.txt
+    bool gdn_prefill_v2 = false, gdn_prefill_v2_ready = false; // d3d12-gdn-v2.txt
+    bool gdn_decode = false; // d3d12-gdn-decode.txt opt-out: T == 1 via the v2 PSO
     int gdn_k_param = -1, gdn_g_param = -1, gdn_beta_param = -1; // t2/t3/t4 root indices
     bool flash_attn = false, fa_ready = false;
     bool fa_d128 = true; // d3d12-fa-d128.txt = 0 disables the 3B d=128 FA
@@ -2211,6 +2214,9 @@ bool init_gpu(Gpu& g) {
     if (g.gdn_prefill_v2)
         g.gdn_prefill = true;
         #endif
+    // T == 1 decode through the v2 chunkwise PSO (the gate additionally
+    // requires gdn_prefill_v2_ready; "0" keeps decode on the CPU).
+    g.gdn_decode = !knob_opt_out("d3d12-gdn-decode.txt");
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.gemm_v2 = !knob_opt_out("d3d12-gemm-v2.txt");
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
@@ -2253,6 +2259,7 @@ bool init_gpu(Gpu& g) {
         g.kv_ops = false;
         g.gdn_prefill = false;
         g.gdn_prefill_v2 = false;
+        g.gdn_decode = false;
         err.clear();
         g.root = make_root_sig(g.device.Get(), g.rope, false, false, &err);
     }
@@ -3247,12 +3254,13 @@ bool init_gpu(Gpu& g) {
             g.gdn_prefill = false;
             g.gdn_prefill_v2 = false;
             g.gdn_prefill_v2_ready = false;
+            g.gdn_decode = false;
         }
     }
     log_output(std::string("[xllama] d3d12: gdn_prefill=") + (g.gdn_prefill ? "1" : "0") +
-               " ready=" + (g.gdn_prefill_ready ? "1" : "0") +
-               " v2=" + (g.gdn_prefill_v2 ? "1" : "0") +
-               " v2ready=" + (g.gdn_prefill_v2_ready ? "1" : "0") + "\n");
+               " ready=" + (g.gdn_prefill_ready ? "1" : "0") + " v2=" +
+               (g.gdn_prefill_v2 ? "1" : "0") + " v2ready=" + (g.gdn_prefill_v2_ready ? "1" : "0") +
+               " decode=" + (g.gdn_decode ? "1" : "0") + "\n");
         #endif
     if (SUCCEEDED(g.queue->GetTimestampFrequency(&g.ts_freq)) && g.ts_freq > 0) {
         for (int i = 0; i < 2; ++i) {
@@ -4202,7 +4210,9 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
         k.op = "ssm_conv";
         k.threads = kD3d12SsmConvThreads;
     } else if (node->op == GGML_OP_GATED_DELTA_NET) {
-        k.op = "gdn_prefill";
+        // dst ne[2] is always 1; the token count is v's ne[2]. Label T == 1
+        // dispatches gdn_decode so the profile separates them from prefill.
+        k.op = (node->src[2] && node->src[2]->ne[2] == 1) ? "gdn_decode" : "gdn_prefill";
         k.threads = (gpu().gdn_prefill_v2 && gpu().gdn_prefill_v2_ready) ? kD3d12GdnPrefillV2Threads
                                                                          : kD3d12GdnPrefillThreads;
     } else if (node->op == GGML_OP_SOFT_MAX) {
@@ -7629,7 +7639,10 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         return ok;
     }
     case GGML_OP_GATED_DELTA_NET: {
-        // PREFILL only (the decode T == 1 recurrence is a separate kernel).
+        // PREFILL, plus decode T == 1 through the v2 chunkwise kernel: with
+        // clen == 1 its phases degenerate exactly to the single-token
+        // recurrence (A == 0, trivial solve; same PSO/binds/dispatch as
+        // prefill, no new kernel).
         // Shape contract from ggml_gated_delta_net + the CPU reference in
         // ggml-cpu ops.cpp: scalar gate (g->ne[0] == 1), K == 1 snapshot,
         // S_k == S_v == 128 (the shader is compiled for 128), Hk divides Hv
@@ -7663,9 +7676,14 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                               state->ne[3] == n_seq &&
                               (!state->buffer || state->buffer->buft == &kHostBuft ||
                                state->buffer->buft == &kKvBuft);
+        // T > 1 keeps the prefill admission unchanged; T == 1 is admitted
+        // only on the v2 PSO behind its own opt-out knob (v1 is not audited
+        // for T == 1, so decode stays on the CPU without a ready v2).
+        const bool tok_ok = n_tok > 1 || (n_tok == 1 && gpu().gdn_decode && gpu().gdn_prefill_v2 &&
+                                          gpu().gdn_prefill_v2_ready);
         const bool ok = op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && ours(op) &&
-                        static_cast<std::int32_t>(op->op_params[0]) == 1 && n_tok > 1 &&
-                        s_v == 128 && q->ne[0] == 128 && k->ne[0] == 128 && h_v > 0 && h_k > 0 &&
+                        static_cast<std::int32_t>(op->op_params[0]) == 1 && tok_ok && s_v == 128 &&
+                        q->ne[0] == 128 && k->ne[0] == 128 && h_v > 0 && h_k > 0 &&
                         h_v % h_k == 0 && k->ne[1] == h_k && n_seq >= 1 && h_v * n_seq <= 64 &&
                         view_ok(q, h_k) && view_ok(k, h_k) && view_ok(v, h_v) &&
                         gt->type == GGML_TYPE_F32 && ggml_is_contiguous(gt) && gt->ne[0] == 1 &&
@@ -9576,6 +9594,431 @@ D3d12SelftestRow run_gdn_prefill_case(ggml_backend_t backend) {
     return row;
 }
 
+// Sequential CPU recurrence in double over contiguous [S, H, T, B] inputs
+// (flat index ((b * T + t) * H + head) * S + i, gate ((b * T + t) * H + head))
+// and the stored-transposed state [S, S, H, B] (flat ((b * H + head) * S + j) *
+// S + i holds math S[i][j] at stored row j). Shared by the gdn_decode cases
+// below; the prefill case above keeps its own inline copy.
+void gdn_sequential_reference(int S, int H, int T, int B, const float* qf, const float* kf,
+                              const float* vf, const float* gf, const float* bf,
+                              const float* state0, std::vector<double>* ref_scores,
+                              std::vector<double>* ref_state) {
+    const double scale = 1.0 / std::sqrt(static_cast<double>(S));
+    if (ref_scores)
+        ref_scores->assign(static_cast<std::size_t>(S) * H * T * B, 0.0);
+    ref_state->assign(static_cast<std::size_t>(S) * S * H * B, 0.0);
+    std::vector<double> m(static_cast<std::size_t>(S) * S), delta(S);
+    for (int b = 0; b < B; ++b) {
+        for (int head = 0; head < H; ++head) {
+            const std::size_t state_slice =
+                (static_cast<std::size_t>(b) * H + head) * static_cast<std::size_t>(S) * S;
+            for (int j = 0; j < S; ++j)
+                for (int i = 0; i < S; ++i)
+                    m[static_cast<std::size_t>(j) * S + i] =
+                        state0[state_slice + static_cast<std::size_t>(j) * S + i];
+            for (int t = 0; t < T; ++t) {
+                const std::size_t base = ((static_cast<std::size_t>(b) * T + t) * H + head) *
+                                         static_cast<std::size_t>(S);
+                const std::size_t gb = (static_cast<std::size_t>(b) * T + t) * H + head;
+                const double gamma = std::exp(static_cast<double>(gf[gb]));
+                const double beta = static_cast<double>(bf[gb]);
+                const float* kp = kf + base;
+                const float* vp = vf + base;
+                const float* qp = qf + base;
+                for (double& x : m)
+                    x *= gamma;
+                for (int j = 0; j < S; ++j) {
+                    double dot = 0.0;
+                    for (int i = 0; i < S; ++i)
+                        dot += m[static_cast<std::size_t>(j) * S + i] * kp[i];
+                    delta[j] = beta * (static_cast<double>(vp[j]) - dot);
+                }
+                for (int j = 0; j < S; ++j)
+                    for (int i = 0; i < S; ++i)
+                        m[static_cast<std::size_t>(j) * S + i] += delta[j] * kp[i];
+                for (int j = 0; j < S; ++j) {
+                    double dot = 0.0;
+                    for (int i = 0; i < S; ++i)
+                        dot += m[static_cast<std::size_t>(j) * S + i] * qp[i];
+                    if (ref_scores)
+                        (*ref_scores)[base + j] = dot * scale;
+                }
+            }
+            for (int j = 0; j < S; ++j)
+                for (int i = 0; i < S; ++i)
+                    (*ref_state)[state_slice + static_cast<std::size_t>(j) * S + i] =
+                        m[static_cast<std::size_t>(j) * S + i];
+        }
+    }
+}
+
+// rel = max|ref - got| / max|ref| over one segment; also reports finiteness
+// and the first index past 1e-3 * (1 + |ref|), segment-relative.
+double gdn_compare_segment(const double* ref, const float* got, std::size_t count, bool* finite,
+                           long* first_bad) {
+    double max_ref = 0.0, max_diff = 0.0;
+    *finite = true;
+    *first_bad = -1;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double gv = static_cast<double>(got[i]);
+        if (!std::isfinite(ref[i]) || !std::isfinite(gv))
+            *finite = false;
+        if (*first_bad < 0 &&
+            (!std::isfinite(gv) || std::fabs(ref[i] - gv) > 1e-3 * (1.0 + std::fabs(ref[i]))))
+            *first_bad = static_cast<long>(i);
+        max_ref = std::max(max_ref, std::fabs(ref[i]));
+        max_diff = std::max(max_diff, std::fabs(ref[i] - gv));
+    }
+    return max_ref > 0.0 ? max_diff / max_ref : max_diff;
+}
+
+// GDN decode case (elem 21, v2 chunkwise at clen == 1): model dims S=128,
+// Hv=Hk=16, T=1, K=1, scalar gate. Same stable regime as the prefill case
+// (keys scaled by 1/sqrt(S), g in (-0.04, 0), beta in (0.05, 0.95)); the
+// reference is the single sequential double step, comparing the scores and
+// the dst snapshot slot 0 (the transposed final state) separately. B=1 is
+// the production decode shape; B=2 runs a distinct state per sequence so a
+// hard-coded seq offset cannot pass. The kernel updates the state in
+// place, so the timed runs reset it from the initial host copy (as the
+// prefill case does); the last timed run's output is compared.
+D3d12SelftestRow run_gdn_decode_case(ggml_backend_t backend, int B) {
+    constexpr int S = 128, H = 16, T = 1;
+    constexpr double kGdnDecodeRelTol = 1e-4;
+    D3d12SelftestRow row;
+    row.type = B == 1 ? "gdn_decode" : "gdn_decode_b2";
+    row.n = S;
+    row.k = H;
+    row.ncols = T;
+    const std::size_t qkv_count = static_cast<std::size_t>(S) * H * T * B;
+    const std::size_t gate_count = static_cast<std::size_t>(H) * T * B;
+    const std::size_t state_count = static_cast<std::size_t>(S) * S * H * B;
+    const std::size_t total_count = qkv_count + state_count;
+
+    ggml_init_params ip = {};
+    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx_in = ggml_init(ip);
+    ggml_context* ctx_g = ggml_init(ip);
+    if (!ctx_in || !ctx_g) {
+        row.error = "context allocation failed";
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+        return row;
+    }
+    ggml_tensor* q = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, T, B);
+    ggml_tensor* k = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, T, B);
+    ggml_tensor* v = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, T, B);
+    ggml_tensor* g = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, 1, H, T, B);
+    ggml_tensor* beta = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, 1, H, T, B);
+    ggml_tensor* state = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, S, H, B);
+    ggml_backend_buffer_t inbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_in, &kHostBuft);
+    ggml_gallocr_t galloc = nullptr;
+    auto cleanup = [&] {
+        if (galloc)
+            ggml_gallocr_free(galloc);
+        if (inbuf)
+            ggml_backend_buffer_free(inbuf);
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+    };
+    if (!inbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    std::mt19937 rng(20261214u + static_cast<unsigned>(B));
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> qf(qkv_count), kf(qkv_count), vf(qkv_count), state0(state_count);
+    for (float& x : qf)
+        x = uni(rng);
+    for (float& x : kf)
+        x = uni(rng);
+    for (float& x : vf)
+        x = uni(rng);
+    for (float& x : state0)
+        x = 0.25f * uni(rng);
+    const float kscale = 1.0f / std::sqrt(static_cast<float>(S));
+    for (float& x : kf)
+        x *= kscale;
+    std::vector<float> gf(gate_count), bf(gate_count);
+    for (float& x : gf)
+        x = 0.04f * uni(rng) - 0.04f; // exp(g) in (0.92, 1)
+    for (float& x : bf)
+        x = 0.05f + 0.45f * (uni(rng) + 1.0f); // beta in (0.05, 0.95)
+    ggml_backend_tensor_set(q, qf.data(), 0, qf.size() * sizeof(float));
+    ggml_backend_tensor_set(k, kf.data(), 0, kf.size() * sizeof(float));
+    ggml_backend_tensor_set(v, vf.data(), 0, vf.size() * sizeof(float));
+    ggml_backend_tensor_set(g, gf.data(), 0, gf.size() * sizeof(float));
+    ggml_backend_tensor_set(beta, bf.data(), 0, bf.size() * sizeof(float));
+    ggml_backend_tensor_set(state, state0.data(), 0, state0.size() * sizeof(float));
+
+    ggml_tensor* y = ggml_gated_delta_net(ctx_g, q, k, v, g, beta, state, 1);
+    ggml_cgraph* gf_graph = ggml_new_graph(ctx_g);
+    ggml_build_forward_expand(gf_graph, y);
+    galloc = ggml_gallocr_new(&kHostBuft);
+    if (!ggml_gallocr_alloc_graph(galloc, gf_graph)) {
+        row.error = "graph allocation failed";
+        cleanup();
+        return row;
+    }
+    const auto reset_state = [&] {
+        ggml_backend_tensor_set(state, state0.data(), 0, state0.size() * sizeof(float));
+    };
+    {
+        char msg[128];
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] d3d12be: case %s S=128 H=16 T=1 B=%d compute start\n",
+                      row.type.c_str(), B);
+        log_output(msg);
+    }
+    ggml_status st = ggml_backend_graph_compute(backend, gf_graph); // warm-up
+    std::vector<double> ms;
+    for (int i = 0; i < kSelftestTimedRuns && st == GGML_STATUS_SUCCESS; ++i) {
+        reset_state();
+        st = ggml_backend_graph_compute(backend, gf_graph);
+        ms.push_back(gpu().last_gpu_ms);
+    }
+    row.d3d12_ran = st == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+    row.gpu_ms = ms[ms.size() / 2];
+    std::vector<float> got(total_count);
+    ggml_backend_tensor_get(y, got.data(), 0, total_count * sizeof(float));
+
+    std::vector<double> ref_scores, ref_state;
+    gdn_sequential_reference(S, H, T, B, qf.data(), kf.data(), vf.data(), gf.data(), bf.data(),
+                             state0.data(), &ref_scores, &ref_state);
+    bool finite_a = true, finite_s = true;
+    long first_bad_a = -1, first_bad_s = -1;
+    const double rel_a =
+        gdn_compare_segment(ref_scores.data(), got.data(), qkv_count, &finite_a, &first_bad_a);
+    const double rel_s = gdn_compare_segment(ref_state.data(), got.data() + qkv_count, state_count,
+                                             &finite_s, &first_bad_s);
+    row.rel_err = std::max(rel_a, rel_s);
+    row.ok = finite_a && finite_s && row.rel_err <= kGdnDecodeRelTol;
+    {
+        char msg[384];
+        std::snprintf(msg, sizeof(msg),
+                      "%s diag: rel_a=%.3g rel_s=%.3g first_bad_a=%ld first_bad_s=%ld B=%d",
+                      row.type.c_str(), rel_a, rel_s, first_bad_a, first_bad_s, B);
+        log_output(std::string("[xllama] d3d12be: ") + msg + "\n");
+    }
+    if (!row.ok)
+        row.error = !finite_a || !finite_s ? "non-finite gdn_decode output or reference"
+                                           : "mismatch vs sequential CPU gated_delta_net reference";
+    cleanup();
+    return row;
+}
+
+// GDN chaining case (elem 21): a T=256 prefill graph (v2) followed by 8
+// single-token decode graphs over the SAME state tensor, vs the sequential
+// double reference over all 264 steps. This is the prefill -> decode state
+// layout compatibility gate: the state the chunkwise prefill leaves in
+// place must be exactly what the T=1 steps read (and vice versa for the
+// next ubatch). Scores of both phases and both snapshots (after prefill
+// and after the last decode step) are compared; ncols encodes the total
+// chronological step count (256 + 8). gpu_ms is the median total chain
+// time (9 graph computes summed per run).
+D3d12SelftestRow run_gdn_decode_chain_case(ggml_backend_t backend) {
+    constexpr int S = 128, H = 16, TP = 256, TSTEP = 8;
+    constexpr int TTOT = TP + TSTEP;
+    constexpr double kGdnDecodeChainRelTol = 1e-4;
+    D3d12SelftestRow row;
+    row.type = "gdn_decode_chain";
+    row.n = S;
+    row.k = H;
+    row.ncols = TTOT;
+    const std::size_t step_count = static_cast<std::size_t>(S) * H;
+    const std::size_t gate_step = static_cast<std::size_t>(H);
+    const std::size_t attn_pref = step_count * TP;
+    const std::size_t attn_tot = step_count * TTOT;
+    const std::size_t state_count = static_cast<std::size_t>(S) * S * H;
+    const std::size_t total_pref = attn_pref + state_count;
+    const std::size_t total_dec = step_count + state_count;
+
+    ggml_init_params ip = {};
+    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx_in = ggml_init(ip);
+    ggml_context* ctx_gp = ggml_init(ip);
+    ggml_context* ctx_gd = ggml_init(ip);
+    if (!ctx_in || !ctx_gp || !ctx_gd) {
+        row.error = "context allocation failed";
+        ggml_free(ctx_gd);
+        ggml_free(ctx_gp);
+        ggml_free(ctx_in);
+        return row;
+    }
+    ggml_tensor* qp = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, TP, 1);
+    ggml_tensor* kp = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, TP, 1);
+    ggml_tensor* vp = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, TP, 1);
+    ggml_tensor* gp = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, 1, H, TP, 1);
+    ggml_tensor* bp = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, 1, H, TP, 1);
+    ggml_tensor* qd = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, 1, 1);
+    ggml_tensor* kd = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, 1, 1);
+    ggml_tensor* vd = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, H, 1, 1);
+    ggml_tensor* gd = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, 1, H, 1, 1);
+    ggml_tensor* bd = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, 1, H, 1, 1);
+    ggml_tensor* state = ggml_new_tensor_4d(ctx_in, GGML_TYPE_F32, S, S, H, 1);
+    ggml_backend_buffer_t inbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_in, &kHostBuft);
+    ggml_gallocr_t gallocp = nullptr;
+    ggml_gallocr_t gallocd = nullptr;
+    auto cleanup = [&] {
+        if (gallocd)
+            ggml_gallocr_free(gallocd);
+        if (gallocp)
+            ggml_gallocr_free(gallocp);
+        if (inbuf)
+            ggml_backend_buffer_free(inbuf);
+        ggml_free(ctx_gd);
+        ggml_free(ctx_gp);
+        ggml_free(ctx_in);
+    };
+    if (!inbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    // One host stream of TTOT steps in (t * H + head) * S layout: the first
+    // TP steps are the prefill tensor, each later step is staged into the
+    // shared T=1 decode tensors before its compute.
+    std::mt19937 rng(20261215u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> q_all(attn_tot), k_all(attn_tot), v_all(attn_tot), state0(state_count);
+    for (float& x : q_all)
+        x = uni(rng);
+    for (float& x : k_all)
+        x = uni(rng);
+    for (float& x : v_all)
+        x = uni(rng);
+    for (float& x : state0)
+        x = 0.25f * uni(rng);
+    const float kscale = 1.0f / std::sqrt(static_cast<float>(S));
+    for (float& x : k_all)
+        x *= kscale;
+    std::vector<float> g_all(gate_step * TTOT), b_all(gate_step * TTOT);
+    for (float& x : g_all)
+        x = 0.04f * uni(rng) - 0.04f;
+    for (float& x : b_all)
+        x = 0.05f + 0.45f * (uni(rng) + 1.0f);
+    ggml_backend_tensor_set(qp, q_all.data(), 0, attn_pref * sizeof(float));
+    ggml_backend_tensor_set(kp, k_all.data(), 0, attn_pref * sizeof(float));
+    ggml_backend_tensor_set(vp, v_all.data(), 0, attn_pref * sizeof(float));
+    ggml_backend_tensor_set(gp, g_all.data(), 0, gate_step * TP * sizeof(float));
+    ggml_backend_tensor_set(bp, b_all.data(), 0, gate_step * TP * sizeof(float));
+    ggml_backend_tensor_set(state, state0.data(), 0, state0.size() * sizeof(float));
+
+    ggml_tensor* yp = ggml_gated_delta_net(ctx_gp, qp, kp, vp, gp, bp, state, 1);
+    ggml_cgraph* graphp = ggml_new_graph(ctx_gp);
+    ggml_build_forward_expand(graphp, yp);
+    ggml_tensor* yd = ggml_gated_delta_net(ctx_gd, qd, kd, vd, gd, bd, state, 1);
+    ggml_cgraph* graphd = ggml_new_graph(ctx_gd);
+    ggml_build_forward_expand(graphd, yd);
+    gallocp = ggml_gallocr_new(&kHostBuft);
+    gallocd = ggml_gallocr_new(&kHostBuft);
+    if (!ggml_gallocr_alloc_graph(gallocp, graphp) || !ggml_gallocr_alloc_graph(gallocd, graphd)) {
+        row.error = "graph allocation failed";
+        cleanup();
+        return row;
+    }
+    const auto reset_state = [&] {
+        ggml_backend_tensor_set(state, state0.data(), 0, state0.size() * sizeof(float));
+    };
+    std::vector<float> got_scores(attn_tot), got_snap_pref(state_count),
+        got_snap_final(state_count);
+    const auto run_chain = [&](bool capture, double* ms_out) {
+        reset_state();
+        double total_ms = 0.0;
+        if (ggml_backend_graph_compute(backend, graphp) != GGML_STATUS_SUCCESS)
+            return false;
+        total_ms += gpu().last_gpu_ms;
+        if (capture) {
+            std::vector<float> buf(total_pref);
+            ggml_backend_tensor_get(yp, buf.data(), 0, total_pref * sizeof(float));
+            std::memcpy(got_scores.data(), buf.data(), attn_pref * sizeof(float));
+            std::memcpy(got_snap_pref.data(), buf.data() + attn_pref, state_count * sizeof(float));
+        }
+        for (int s = 0; s < TSTEP; ++s) {
+            const std::size_t off = static_cast<std::size_t>(TP + s) * step_count;
+            const std::size_t goff = static_cast<std::size_t>(TP + s) * gate_step;
+            ggml_backend_tensor_set(qd, q_all.data() + off, 0, step_count * sizeof(float));
+            ggml_backend_tensor_set(kd, k_all.data() + off, 0, step_count * sizeof(float));
+            ggml_backend_tensor_set(vd, v_all.data() + off, 0, step_count * sizeof(float));
+            ggml_backend_tensor_set(gd, g_all.data() + goff, 0, gate_step * sizeof(float));
+            ggml_backend_tensor_set(bd, b_all.data() + goff, 0, gate_step * sizeof(float));
+            if (ggml_backend_graph_compute(backend, graphd) != GGML_STATUS_SUCCESS)
+                return false;
+            total_ms += gpu().last_gpu_ms;
+            if (capture) {
+                std::vector<float> buf(total_dec);
+                ggml_backend_tensor_get(yd, buf.data(), 0, total_dec * sizeof(float));
+                std::memcpy(got_scores.data() + off, buf.data(), step_count * sizeof(float));
+                std::memcpy(got_snap_final.data(), buf.data() + step_count,
+                            state_count * sizeof(float));
+            }
+        }
+        *ms_out = total_ms;
+        return true;
+    };
+    log_output("[xllama] d3d12be: case gdn_decode_chain S=128 H=16 T=256+8 compute start\n");
+    double warm_ms = 0.0;
+    const bool warm_ok = run_chain(false, &warm_ms); // warm-up
+    (void)warm_ms;
+    std::vector<double> ms;
+    bool ok_chain = warm_ok;
+    for (int i = 0; i < kSelftestTimedRuns && ok_chain; ++i) {
+        double run_ms = 0.0;
+        ok_chain = run_chain(true, &run_ms);
+        if (ok_chain)
+            ms.push_back(run_ms);
+    }
+    row.d3d12_ran = ok_chain;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+    row.gpu_ms = ms[ms.size() / 2];
+
+    std::vector<double> ref_scores, ref_state_tot, ref_state_pref;
+    gdn_sequential_reference(S, H, TTOT, 1, q_all.data(), k_all.data(), v_all.data(), g_all.data(),
+                             b_all.data(), state0.data(), &ref_scores, &ref_state_tot);
+    gdn_sequential_reference(S, H, TP, 1, q_all.data(), k_all.data(), v_all.data(), g_all.data(),
+                             b_all.data(), state0.data(), nullptr, &ref_state_pref);
+    bool fin_p = true, fin_d = true, fin_sp = true, fin_sf = true;
+    long bad_p = -1, bad_d = -1, bad_sp = -1, bad_sf = -1;
+    const double rel_p =
+        gdn_compare_segment(ref_scores.data(), got_scores.data(), attn_pref, &fin_p, &bad_p);
+    const double rel_d =
+        gdn_compare_segment(ref_scores.data() + attn_pref, got_scores.data() + attn_pref,
+                            attn_tot - attn_pref, &fin_d, &bad_d);
+    const double rel_sp = gdn_compare_segment(ref_state_pref.data(), got_snap_pref.data(),
+                                              state_count, &fin_sp, &bad_sp);
+    const double rel_sf = gdn_compare_segment(ref_state_tot.data(), got_snap_final.data(),
+                                              state_count, &fin_sf, &bad_sf);
+    const bool finite = fin_p && fin_d && fin_sp && fin_sf;
+    row.rel_err = std::max(std::max(rel_p, rel_d), std::max(rel_sp, rel_sf));
+    row.ok = finite && row.rel_err <= kGdnDecodeChainRelTol;
+    {
+        char msg[512];
+        std::snprintf(msg, sizeof(msg),
+                      "gdn_decode_chain diag: rel_pref=%.3g rel_dec=%.3g rel_snap_pref=%.3g "
+                      "rel_snap_final=%.3g bad_pref=%ld bad_dec=%ld bad_sp=%ld bad_sf=%ld",
+                      rel_p, rel_d, rel_sp, rel_sf, bad_p, bad_d, bad_sp, bad_sf);
+        log_output(std::string("[xllama] d3d12be: ") + msg + "\n");
+    }
+    if (!row.ok)
+        row.error = !finite ? "non-finite gdn_decode_chain output or reference"
+                            : "mismatch vs sequential CPU gated_delta_net reference (264 steps)";
+    cleanup();
+    return row;
+}
+
 // ROPE mode VISION (24) at the tower shape: ne0 = d_head = 64, 12 heads,
 // 1024 patches, n_dims = 32, sections 16/16/16/16, freq_base 10000 -- the
 // qwen3vl.cpp:104-109 call (n_ctx_orig 32768, freq_scale/attn_factor 1).
@@ -10969,6 +11412,18 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     }
     if (gpu().gdn_prefill_ready && include("gdn_prefill"))
         out->push_back(run_gdn_prefill_case(backend));
+    // GDN decode (elem 21 v2 at T == 1): only behind the decode knob and a
+    // ready v2 PSO, mirroring the production gate. The bare "gdn_decode"
+    // cases token selects all three rows via the matcher prefix rule.
+    if (gpu().gdn_prefill_ready && gpu().gdn_decode && gpu().gdn_prefill_v2 &&
+        gpu().gdn_prefill_v2_ready) {
+        if (include("gdn_decode", 128, 16, 1))
+            out->push_back(run_gdn_decode_case(backend, 1));
+        if (include("gdn_decode_b2", 128, 16, 1))
+            out->push_back(run_gdn_decode_case(backend, 2));
+        if (include("gdn_decode_chain", 128, 16, 264))
+            out->push_back(run_gdn_decode_chain_case(backend));
+    }
     if (gpu().rope_vision_ready && include("rope_vision"))
         out->push_back(run_rope_vision_case(backend));
     // LM ROPE (dk=256, 8 Q heads): mode 8 chunked sections at 64/304 tokens,

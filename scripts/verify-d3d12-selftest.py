@@ -91,6 +91,14 @@ EXTRA = MINISTRAL | PREFILL | {
     # the PSO ready. Encodes n=S, k=Hv, ncols=T (run_gdn_prefill_case in
     # ggml_d3d12.cpp). Optional: receipts without the knob stay valid.
     ("gdn_prefill", 128, 16, 256),
+    # GDN decode cases (elem 21 v2 at T=1), emitted only with
+    # d3d12-gdn-decode.txt on and the v2 PSO ready. Encode n=S, k=Hv,
+    # ncols=T: B=1 production shape, B=2 distinct state per sequence, and
+    # the chaining case (256 prefill steps + 8 decode steps = 264) over one
+    # shared state tensor. Optional like gdn_prefill.
+    ("gdn_decode", 128, 16, 1),
+    ("gdn_decode_b2", 128, 16, 1),
+    ("gdn_decode_chain", 128, 16, 264),
     # dk=256 FA (VisionPsy2 LM attention): encodes n=dk, k=n_head,
     # ncols=tokens with n_kv == n_tokens and a causal mask, per the case
     # contract in ggml_d3d12.cpp. Optional like the other vision rows.
@@ -302,6 +310,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
             if typ in DECODE:
                 tolerance = 1e-5
             elif typ in ("q8_0", "f16", "flash_attn", "flash_attn_d256", "gdn_prefill",
+                         "gdn_decode", "gdn_decode_b2", "gdn_decode_chain",
                          "softplus", "sigmoid", "scale", "scale_gdn", "rope_vision",
                          "rope_mrope", "rope_imrope", "f16_swapped", "flash_attn_tower",
                          "rmsnorm", "rmsnorm_strided", "rmsnorm_strided_unfused"):
