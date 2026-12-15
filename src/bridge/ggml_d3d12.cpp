@@ -9678,6 +9678,11 @@ D3d12SelftestRow run_rmsnorm_case(ggml_backend_t backend, const char* type, int 
         ggml_backend_tensor_set(w, wv.data(), 0, wv.size() * sizeof(float));
     ggml_cgraph* graph = ggml_new_graph(ctx.get());
     ggml_build_forward_expand(graph, y);
+    {
+        char msg[128];
+        std::snprintf(msg, sizeof(msg), "[xllama] d3d12be: case %s compute start\n", type);
+        log_output(msg);
+    }
     row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
     if (!row.d3d12_ran) {
         row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
@@ -10016,12 +10021,18 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     // shape (prefill and T=1 decode), the strided unfused generic dispatch,
     // and the GDN-like 4D view. All behind the same rmsnorm PSO/elem bit0
     // the production gate uses; no extra knob.
-    if (gpu().rmsnorm_ready && (gpu().elem_mask & 1u) != 0 && include("rmsnorm")) {
-        out->push_back(run_rmsnorm_case(backend, "rmsnorm", 256, 8, 304, 0, true));
-        out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 256, 8, 304, 1, true));
-        out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 256, 8, 1, 1, true));
-        out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided_unfused", 256, 8, 304, 1, false));
-        out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 128, 16, 64, 2, false));
+    if (gpu().rmsnorm_ready && (gpu().elem_mask & 1u) != 0) {
+        if (include("rmsnorm", 256, 8, 304))
+            out->push_back(run_rmsnorm_case(backend, "rmsnorm", 256, 8, 304, 0, true));
+        if (include("rmsnorm_strided", 256, 8, 304))
+            out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 256, 8, 304, 1, true));
+        if (include("rmsnorm_strided", 256, 8, 1))
+            out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 256, 8, 1, 1, true));
+        if (include("rmsnorm_strided_unfused", 256, 8, 304))
+            out->push_back(
+                run_rmsnorm_case(backend, "rmsnorm_strided_unfused", 256, 8, 304, 1, false));
+        if (include("rmsnorm_strided", 128, 16, 64))
+            out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 128, 16, 64, 2, false));
     }
     if (!no_filter && out->empty())
         log_output("[xllama] d3d12be: no cases matched d3d12-selftest-cases.txt\n");

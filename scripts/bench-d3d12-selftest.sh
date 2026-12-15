@@ -29,7 +29,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${XBOX_ENV:-$HOME/.config/xllama/xbox-env}"
 
 OUT="${REPO_ROOT}/bench/results/d2a-d3d12-selftest.csv"
-TIMEOUT_S=600
+TIMEOUT_S="${XLLAMA_SELFTEST_TIMEOUT_S:-600}"
 FORCE=0
 REQUIRE_PREFILL=0
 verify_args=()
