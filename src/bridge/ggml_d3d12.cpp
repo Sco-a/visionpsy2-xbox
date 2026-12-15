@@ -67,7 +67,7 @@ bool d3d12_mm_supported(const D3d12MatmulDesc& d, unsigned optional_ready) {
 }
 
 bool d3d12_get_rows_type_supported(ggml_type t) {
-    return t == GGML_TYPE_Q6_K || t == GGML_TYPE_Q8_0;
+    return t == GGML_TYPE_Q4_K || t == GGML_TYPE_Q6_K || t == GGML_TYPE_Q8_0;
 }
 
 bool d3d12_get_rows_supported(const D3d12GetRowsDesc& d) {
@@ -502,6 +502,40 @@ void d3d12_get_rows_emulate(ggml_type t, const std::uint8_t* w, std::size_t w_ro
                 float* out = y + static_cast<std::size_t>(i) * y_stride + blk * 32u;
                 for (std::uint32_t j = 0; j < 32u; ++j)
                     out[j] = d * static_cast<float>(static_cast<std::int8_t>(ld8(bb + 2u + j)));
+            }
+        }
+        return;
+    }
+    if (t == GGML_TYPE_Q4_K) {
+        // One thread group per (256-element chunk, id); thread tid = 32v + l
+        // writes elements 128v + l + {0, 32, 64, 96}, as dequantize_row_q4_K:
+        // 64-element group g takes scale pair 2g/2g+1, so this thread's group
+        // 2v takes 4v/4v+1 and group 2v+1 takes 4v+2/4v+3 (144-byte blocks:
+        // d @0, dmin @2, scales @4, qs @16).
+        for (int i = 0; i < n_ids; ++i) {
+            for (std::uint32_t blk = 0; blk < static_cast<std::uint32_t>(k / kD3d12Chunk); ++blk) {
+                const std::uint32_t bb =
+                    static_cast<std::uint32_t>(ids[i] * w_row_bytes) + blk * 144u;
+                const float d = h2f(ld16(w, bb));
+                const float dmin = h2f(ld16(w, bb + 2u));
+                for (std::uint32_t tid = 0; tid < 64u; ++tid) {
+                    const std::uint32_t v = tid >> 5, l = tid & 31u;
+                    const std::uint32_t q0 = ld8(bb + 16u + 64u * v + l);
+                    const std::uint32_t q1 = ld8(bb + 16u + 64u * v + 32u + l);
+                    float* out =
+                        y + static_cast<std::size_t>(i) * y_stride + blk * 256u + 128u * v + l;
+                    auto deq = [&](std::uint32_t j, std::uint32_t qb, bool hi, float* dst) {
+                        std::int32_t sc, m;
+                        q4k_scale_min(j, w + bb + 4u, &sc, &m);
+                        const float d1 = d * static_cast<float>(sc);
+                        const float m1 = dmin * static_cast<float>(m);
+                        *dst = d1 * static_cast<float>(hi ? (qb >> 4) : (qb & 0xFu)) - m1;
+                    };
+                    deq(4u * v, q0, false, out);
+                    deq(4u * v + 1u, q0, true, out + 32);
+                    deq(4u * v + 2u, q1, false, out + 64);
+                    deq(4u * v + 3u, q1, true, out + 96);
+                }
             }
         }
         return;
@@ -953,6 +987,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         #include "ggml_d3d12_add_bias_f32_dxil.h"
         #include "ggml_d3d12_get_rows_f32_dxil.h"
         #include "ggml_d3d12_get_rows_q6_k_dxil.h"
+        #if __has_include("ggml_d3d12_get_rows_q4_k_dxil.h")
+            #include "ggml_d3d12_get_rows_q4_k_dxil.h"
+            #define XLLAMA_D3D12_HAS_GET_ROWS_Q4_K 1
+        #endif
         #include "ggml_d3d12_get_rows_q8_0_dxil.h"
         #define XLLAMA_D3D12_HAS_GET_ROWS_F32 1
         #include "ggml_d3d12_mmv_iq3_xxs_t128_dxil.h"
@@ -1375,6 +1413,8 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_get_rows_q8_0;
     ComPtr<ID3D12PipelineState> pso_get_rows_f32;
     bool get_rows_f32_ready = false;
+    ComPtr<ID3D12PipelineState> pso_get_rows_q4k; // Q4_K, guarded DXIL blob
+    bool get_rows_q4k_ready = false;
     ComPtr<ID3D12PipelineState> pso_add_bias;    // F32 bias ADD
     ComPtr<ID3D12PipelineState> pso_rope;        // F32 ROPE
     ComPtr<ID3D12PipelineState> pso_rope_vision; // F32 ROPE mode VISION (24)
@@ -2870,6 +2910,25 @@ bool init_gpu(Gpu& g) {
                 g.get_rows_f32_ready = true;
             }
         }
+        #endif
+        #ifdef XLLAMA_D3D12_HAS_GET_ROWS_Q4_K
+        {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC q4kpd = {};
+            q4kpd.pRootSignature = g.root.Get();
+            q4kpd.CS.pShaderBytecode = kGgmlD3d12GetRowsQ4KDxil;
+            q4kpd.CS.BytecodeLength = kGgmlD3d12GetRowsQ4KDxilSize;
+            const HRESULT q4khr =
+                g.device->CreateComputePipelineState(&q4kpd, IID_PPV_ARGS(&g.pso_get_rows_q4k));
+            if (FAILED(q4khr)) {
+                log_output("[xllama] d3d12: GET_ROWS Q4_K PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", q4khr) + "\n");
+                g.pso_get_rows_q4k.Reset();
+            } else {
+                g.get_rows_q4k_ready = true;
+            }
+        }
+        #else
+        log_output("[xllama] d3d12: GET_ROWS Q4_K blob absent; Q4_K GET_ROWS stays on CPU\n");
         #endif
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
         pd.pRootSignature = g.root.Get();
@@ -4813,6 +4872,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 }
                 if (node->op == GGML_OP_GET_ROWS) {
                     const bool q8 = w->type == GGML_TYPE_Q8_0;
+                    const bool q4k = w->type == GGML_TYPE_Q4_K;
                     const bool f32rows = w->type == GGML_TYPE_F32;
                     const std::int64_t chunk = f32rows ? kD3d12Chunk : (q8 ? 32 : kD3d12Chunk);
                     const bool repack_q6k = gpu().repack_q6k && w->type == GGML_TYPE_Q6_K &&
@@ -4831,7 +4891,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         0};
                     cl->SetPipelineState(
                         f32rows ? g.pso_get_rows_f32.Get()
-                                : (q8 ? g.pso_get_rows_q8_0.Get() : g.pso_get_rows.Get()));
+                                : (q4k ? g.pso_get_rows_q4k.Get()
+                                       : (q8 ? g.pso_get_rows_q8_0.Get() : g.pso_get_rows.Get())));
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     cl->SetComputeRootShaderResourceView(1, tensor_va(w));
                     cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
@@ -6795,7 +6856,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.src0_contiguous = ggml_is_contiguous(w);
         d.src1_contiguous = ggml_is_contiguous(ids);
         d.src0_in_weight_buffer = w->buffer && w->buffer->buft == &kWeightsBuft;
-        return d3d12_get_rows_supported(d);
+        return d3d12_get_rows_supported(d) &&
+               (w->type != GGML_TYPE_Q4_K || gpu().get_rows_q4k_ready);
     }
     case GGML_OP_ROPE: {
         if (!gpu().rope)
@@ -7710,11 +7772,13 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
     return row;
 }
 
-// GET_ROWS from a Q6_K weight (the tied token_embd path, #309): the GPU must
-// equal ggml's dequantizer bit for bit, as the host emulation does.
-D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k) {
+// GET_ROWS from a Q6_K weight (the tied token_embd path, #309) or a Q4_K
+// weight (the VisionPsy2 tied token_embd, H30): the GPU must equal ggml's
+// dequantizer bit for bit, as the host emulation does.
+D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k,
+                                   ggml_type type = GGML_TYPE_Q6_K) {
     D3d12SelftestRow row;
-    row.type = "get_rows_q6_k";
+    row.type = type == GGML_TYPE_Q4_K ? "get_rows_q4_k" : "get_rows_q6_k";
     row.n = n;
     row.k = k;
     const std::int32_t ids_v[] = {0, 1, n / 2 + 1, n - 1, 7, n / 3};
@@ -7727,7 +7791,7 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k) {
     ggml_context* ctx_w = ggml_init(ip);
     ggml_context* ctx_i = ggml_init(ip);
     ggml_context* ctx_g = ggml_init(ip);
-    ggml_tensor* w = ggml_new_tensor_2d(ctx_w, GGML_TYPE_Q6_K, k, n);
+    ggml_tensor* w = ggml_new_tensor_2d(ctx_w, type, k, n);
     ggml_tensor* ids = ggml_new_tensor_1d(ctx_i, GGML_TYPE_I32, n_ids);
     ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, &kWeightsBuft);
     ggml_backend_buffer_t ibuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_i, &kHostBuft);
@@ -7754,7 +7818,7 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k) {
     for (float& v : wf)
         v = uni(rng);
     std::vector<std::uint8_t> q(ggml_nbytes(w));
-    ggml_quantize_chunk(GGML_TYPE_Q6_K, wf.data(), q.data(), 0, n, k, nullptr);
+    ggml_quantize_chunk(type, wf.data(), q.data(), 0, n, k, nullptr);
     ggml_backend_tensor_set(w, q.data(), 0, q.size());
     ggml_backend_tensor_set(ids, ids_v, 0, sizeof(ids_v));
 
@@ -7778,8 +7842,8 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k) {
     ggml_backend_tensor_get(y, got.data(), 0, got.size() * sizeof(float));
     double max_ref = 0.0, max_diff = 0.0;
     for (int i = 0; i < n_ids; ++i) {
-        ggml_get_type_traits(GGML_TYPE_Q6_K)
-            ->to_float(q.data() + static_cast<std::size_t>(ids_v[i]) * w->nb[1], ref.data(), k);
+        ggml_get_type_traits(type)->to_float(
+            q.data() + static_cast<std::size_t>(ids_v[i]) * w->nb[1], ref.data(), k);
         for (int j = 0; j < k; ++j) {
             const double actual = got[static_cast<std::size_t>(i) * k + j];
             if (!std::isfinite(ref[j]) || !std::isfinite(actual)) {
@@ -7795,7 +7859,8 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k) {
     row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
     row.ok = max_diff == 0.0; // bit-exact, like the host emulation
     if (!row.ok)
-        row.error = "mismatch vs ggml dequantize_row_q6_K";
+        row.error = type == GGML_TYPE_Q4_K ? "mismatch vs ggml dequantize_row_q4_K"
+                                           : "mismatch vs ggml dequantize_row_q6_K";
     cleanup();
     return row;
 }
@@ -9962,6 +10027,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (include("get_rows")) {
         out->push_back(run_get_rows_case(backend, 151936, 2048)); // Coder-3B tied token_embd
         out->push_back(run_get_rows_case(backend, 65536, 1024));  // LFM2.5-350M
+    }
+    if (gpu().get_rows_q4k_ready && (include("get_rows") || include("get_rows_q4_k"))) {
+        // VisionPsy2 tied token_embd (H30): Q4_K at the real K=1024; n reuses
+        // the proven 65536-row shape above (the exact vocab is unconfirmed).
+        out->push_back(run_get_rows_case(backend, 65536, 1024, GGML_TYPE_Q4_K));
     }
     // ROPE (d3d12-rope.txt): head_dim 128, q (16 heads) and GQA k (2), decode and
     // a 512-token ubatch; NEOX (Qwen2.5) and NORMAL; in-place and staged input.

@@ -356,6 +356,34 @@ TEST_CASE("ggml_d3d12: GET_ROWS emulation equals ggml's Q6_K dequantizer bit for
     }
 }
 
+TEST_CASE("ggml_d3d12: GET_ROWS emulation equals ggml's Q4_K dequantizer bit for bit") {
+    const int k = 2304, rows = 9; // 9 Q4_K blocks per row: 1296-byte rows
+    std::mt19937 rng(13u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> wf(static_cast<std::size_t>(rows) * k);
+    for (float& v : wf)
+        v = uni(rng);
+    const std::size_t row_bytes = ggml_row_size(GGML_TYPE_Q4_K, k);
+    std::vector<std::uint8_t> q(row_bytes * rows + 8);
+    ggml_quantize_chunk(GGML_TYPE_Q4_K, wf.data(), q.data(), 0, rows, k, nullptr);
+    const std::int32_t ids[] = {3, 0, 8, 3, 5};
+    const std::size_t y_stride = static_cast<std::size_t>(k) + 5;
+    std::vector<float> y(y_stride * 5, -7.f);
+    d3d12_get_rows_emulate(GGML_TYPE_Q4_K, q.data(), row_bytes, ids, 5, k, y.data(), y_stride);
+    std::vector<float> ref(static_cast<std::size_t>(k));
+    for (int i = 0; i < 5; ++i) {
+        ggml_get_type_traits(GGML_TYPE_Q4_K)
+            ->to_float(q.data() + ids[i] * row_bytes, ref.data(), k);
+        int mismatches = 0;
+        for (int j = 0; j < k; ++j)
+            mismatches += y[i * y_stride + j] != ref[j] ? 1 : 0;
+        CAPTURE(i);
+        CHECK(mismatches == 0);
+        for (std::size_t p = k; p < y_stride; ++p)
+            CHECK(y[i * y_stride + p] == -7.f);
+    }
+}
+
 TEST_CASE("ggml_d3d12: GET_ROWS emulation equals ggml's Q8_0 dequantizer bit for bit") {
     const int k = 576, rows = 4; // SmolVLM embedding width: 18 Q8_0 blocks
     std::mt19937 rng(11u);
@@ -419,6 +447,17 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     t = d;
     t.ne10 = 0; // no rows to gather: a no-op the backend still owns
     CHECK(d3d12_get_rows_supported(t));
+    t = d;
+    t.src0_type = GGML_TYPE_Q4_K; // VisionPsy2 tied token_embd (H30); d has K=2048
+    CHECK(d3d12_get_rows_supported(t));
+    t.src0_in_weight_buffer = false; // the Q4_K kernel reads only D3D12_Weights
+    CHECK_FALSE(d3d12_get_rows_supported(t));
+    t = d;
+    t.src0_type = GGML_TYPE_Q4_K;
+    t.ne00 = 1024; // the real embedding width
+    CHECK(d3d12_get_rows_supported(t));
+    t.ne00 = 1025; // not a multiple of the 256-element Q4_K block
+    CHECK_FALSE(d3d12_get_rows_supported(t));
 
     CHECK(d3d12_place_tied_embedding(GGML_TYPE_Q6_K, /*has_output_weight=*/false));
     CHECK_FALSE(d3d12_place_tied_embedding(GGML_TYPE_Q6_K, /*has_output_weight=*/true));

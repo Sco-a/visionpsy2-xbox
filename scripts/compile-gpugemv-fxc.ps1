@@ -128,6 +128,12 @@ foreach ($type in @("q5_k", "iq4_xs", "iq3_xxs")) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q6_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_get_rows_q6_k_dxil.h") `
     -Source "shaders/ggml_d3d12_get_rows_q6_k.hlsl" -Symbol "kGgmlD3d12GetRowsQ6KDxil" -FastMath
+# Q4_K GET_ROWS stays at the /Od baseline (no -FastMath): the dequant's
+# (d * sc) * q - (dmin * m) must not contract or reassociate, so the kernel
+# stays bit-exact against ggml's CPU dequantizer (the selftest requires 0).
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q4_k.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_get_rows_q4_k_dxil.h") `
+    -Source "shaders/ggml_d3d12_get_rows_q4_k.hlsl" -Symbol "kGgmlD3d12GetRowsQ4KDxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q8_0.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_get_rows_q8_0_dxil.h") `
     -Source "shaders/ggml_d3d12_get_rows_q8_0.hlsl" -Symbol "kGgmlD3d12GetRowsQ8_0Dxil" -FastMath

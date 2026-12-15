@@ -78,6 +78,12 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_get_rows_q6_k.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_get_rows_q6_k_dxil.h" \
 	"shaders/ggml_d3d12_get_rows_q6_k.hlsl" "kGgmlD3d12GetRowsQ6KDxil"
+# Q4_K GET_ROWS: like its neighbours it takes the script's FXC_OPT, whose
+# default is the /Od baseline; dequant's (d * sc) * q - (dmin * m) must not
+# contract/reassociate, since the selftest requires bit-exact vs the CPU.
+compile_one "$ROOT/shaders/ggml_d3d12_get_rows_q4_k.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_get_rows_q4_k_dxil.h" \
+	"shaders/ggml_d3d12_get_rows_q4_k.hlsl" "kGgmlD3d12GetRowsQ4KDxil"
 compile_one "$ROOT/shaders/ggml_d3d12_add_bias_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_add_bias_f32_dxil.h" \
 	"shaders/ggml_d3d12_add_bias_f32.hlsl" "kGgmlD3d12AddBiasF32Dxil"

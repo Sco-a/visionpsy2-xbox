@@ -150,6 +150,11 @@ EXTRA = MINISTRAL | PREFILL | {
     # Tower flash-attention case (dk=64 F16 path with CAST), emitted when the
     # FA and cast PSOs exist. Encodes n=dk, k=heads, ncols=tokens.
     ("flash_attn_tower", 64, 12, 1024),
+    # GET_ROWS Q4_K case (VisionPsy2 tied token_embd, H30), emitted only when
+    # the Q4_K GET_ROWS PSO exists. Encodes n=vocab rows, k=K, ncols=ids; the
+    # copy is bit-exact like get_rows_q6_k (tolerance 0 below). Optional like
+    # the other rows: receipts without the PSO stay valid.
+    ("get_rows_q4_k", 65536, 1024, 6),
 }
 
 
@@ -247,6 +252,8 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                          "rope_mrope", "rope_imrope", "f16_swapped", "flash_attn_tower",
                          "rmsnorm", "rmsnorm_strided", "rmsnorm_strided_unfused"):
                 tolerance = 1e-4
+            elif typ.startswith("get_rows_"):
+                tolerance = 0  # GET_ROWS (Q6_K/Q4_K) compares bit-exactly
             else:
                 tolerance = 0
         if err > tolerance:
