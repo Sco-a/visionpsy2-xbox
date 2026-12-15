@@ -263,6 +263,22 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f16_swapped_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_f16.hlsl -D SWAPPED_STORE=1" `
     -Symbol "kGgmlD3d12GemmF16SwappedDxil" -Defines @("/D", "SWAPPED_STORE=1") -FastMath
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16packed.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_f16packed_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_f16packed.hlsl" `
+        -Symbol "kGgmlD3d12GemmF16packedDxil" -FastMath
+}
+catch {
+    # FXC may refuse groupshared half2 / mad(half2) at cs_5_1 in a GEMM
+    # context. That refusal is itself a finding (packed half unreachable
+    # through this toolchain), so skip only this header: the host's
+    # __has_include guard then leaves the gemm_f16packed case absent
+    # instead of failing the whole regeneration (half2_probe precedent).
+    Write-Host "WARNING: fxc refused gemm_f16packed (cs_5_1); skipping gemm_f16packed header"
+    $packedF16Out = Join-Path $Generated "ggml_d3d12_gemm_f16packed_dxil.h"
+    if (Test-Path $packedF16Out) { Remove-Item -Force $packedF16Out }
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_layernorm_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_layernorm_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_layernorm_f32.hlsl" -Symbol "kGgmlD3d12LayerNormF32Dxil" -FastMath

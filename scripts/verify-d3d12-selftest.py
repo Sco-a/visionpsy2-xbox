@@ -121,6 +121,19 @@ EXTRA = MINISTRAL | PREFILL | {
     # the error/note field as f32_ms/half2_ms/ratio, like the RoPE rows carry
     # their comparison). Optional like the other rows.
     ("half2_probe", 1, 1, 1),
+    # H34 packed GEMM cases (elem 28), emitted when the gemm_f16packed PSO
+    # exists (elementwise block at init). Encode n, k, ncols of the 7 real
+    # tower shapes; the success note carries tflops=..., re-derived from
+    # gpu_ms below. Tolerance is 3e-3 (half2 accumulation over F16-rounded
+    # operands), not the 1e-4 of the other vision rows. Optional like the
+    # other rows: receipts without the PSO stay valid.
+    ("gemm_f16packed", 2304, 768, 1024),
+    ("gemm_f16packed", 768, 768, 1024),
+    ("gemm_f16packed", 3072, 768, 1024),
+    ("gemm_f16packed", 768, 3072, 1024),
+    ("gemm_f16packed", 3072, 3072, 256),
+    ("gemm_f16packed", 1024, 3072, 256),
+    ("gemm_f16packed", 2304, 768, 256),
     # RMS_NORM cases (elem 1), emitted when the rmsnorm PSO exists. Encode
     # n=ne0, k=ne1, ncols=ne2 (run_rmsnorm_case in ggml_d3d12.cpp): dense
     # fused, Q+gate strided fused at prefill (304) and decode (1), the
@@ -245,6 +258,26 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                 if abs(ratio - expected_ratio) > 0.02 * max(1.0, expected_ratio):
                     raise ValueError(f"{key}: inconsistent half2 probe ratio")
             tolerance = 0
+        elif typ == "gemm_f16packed":
+            # Packed GEMM: rel_err is against a double reference over the
+            # F16-rounded operands, gated at 3e-3 (half2 accumulation error,
+            # H34 sec.4.1). The success note carries tflops, re-derived from
+            # gpu_ms and the shape like the half2 ratio. "-" is accepted for
+            # synthetic fixtures (tests/test_d3d12_selftest.py builds EXTRA
+            # rows with the placeholder error).
+            if row["error"] != "-":
+                note = re.fullmatch(r"tflops=(\S+)", row["error"])
+                if not note:
+                    raise ValueError(f"{key}: missing gemm_f16packed tflops note")
+                tflops = float(note.group(1))
+                if not math.isfinite(tflops) or tflops <= 0:
+                    raise ValueError(f"{key}: invalid gemm_f16packed tflops")
+                if ms <= 0:
+                    raise ValueError(f"{key}: invalid gemm_f16packed gpu_ms")
+                expected_tflops = 2.0 * key[1] * key[2] * key[3] / (ms * 1e9)
+                if abs(tflops - expected_tflops) > 0.02 * max(1.0, expected_tflops):
+                    raise ValueError(f"{key}: inconsistent gemm_f16packed tflops")
+            tolerance = 3e-3
         else:
             if row["error"] != "-":
                 raise ValueError(f"{key}: {row['error']}")
