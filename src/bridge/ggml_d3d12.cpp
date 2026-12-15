@@ -902,6 +902,7 @@ bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, 
             (tok == "rope" && type.rfind("rope_", 0) == 0) ||
             (tok == "rmsnorm" && type.rfind("rmsnorm", 0) == 0) ||
             (tok == "scale" && type.rfind("scale", 0) == 0) ||
+            (tok == "fill" && type.rfind("fill", 0) == 0) ||
             (tok == "bcast" && type.rfind("bcast", 0) == 0) || (tok == "add" && type == "add_f32"))
             return true;
         // type:n:k:ncols
@@ -1072,6 +1073,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         #if __has_include("ggml_d3d12_scale_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_SCALE 1
             #include "ggml_d3d12_scale_f32_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_fill_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_FILL 1
+            #include "ggml_d3d12_fill_f32_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_half2_probe_f32_dxil.h") && \
                           __has_include("ggml_d3d12_half2_probe_f16_dxil.h")
@@ -1423,7 +1428,7 @@ struct Gpu {
     // the extra t1 SRV; the three `*_ready` flags are per created PSO.
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
     ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa, pso_softplus, pso_sigmoid,
-        pso_scale;
+        pso_scale, pso_fill;
     // H27 half2 probe (elem 26): MODE=0 float and MODE=1 half2 PSOs.
     ComPtr<ID3D12PipelineState> pso_half2_probe_f32, pso_half2_probe_f16;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
@@ -1467,9 +1472,9 @@ struct Gpu {
     bool elementwise = false; // elementwise knob, plus t1 when ssmconv/softmax is on
     // Debug mask for the elementwise kernels, from d3d12-elementwise-mask.txt:
     // bit0 RMS_NORM, bit1 SILU/SOFTPLUS/SIGMOID, bit2 same-shape ADD, bit3 same-shape MUL,
-    // bit4 broadcast MUL, bit5 broadcast ADD, bit6 SCALE. Default all; a cleared bit keeps
-    // that op on CPU. The vision encoder needs both broadcast paths.
-    unsigned elem_mask = 0x7Fu;
+    // bit4 broadcast MUL, bit5 broadcast ADD, bit6 SCALE, bit7 FILL. Default all; a cleared
+    // bit keeps that op on CPU. The vision encoder needs both broadcast paths.
+    unsigned elem_mask = 0xFFu;
     bool ssmconv = false; // d3d12-ssmconv.txt, independent opt-in
     bool softmax = false; // d3d12-softmax.txt, independent opt-in
     bool swiglu = false;  // d3d12-swiglu.txt, independent opt-in
@@ -1479,6 +1484,7 @@ struct Gpu {
     bool softplus_ready = false;    // shares elem_mask bit1 with SiLU
     bool sigmoid_ready = false;     // shares elem_mask bit1 with SiLU/SOFTPLUS
     bool scale_ready = false;       // elem_mask bit6 (SCALE, elem 25)
+    bool fill_ready = false;        // elem_mask bit7 (FILL, elem 27)
     bool half2_probe_ready = false; // both half2 probe PSOs created (elem 26)
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
@@ -2120,7 +2126,7 @@ bool init_gpu(Gpu& g) {
             char* end = nullptr;
             const long v = std::strtol(raw.c_str(), &end, 0);
             if (end && end != raw.c_str() && v >= 0)
-                g.elem_mask = static_cast<unsigned>(v) & 0x7Fu;
+                g.elem_mask = static_cast<unsigned>(v) & 0xFFu;
         }
     }
     g.ssmconv = d3d12_flag_enabled(read_local_text("d3d12-ssmconv.txt"));
@@ -3039,6 +3045,12 @@ bool init_gpu(Gpu& g) {
             #else
         log_output("[xllama] d3d12: scale blob absent; SCALE stays on CPU\n");
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FILL
+        g.fill_ready =
+            try_elem_pso("fill", kGgmlD3d12FillF32Dxil, kGgmlD3d12FillF32DxilSize, g.pso_fill);
+            #else
+        log_output("[xllama] d3d12: fill blob absent; FILL stays on CPU\n");
+            #endif
             #ifdef XLLAMA_D3D12_HAS_HALF2_PROBE
         {
             const bool probe_f32 =
@@ -3088,6 +3100,7 @@ bool init_gpu(Gpu& g) {
         " ssm_conv=" + (g.ssmconv_ready ? "1" : "0") + " softmax=" + (g.softmax_ready ? "1" : "0") +
         " swiglu=" + (g.swiglu_ready ? "1" : "0") + " softplus=" + (g.softplus_ready ? "1" : "0") +
         " sigmoid=" + (g.sigmoid_ready ? "1" : "0") + " scale=" + (g.scale_ready ? "1" : "0") +
+        " fill=" + (g.fill_ready ? "1" : "0") +
         " half2_probe=" + (g.half2_probe_ready ? "1" : "0") + "\n");
         #if defined(XLLAMA_D3D12_HAS_GDN_PREFILL) || defined(XLLAMA_D3D12_HAS_GDN_PREFILL_V2)
     if (g.gdn_prefill) {
@@ -3786,7 +3799,7 @@ struct Op {
     // 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV, 6 SOFT_MAX,
     // 7 SWIGLU, 8 FLASH_ATTN, 9 SET_ROWS, 10 CPY, 11 CONCAT,
     // 12 fused shortconv, 13 fused shortconv state write, 21 GDN prefill, 25 SCALE,
-    // 26 half2 probe (direct submit_ops only; sc_d = iters, total = threads).
+    // 26 half2 probe (direct submit_ops only; sc_d = iters, total = threads), 27 FILL.
     int elem = 0;
     // C8 fused shortconv: b*x and the recurrent state bypass the graph views.
     D3D12_GPU_VIRTUAL_ADDRESS fused_bx_va = 0, fused_state_va = 0;
@@ -3795,6 +3808,7 @@ struct Op {
     std::uint32_t rows = 0;  // RMS_NORM: rows in this tensor
     std::uint32_t eps_bits = 0;
     std::uint32_t scale_bits = 0, bias_bits = 0;          // SCALE (elem 25): op_params {s, b}
+    std::uint32_t fill_bits = 0;                          // FILL (elem 27): op_params[0] value
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
     bool f32x = false;      // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
@@ -3950,6 +3964,8 @@ const char* dispatch_op_name(const ggml_tensor* node) {
         return ggml_get_unary_op(node) == GGML_UNARY_OP_GELU ? "gelu" : "silu";
     case GGML_OP_SCALE:
         return "scale";
+    case GGML_OP_FILL:
+        return "fill";
     case GGML_OP_IM2COL:
         return "im2col";
     case GGML_OP_UPSCALE:
@@ -4033,6 +4049,9 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
         k.threads = gelu ? 128 : kD3d12ElemThreads;
     } else if (node->op == GGML_OP_SCALE) {
         k.op = "scale";
+        k.threads = kD3d12ElemThreads;
+    } else if (node->op == GGML_OP_FILL) {
+        k.op = "fill";
         k.threads = kD3d12ElemThreads;
     } else if (node->op == GGML_OP_MUL) {
         k.op = "mul";
@@ -4252,6 +4271,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[0] = op.total;
                         c[1] = op.scale_bits;
                         c[2] = op.bias_bits;
+                    } else if (op.elem == 27) { // FILL: total, asuint(c)
+                        c[0] = op.total;
+                        c[1] = op.fill_bits;
                     } else if (op.elem == 26) { // half2 probe: total threads, iters
                         c[0] = op.total;
                         c[1] = op.sc_d;
@@ -4315,6 +4337,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_sigmoid.Get());
                     else if (op.elem == 25)
                         cl->SetPipelineState(g.pso_scale.Get());
+                    else if (op.elem == 27)
+                        cl->SetPipelineState(g.pso_fill.Get());
                     else if (op.elem == 4)
                         cl->SetPipelineState(g.pso_mul.Get());
                     else if (op.elem == 5)
@@ -4537,7 +4561,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     if (op.elem == 1 || op.elem == 3 || op.elem == 4 || op.elem == 5 ||
                         op.elem == 6 || op.elem == 7 || op.elem == 14 || op.elem == 16 ||
                         (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23 &&
-                         op.elem != 24 && op.elem != 25 && op.elem != 26)) {
+                         op.elem != 24 && op.elem != 25 && op.elem != 26 && op.elem != 27)) {
                         if (g.t1_param < 0) {
                             missing_pso = true;
                             return;
@@ -4724,6 +4748,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                                             : op.elem == 22 ? kD3d12ElemThreads
                                             : op.elem == 23 ? kD3d12ElemThreads
                                             : op.elem == 25 ? kD3d12ElemThreads
+                                            : op.elem == 27 ? kD3d12ElemThreads
                                             : op.elem >= 9  ? kD3d12SetRowsThreads
                                                             : kD3d12ElemThreads;
                         cl->Dispatch(static_cast<UINT>((op.total + threads - 1) / threads), 1, 1);
@@ -5214,6 +5239,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_FLASH_ATTN_EXT:
         case GGML_OP_GATED_DELTA_NET:
         case GGML_OP_SCALE:
+        case GGML_OP_FILL:
         case GGML_OP_SET_ROWS:
         case GGML_OP_CPY:
         case GGML_OP_CONT:
@@ -5941,7 +5967,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         if (node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_NORM || node->op == GGML_OP_UNARY ||
             is_elem_add(node) || is_bcast_bin(node) || is_bcast_tok(node) ||
             node->op == GGML_OP_MUL || node->op == GGML_OP_SSM_CONV ||
-            node->op == GGML_OP_SOFT_MAX || node->op == GGML_OP_GLU || node->op == GGML_OP_SCALE) {
+            node->op == GGML_OP_SOFT_MAX || node->op == GGML_OP_GLU || node->op == GGML_OP_SCALE ||
+            node->op == GGML_OP_FILL) {
             const ggml_tensor* a = node->src[0];
             const ggml_tensor* b = (is_elem_add(node) || is_bcast_bin(node) || is_bcast_tok(node) ||
                                     node->op == GGML_OP_MUL || node->op == GGML_OP_SSM_CONV ||
@@ -6012,12 +6039,17 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const bool rms_strided_src = is_rms && !ggml_is_contiguous(a) && rms_rows_readable(a);
             if (is_rms && !ggml_is_contiguous(a) && !rms_rows_readable(a))
                 a_overlap_bad = true;
+            // FILL never reads src[0] (shape template only), so it stages
+            // nothing: abytes stays 0 and the P1 staging guards above do not
+            // apply to a tensor the kernel does not consume.
             const std::size_t abytes =
-                (a_host && !a_overlap_bad)
+                node->op == GGML_OP_FILL
                     ? 0
-                    : (is_rms && !ggml_is_contiguous(a)
-                           ? static_cast<std::size_t>(ggml_nelements(a)) * sizeof(float)
-                           : ggml_nbytes(a));
+                    : ((a_host && !a_overlap_bad)
+                           ? 0
+                           : (is_rms && !ggml_is_contiguous(a)
+                                  ? static_cast<std::size_t>(ggml_nelements(a)) * sizeof(float)
+                                  : ggml_nbytes(a)));
             if (is_rms && !ggml_is_contiguous(a) && abytes > 0 &&
                 std::find(produced.begin(), produced.end(), base_of(a)) != produced.end() &&
                 !flush_r("rms-gather"))
@@ -6080,6 +6112,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                      : node->op == GGML_OP_NORM                                              ? 14
                      : (is_bcast_bin(node) || is_bcast_tok(node))                            ? 16
                      : node->op == GGML_OP_SCALE                                             ? 25
+                     : node->op == GGML_OP_FILL                                              ? 27
                      : node->op == GGML_OP_GLU ? 7
                                                : 6; // SOFT_MAX
             o.bcast_tok = is_bcast_tok(node);
@@ -6104,6 +6137,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 std::memcpy(&b, node->op_params + 1, sizeof(b));
                 std::memcpy(&o.scale_bits, &s, sizeof(s));
                 std::memcpy(&o.bias_bits, &b, sizeof(b));
+            }
+            if (o.elem == 27) { // FILL: op_params[0] is the float value c
+                float v = 0.0f;
+                std::memcpy(&v, node->op_params, sizeof(v));
+                std::memcpy(&o.fill_bits, &v, sizeof(v));
             }
             if (o.elem == 1 && rms_strided_src && !o.staged) {
                 o.rms_strided = true;
@@ -6966,6 +7004,18 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         // padded/strided layouts stay on the CPU (fail-closed), as do
         // placements the generic collector cannot read in place.
         if (!gpu().scale_ready || (gpu().elem_mask & 64u) == 0 || !f32_host(op->src[0]))
+            return false;
+        const ggml_tensor* a = op->src[0];
+        return op->type == GGML_TYPE_F32 && ggml_are_same_shape(a, op) && ggml_is_contiguous(op) &&
+               op->nb[0] == sizeof(float) && elem_total_ok(op);
+    }
+    case GGML_OP_FILL: {
+        // Dense F32 only. ggml_fill_impl (ggml.c) asserts src contiguous and
+        // builds dst as ggml_dup_tensor(a) (or a view for the inplace form),
+        // so dst is dense with src's shape by construction; the checks stay
+        // as fail-closed guards. src[0] is a shape template the kernel never
+        // reads, but f32_host keeps the collector's placement invariant.
+        if (!gpu().fill_ready || (gpu().elem_mask & 128u) == 0 || !f32_host(op->src[0]))
             return false;
         const ggml_tensor* a = op->src[0];
         return op->type == GGML_TYPE_F32 && ggml_are_same_shape(a, op) && ggml_is_contiguous(op) &&
@@ -9653,6 +9703,85 @@ D3d12SelftestRow run_scale_gdn_case(ggml_backend_t backend) {
     return row;
 }
 
+// FILL vs the ggml-cpu definition (ggml_compute_forward_fill_f32): every
+// element of dst is the constant in op_params[0]; src[0] is a shape template
+// that is never read. The template is poisoned with values distinct from the
+// fill constant, so a kernel that drops the write (or the constant) fails.
+// Verdict is bit-exact: a constant write has no rounding, so rel_err must be
+// 0 (the verify gate applies tolerance 0 to these rows).
+D3d12SelftestRow run_fill_case_impl(ggml_backend_t backend, const char* type, int ne0, int ne1,
+                                    int ne2, float value, int enc_n, int enc_k, int enc_ncols) {
+    D3d12SelftestRow row;
+    row.type = type;
+    row.n = enc_n;
+    row.k = enc_k;
+    row.ncols = enc_ncols;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* input = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, ne0, ne1, ne2);
+    ggml_tensor* output = ggml_fill(ctx.get(), input, value);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buf(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
+    if (!buf) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    const std::size_t count = static_cast<std::size_t>(ggml_nelements(input));
+    std::vector<float> poisoned(count);
+    for (std::size_t i = 0; i < count; ++i)
+        poisoned[i] = 1000.0f + static_cast<float>(i);
+    ggml_backend_tensor_set(input, poisoned.data(), 0, poisoned.size() * sizeof(float));
+    ggml_cgraph* graph = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(graph, output);
+    log_cold_scratch(type);
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    std::vector<float> actual(count);
+    ggml_backend_tensor_get(output, actual.data(), 0, actual.size() * sizeof(float));
+    std::uint32_t value_bits = 0;
+    std::memcpy(&value_bits, &value, sizeof(value_bits));
+    std::size_t mismatches = 0;
+    double max_diff = 0.0;
+    double max_ref = std::fabs(static_cast<double>(value));
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &actual[i], sizeof(bits));
+        if (bits != value_bits) {
+            ++mismatches;
+            if (std::isfinite(actual[i]))
+                max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - value));
+            else
+                max_diff = std::numeric_limits<double>::infinity();
+        }
+    }
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = mismatches == 0;
+    if (!row.ok)
+        row.error = "mismatch vs fill reference (bit-exact)";
+    return row;
+}
+
+// FILL dense case: [257, 2] shape template, nonzero constant. Encodes
+// n=width, k=0, ncols=columns (the unary-case convention).
+D3d12SelftestRow run_fill_case(ggml_backend_t backend) {
+    return run_fill_case_impl(backend, "fill", 257, 2, 1, -2.5f, 257, 0, 2);
+}
+
+// FILL at the production cache_s shape: [128, 16, 64] template (the GDN
+// recurrent state), nonzero constant. Encodes n=ne0, k=ne1, ncols=ne2.
+D3d12SelftestRow run_fill_cache_case(ggml_backend_t backend) {
+    return run_fill_case_impl(backend, "fill_cache", 128, 16, 64, -7.75f, 128, 16, 64);
+}
+
 // RMS_NORM over dense and strided-row inputs (elem==1). Encodes n=ne0,
 // k=ne1, ncols=ne2. Layouts: 0 = dense [ne0,ne1,ne2] input; 1 = Q-like
 // Q+gate interleave (base [2*ne0*ne1, ne2], view nb1=2*ne0 floats, the gate
@@ -9888,7 +10017,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     ggml_backend_t backend = dev_init_backend(&kDevice, nullptr);
     // The selftest exercises every kernel; the vision bring-up mask only
     // applies to model graphs.
-    gpu().elem_mask = 0x7Fu;
+    gpu().elem_mask = 0xFFu;
     const std::string selected = read_local_text("d3d12-selftest-cases.txt");
     const bool no_filter = selected.find_first_not_of(" \t\r\n,") == std::string::npos;
     const auto include = [&](const char* type, int n = 0, int k = 0, int ncols = 0) {
@@ -10091,6 +10220,12 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (gpu().scale_ready && gpu().rmsnorm_ready && (gpu().elem_mask & 64u) != 0 &&
         (gpu().elem_mask & 1u) != 0 && include("scale_gdn"))
         out->push_back(run_scale_gdn_case(backend));
+    // FILL (elem==27): dense case at the unary shape, plus the production
+    // cache_s shape [128, 16, 64]. Both behind the fill PSO and bit7.
+    if (gpu().fill_ready && (gpu().elem_mask & 128u) != 0 && include("fill"))
+        out->push_back(run_fill_case(backend));
+    if (gpu().fill_ready && (gpu().elem_mask & 128u) != 0 && include("fill_cache", 128, 16, 64))
+        out->push_back(run_fill_cache_case(backend));
     // H27 half2 probe (elem 26): emitted when both probe PSOs exist, which
     // needs the elementwise block at init (d3d12-elementwise.txt). Direct
     // submit_ops measurement, no ggml graph; see run_half2_probe_case.

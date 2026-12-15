@@ -167,6 +167,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_sigmoid_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_scale_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_scale_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_scale_f32.hlsl" -Symbol "kGgmlD3d12ScaleF32Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_fill_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_fill_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_fill_f32.hlsl" -Symbol "kGgmlD3d12FillF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_add_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_add_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_add_f32.hlsl" -Symbol "kGgmlD3d12AddF32Dxil" -FastMath

@@ -108,6 +108,14 @@ EXTRA = MINISTRAL | PREFILL | {
     # strided 4D view, then scale 1/sqrt(ne0)). Optional like the other rows.
     ("scale", 257, 0, 2),
     ("scale_gdn", 128, 16, 64),
+    # FILL cases (elem 27), emitted when its PSO exists. The dense case
+    # encodes n=width, k=0, ncols=columns (run_fill_case in ggml_d3d12.cpp);
+    # the cache case encodes n=ne0, k=ne1, ncols=ne2 at the production
+    # cache_s shape. A constant write is bit-exact, so these rows keep the
+    # default tolerance 0 (not in the 1e-4 tuple below). Optional like the
+    # other rows.
+    ("fill", 257, 0, 2),
+    ("fill_cache", 128, 16, 64),
     # H27 half2 probe (elem 26), emitted when both probe PSOs exist. Encodes
     # n=k=ncols=1 by convention (no tensor shape; the measurement travels in
     # the error/note field as f32_ms/half2_ms/ratio, like the RoPE rows carry

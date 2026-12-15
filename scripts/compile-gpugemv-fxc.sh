@@ -111,6 +111,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_sigmoid_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_scale_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_scale_f32_dxil.h" \
 	"shaders/ggml_d3d12_scale_f32.hlsl" "kGgmlD3d12ScaleF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_fill_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_fill_f32_dxil.h" \
+	"shaders/ggml_d3d12_fill_f32.hlsl" "kGgmlD3d12FillF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_add_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_add_f32_dxil.h" \
 	"shaders/ggml_d3d12_add_f32.hlsl" "kGgmlD3d12AddF32Dxil"
