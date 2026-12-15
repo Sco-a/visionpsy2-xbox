@@ -126,9 +126,6 @@ EXTRA = MINISTRAL | PREFILL | {
     ("q8_0", 3072, 768, 256),
     ("q8_0", 768, 3072, 256),
     ("q8_0", 3072, 3072, 64),
-    # Tower flash-attention case (dk=64 F16 path with CAST), emitted when the
-    # FA and cast PSOs exist. Encodes n=dk, k=heads, ncols=tokens.
-    ("flash_attn_tower", 64, 12, 1024),
 }
 
 
@@ -207,7 +204,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                 tolerance = 1e-5
             elif typ in ("q8_0", "f16", "flash_attn", "flash_attn_d256", "gdn_prefill",
                          "softplus", "sigmoid", "rope_vision", "rope_mrope", "rope_imrope",
-                         "f16_swapped", "flash_attn_tower"):
+                         "f16_swapped"):
                 tolerance = 1e-4
             else:
                 tolerance = 0

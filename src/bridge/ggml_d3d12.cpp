@@ -1074,10 +1074,6 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_COPY3D 1
             #include "ggml_d3d12_copy_strided3d_f32_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_cpy_f32_f16_dxil.h")
-            #define XLLAMA_D3D12_HAS_CPY_F32_F16 1
-            #include "ggml_d3d12_cpy_f32_f16_dxil.h"
-        #endif
         #if __has_include("ggml_d3d12_gemm_f32_attn_dxil.h")
             #define XLLAMA_D3D12_HAS_ATTN_F32 1
             #include "ggml_d3d12_gemm_f32_attn_dxil.h"
@@ -1370,8 +1366,6 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
         pso_concat;
     bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false, set_rows_q8_ready = false;
-    ComPtr<ID3D12PipelineState> pso_cpy_f32_f16; // F32 -> F16 cast (tower FA)
-    bool cpy_f32_f16_ready = false;
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
     bool shortconv_fused = false, shortconv_fused_ready = false;
     // GDN prefill (d3d12-gdn-prefill.txt): chunkwise WY kernel. The U scratch
@@ -2724,10 +2718,6 @@ bool init_gpu(Gpu& g) {
             make_kv_pso(kGgmlD3d12CopyStrided3dF32Dxil, kGgmlD3d12CopyStrided3dF32DxilSize,
                         "copy_strided3d", g.pso_copy_strided3d);
             #endif
-            #ifdef XLLAMA_D3D12_HAS_CPY_F32_F16
-        g.cpy_f32_f16_ready = make_kv_pso(kGgmlD3d12CpyF32F16Dxil, kGgmlD3d12CpyF32F16DxilSize,
-                                          "cpy_f32_f16", g.pso_cpy_f32_f16);
-            #endif
     }
         #else
     if (g.kv_ops)
@@ -4072,7 +4062,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         // The shader reads the packed C/N from u1; the cbuffer
                         // dword layout is not stable under fxc /Od on GCN2.
                         c[0] = 0;
-                    } else if (op.elem == 17 || op.elem == 23) { // 23: cast, same layout
+                    } else if (op.elem == 17) {
                         c[0] = op.sc_d;
                         c[1] = op.sc_e;
                         c[2] = op.sc_t;
@@ -4262,8 +4252,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->SetPipelineState(g.pso_concat.Get());
                     else if (op.elem == 17)
                         cl->SetPipelineState(g.pso_copy_strided3d.Get());
-                    else if (op.elem == 23)
-                        cl->SetPipelineState(g.pso_cpy_f32_f16.Get());
                     else if (op.elem == 18)
                         cl->SetPipelineState((node->src[0] && node->src[0]->type == GGML_TYPE_F16
                                                   ? g.pso_im2col_patch
@@ -4442,7 +4430,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->Dispatch(static_cast<UINT>((op.total + 127) / 128), 1, 1);
                     else if (op.elem == 16)
                         cl->Dispatch(static_cast<UINT>((op.sc_d * op.sc_e + 255) / 256), 1, 1);
-                    else if (op.elem == 17 || op.elem == 23)
+                    else if (op.elem == 17)
                         cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
                     else if (op.elem == 18) {
                         // The IM2COL shader reads the image through t0; src[0]
@@ -5437,10 +5425,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const auto gpu_tensor = [](const ggml_tensor* t) {
                 return !t->buffer || is_ours(t->buffer->buft);
             };
-            const bool cast_f16 =
-                !set_rows && !concat && a->type == GGML_TYPE_F32 && node->type == GGML_TYPE_F16;
-            if ((!cast_f16 && !g.kv_ops_ready) || (cast_f16 && !g.cpy_f32_f16_ready) ||
-                !gpu_tensor(a) || !gpu_tensor(node) ||
+            if (!g.kv_ops_ready || !gpu_tensor(a) || !gpu_tensor(node) ||
                 (second && (!second->buffer || !ggml_backend_buffer_is_host(second->buffer)))) {
                 log_output("[xllama] d3d12: KV op refused at compute time; graph failed\n");
                 return GGML_STATUS_FAILED;
@@ -5484,30 +5469,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.sc_s = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
                 o.eps_bits = static_cast<std::uint32_t>(second->nb[0] / sizeof(float));
                 o.fa_dk = static_cast<std::uint32_t>(second->nb[1] / sizeof(float));
-            } else if (cast_f16) {
-                // F32 -> F16 cast of a permuted view (tower K/V): like the
-                // 3D copy below, but one thread per pair and an F16 dst.
-                if (a->nb[0] == 0 || a->nb[1] == 0 || a->nb[2] == 0 ||
-                    a->nb[0] % sizeof(float) != 0 || a->nb[1] % sizeof(float) != 0 ||
-                    a->nb[2] % sizeof(float) != 0 || a->ne[3] > 1 || node->ne[3] > 1 ||
-                    a->ne[0] % 2 != 0)
-                    return GGML_STATUS_FAILED;
-                const std::int64_t last = (static_cast<std::int64_t>(a->ne[0] - 1) * a->nb[0] +
-                                           static_cast<std::int64_t>(a->ne[1] - 1) * a->nb[1] +
-                                           static_cast<std::int64_t>(a->ne[2] - 1) * a->nb[2]) /
-                                          static_cast<std::int64_t>(sizeof(float));
-                if (last < 0 ||
-                    last > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max() / 4))
-                    return GGML_STATUS_FAILED;
-                o.elem = 23;
-                o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
-                o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
-                o.sc_t = static_cast<std::uint32_t>(a->ne[2]);
-                o.sc_s = static_cast<std::uint32_t>(a->nb[0] / sizeof(float));
-                o.eps_bits = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
-                o.fa_dk = static_cast<std::uint32_t>(a->nb[2] / sizeof(float));
-                o.total = static_cast<std::uint32_t>(ggml_nelements(a) / 2);
-                o.fa_mask_stride = static_cast<std::uint32_t>(last);
             } else if (a->ne[2] > 1 || a->nb[0] != sizeof(float)) {
                 // 3D strided copy: ne0/1/2 and nb0/1/2 in floats, total and
                 // the last valid source index. The destination is contiguous.
@@ -6893,45 +6854,15 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     }
     case GGML_OP_CPY:
     case GGML_OP_CONT: {
-        const ggml_tensor* src = op->src[0];
-        const bool cast_f16 =
-            op->op == GGML_OP_CPY && src && src->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F16;
-        if (!cast_f16 && !gpu().kv_ops_ready)
+        if (!gpu().kv_ops_ready)
             return false;
-        if (!cast_f16 && (!src || src->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
-                          !ggml_is_contiguous(op) || op->nb[0] != sizeof(float)))
+        const ggml_tensor* src = op->src[0];
+        if (!src || src->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
+            !ggml_is_contiguous(op) || op->nb[0] != sizeof(float))
             return false;
         const auto ours = [](const ggml_tensor* t) {
             return !t->buffer || t->buffer->buft == &kHostBuft;
         };
-        if (cast_f16) {
-            // ggml_cast(K/V, F16) of the clip FA branch: permuted F32 view
-            // in, contiguous F16 out, elem 23 (one thread per pair).
-            const std::int64_t last = (static_cast<std::int64_t>(src->ne[0] - 1) * src->nb[0] +
-                                       static_cast<std::int64_t>(src->ne[1] - 1) * src->nb[1] +
-                                       static_cast<std::int64_t>(src->ne[2] - 1) * src->nb[2]) /
-                                      static_cast<std::int64_t>(sizeof(float));
-            const bool ok =
-                gpu().cpy_f32_f16_ready && ours(src) && ours(op) && ggml_is_contiguous(op) &&
-                op->nb[0] == static_cast<std::int64_t>(sizeof(std::uint16_t)) &&
-                src->ne[0] == op->ne[0] && src->ne[1] == op->ne[1] && src->ne[2] == op->ne[2] &&
-                src->ne[3] == 1 && op->ne[3] == 1 && src->ne[0] > 0 && src->ne[0] % 2 == 0 &&
-                src->nb[0] > 0 && src->nb[1] > 0 && src->nb[2] > 0 &&
-                src->nb[0] % sizeof(float) == 0 && src->nb[1] % sizeof(float) == 0 &&
-                src->nb[2] % sizeof(float) == 0 && last >= 0 &&
-                last <= static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max() / 4) &&
-                ggml_nelements(src) / 2 <=
-                    static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12CopyThreads;
-            if (!ok && gpu().vision) {
-                static bool logged = false;
-                if (!logged) {
-                    logged = true;
-                    log_output("[xllama] d3d12 vision CPY F32->F16 cast refused; "
-                               "see cpy_f32_f16_ready / shape gate\n");
-                }
-            }
-            return ok;
-        }
         const std::int64_t total = ggml_nelements(src);
         // A transposed 2D view has nb0 != 4; route it to the 3D kernel, which
         // takes nb0/nb1/nb2 explicitly. The 2D kernel assumes nb0 == 4.
@@ -8340,169 +8271,6 @@ D3d12SelftestRow run_flash_attn_case(ggml_backend_t backend, int dk, int n_head,
     return row;
 }
 
-// Tower FLASH_ATTN (d=64, H=12, T=1024, bidirectional; the qwen3vl shape):
-// the graph permutes F32 Q/K/V to [dk, n_tokens, n_head], casts K/V to F16
-// and runs ggml_flash_attn_ext with no mask, as clip.cpp build_attn does
-// with the tower FA knob on. Reference is a manual full-attention pass in
-// double over the F16-rounded K/V the kernels read (the flash_attn-case
-// convention), tolerance 1e-4 on max|diff|/max|ref|; the same pass over
-// the unrounded F32 K/V is reported in the error note so the F16 rounding
-// cost stays visible. The double reference is ~3.2 GOPS on the host.
-D3d12SelftestRow run_flash_attn_tower_case(ggml_backend_t backend) {
-    constexpr int dk = 64, n_head = 12, n_tokens = 1024, n_kv = 1024;
-    constexpr double kFlashAttnTowerRelTol = 1e-4;
-    D3d12SelftestRow row;
-    row.type = "flash_attn_tower";
-    row.n = dk;
-    row.k = n_head;
-    row.ncols = n_tokens;
-    const float scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(dk)));
-    const std::size_t count = static_cast<std::size_t>(dk) * n_head * n_tokens;
-
-    ggml_init_params ip = {};
-    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
-    ip.no_alloc = true;
-    ggml_context* ctx_in = ggml_init(ip);
-    ggml_context* ctx_g = ggml_init(ip);
-    if (!ctx_in || !ctx_g) {
-        row.error = "context allocation failed";
-        ggml_free(ctx_g);
-        ggml_free(ctx_in);
-        return row;
-    }
-    // Base tensors are [dk, n_head, n_tokens]; the graph permutes them to
-    // the FA layout [dk, n_tokens, n_head], exercising the strided cast.
-    ggml_tensor* q = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F32, dk, n_head, n_tokens);
-    ggml_tensor* k = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F32, dk, n_head, n_tokens);
-    ggml_tensor* v = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F32, dk, n_head, n_tokens);
-    ggml_backend_buffer_t inbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_in, &kHostBuft);
-    ggml_gallocr_t galloc = nullptr;
-    auto cleanup = [&] {
-        if (galloc)
-            ggml_gallocr_free(galloc);
-        if (inbuf)
-            ggml_backend_buffer_free(inbuf);
-        ggml_free(ctx_g);
-        ggml_free(ctx_in);
-    };
-    if (!inbuf) {
-        row.error = "buffer allocation failed";
-        cleanup();
-        return row;
-    }
-    std::mt19937 rng(20261214u);
-    std::uniform_real_distribution<float> uni(-1.f, 1.f);
-    std::vector<float> qf(count), kf(count), vf(count);
-    for (float& x : qf)
-        x = uni(rng);
-    for (float& x : kf)
-        x = uni(rng);
-    for (float& x : vf)
-        x = uni(rng);
-    // F16-rounded copies for the reference (the GPU reads rounded K/V).
-    std::vector<float> kr = kf, vr = vf;
-    for (std::size_t i = 0; i < count; ++i) {
-        kr[i] = ggml_fp16_to_fp32(ggml_fp32_to_fp16(kf[i]));
-        vr[i] = ggml_fp16_to_fp32(ggml_fp32_to_fp16(vf[i]));
-    }
-    ggml_backend_tensor_set(q, qf.data(), 0, qf.size() * sizeof(float));
-    ggml_backend_tensor_set(k, kf.data(), 0, kf.size() * sizeof(float));
-    ggml_backend_tensor_set(v, vf.data(), 0, vf.size() * sizeof(float));
-
-    ggml_tensor* qp = ggml_permute(ctx_g, q, 0, 2, 1, 3);
-    ggml_tensor* kp = ggml_permute(ctx_g, k, 0, 2, 1, 3);
-    ggml_tensor* vp = ggml_permute(ctx_g, v, 0, 2, 1, 3);
-    ggml_tensor* kc = ggml_cast(ctx_g, kp, GGML_TYPE_F16);
-    ggml_tensor* vc = ggml_cast(ctx_g, vp, GGML_TYPE_F16);
-    ggml_tensor* y = ggml_flash_attn_ext(ctx_g, qp, kc, vc, nullptr, scale, 0.0f, 0.0f);
-    ggml_prec_set_acc(y, GGML_PREC_F32);
-    ggml_cgraph* gf = ggml_new_graph(ctx_g);
-    ggml_build_forward_expand(gf, y);
-    galloc = ggml_gallocr_new(&kHostBuft);
-    if (!ggml_gallocr_alloc_graph(galloc, gf)) {
-        row.error = "graph allocation failed";
-        cleanup();
-        return row;
-    }
-    log_output("[xllama] d3d12be: case flash_attn_tower dk=64 n_head=12 "
-               "n_tokens=1024 compute start\n");
-    ggml_status st = ggml_backend_graph_compute(backend, gf); // warm-up
-    std::vector<double> ms;
-    for (int i = 0; i < kSelftestTimedRuns && st == GGML_STATUS_SUCCESS; ++i) {
-        st = ggml_backend_graph_compute(backend, gf);
-        ms.push_back(gpu().last_gpu_ms);
-    }
-    row.d3d12_ran = st == GGML_STATUS_SUCCESS;
-    if (!row.d3d12_ran) {
-        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
-        cleanup();
-        return row;
-    }
-    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
-    row.gpu_ms = ms[ms.size() / 2];
-    std::vector<float> got(count);
-    ggml_backend_tensor_get(y, got.data(), 0, qf.size() * sizeof(float));
-
-    double max_ref_r = 0.0, max_diff_r = 0.0, max_ref_f = 0.0, max_diff_f = 0.0;
-    bool finite = true;
-    std::vector<double> lr(n_kv), lf(n_kv), pr(n_kv), pf(n_kv);
-    for (int head = 0; head < n_head; ++head) {
-        for (int t = 0; t < n_tokens; ++t) {
-            const float* qp_ref = qf.data() + (static_cast<std::size_t>(head) * n_tokens + t) * dk;
-            double lmax_r = -std::numeric_limits<double>::infinity();
-            double lmax_f = -std::numeric_limits<double>::infinity();
-            for (int kv = 0; kv < n_kv; ++kv) {
-                const float* krp = kr.data() + (static_cast<std::size_t>(head) * n_kv + kv) * dk;
-                const float* kfp = kf.data() + (static_cast<std::size_t>(head) * n_kv + kv) * dk;
-                double dot_r = 0.0, dot_f = 0.0;
-                for (int d = 0; d < dk; ++d) {
-                    dot_r += static_cast<double>(qp_ref[d]) * krp[d];
-                    dot_f += static_cast<double>(qp_ref[d]) * kfp[d];
-                }
-                lr[kv] = dot_r * scale;
-                lf[kv] = dot_f * scale;
-                lmax_r = std::max(lmax_r, lr[kv]);
-                lmax_f = std::max(lmax_f, lf[kv]);
-            }
-            double sum_r = 0.0, sum_f = 0.0;
-            for (int kv = 0; kv < n_kv; ++kv) {
-                pr[kv] = std::exp(lr[kv] - lmax_r);
-                pf[kv] = std::exp(lf[kv] - lmax_f);
-                sum_r += pr[kv];
-                sum_f += pf[kv];
-            }
-            for (int d = 0; d < dk; ++d) {
-                double ref_r = 0.0, ref_f = 0.0;
-                for (int kv = 0; kv < n_kv; ++kv) {
-                    const std::size_t base = (static_cast<std::size_t>(head) * n_kv + kv) * dk + d;
-                    ref_r += pr[kv] * vr[base];
-                    ref_f += pf[kv] * vf[base];
-                }
-                ref_r /= sum_r;
-                ref_f /= sum_f;
-                const double g = got[(static_cast<std::size_t>(t) * n_head + head) * dk + d];
-                if (!std::isfinite(ref_r) || !std::isfinite(g))
-                    finite = false;
-                max_ref_r = std::max(max_ref_r, std::fabs(ref_r));
-                max_diff_r = std::max(max_diff_r, std::fabs(ref_r - g));
-                max_ref_f = std::max(max_ref_f, std::fabs(ref_f));
-                max_diff_f = std::max(max_diff_f, std::fabs(ref_f - g));
-            }
-        }
-    }
-    const double rel_r = max_ref_r > 0.0 ? max_diff_r / max_ref_r : max_diff_r;
-    const double rel_f = max_ref_f > 0.0 ? max_diff_f / max_ref_f : max_diff_f;
-    row.rel_err = rel_r;
-    row.ok = finite && rel_r <= kFlashAttnTowerRelTol;
-    if (!row.ok) {
-        char note[160];
-        std::snprintf(note, sizeof(note), "rel_f16=%.3g rel_f32=%.3g", rel_r, rel_f);
-        row.error = finite ? note : "non-finite flash_attn_tower output";
-    }
-    cleanup();
-    return row;
-}
-
 // GDN prefill case (elem 21): model dims S=128, Hv=Hk=16, T=256, scalar gate.
 // Reference is the sequential recurrence of the CPU implementation
 // (ggml-cpu ops.cpp) in double, including the final state. The kernel
@@ -9304,10 +9072,6 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     // fail in submit_ops (missing PSO), not skip.
     if (gpu().fa_d128_ready && include("flash_attn"))
         out->push_back(run_flash_attn_case(backend, 128, 32, 8, 256, "flash_attn"));
-    // Tower FA (d=64, H=12, T=1024, bidirectional, with the F32->F16 casts):
-    // needs the d64 F16 PSO and the cast PSO, both under their knobs.
-    if (gpu().fa_ready && gpu().cpy_f32_f16_ready && include("flash_attn_tower"))
-        out->push_back(run_flash_attn_tower_case(backend));
     // dk=256 (VisionPsy2 LM attention): 8 Q / 2 KV GQA heads, causal mask,
     // 64-token and full 304-token KV shapes. Same manual F16 reference and
     // 1e-4 tolerance as the dk=128 case above.
