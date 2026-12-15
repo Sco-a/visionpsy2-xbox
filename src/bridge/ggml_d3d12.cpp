@@ -866,6 +866,7 @@ bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, 
             return true;
         if ((tok == "get_rows" && type.rfind("get_rows", 0) == 0) ||
             (tok == "rope" && type.rfind("rope_", 0) == 0) ||
+            (tok == "rmsnorm" && type.rfind("rmsnorm", 0) == 0) ||
             (tok == "bcast" && type.rfind("bcast", 0) == 0) || (tok == "add" && type == "add_f32"))
             return true;
         // type:n:k:ncols
@@ -3643,6 +3644,28 @@ const ggml_tensor* base_of(const ggml_tensor* t) {
     return t;
 }
 
+// RMS_NORM row layout the elem==1 shader can read in place: rows dense in
+// ne[0], disjoint in ne[1]/ne[2]. A contiguous tensor passes as the dense
+// subcase (any ne[3], the pre-existing behaviour); a strided row layout is
+// admitted only single-batch (ne[3]==1). Permuted/overlapping rows and
+// strided ne[3] > 1 stay on the CPU (fail-closed). The disjointness test is
+// nb[1] >= ne[0]*4 over each row and s2 beyond the last row of a token.
+bool rms_rows_readable(const ggml_tensor* a) {
+    if (!a || a->type != GGML_TYPE_F32 || a->nb[0] != sizeof(float))
+        return false;
+    if (ggml_is_contiguous(a))
+        return true;
+    if (a->ne[3] != 1 || a->nb[1] % 4 != 0 || a->nb[2] % 4 != 0)
+        return false;
+    const std::int64_t s1 = a->nb[1] / 4;
+    const std::int64_t s2 = a->ne[2] > 1 ? a->nb[2] / 4 : 0;
+    if (s1 > std::numeric_limits<std::uint32_t>::max() ||
+        s2 > std::numeric_limits<std::uint32_t>::max() ||
+        a->ne[1] > std::numeric_limits<std::uint32_t>::max())
+        return false;
+    return a->nb[1] >= a->ne[0] * 4 && (a->ne[2] == 1 || s2 > (a->ne[1] - 1) * s1 + a->ne[0]);
+}
+
 // One dispatch: a MUL_MAT (u1 = its quantized input) or a GET_ROWS (u1 = its
 // row ids), both staged in g.xq, or a bias ADD (u1 = its f32 input, read in
 // place from D3D12_Host, or staged in g.xq when it lives elsewhere).
@@ -3672,6 +3695,10 @@ struct Op {
     bool swap_f32x = false; // conv_2d F32X: src[0]=activation, src[1]=F16 kernel
     bool norm_w = false;    // fused RMSNorm+MUL: multiply by the weight in t1
     bool norm_add = false;  // fused ADD+RMSNorm: read b in t2, write the sum to u1
+    // RMS_NORM strided rows (elem==1 only): X at h*rms_s1 + t*rms_s2 + i with
+    // h = row % rms_ne1, t = row / rms_ne1; Y stays dense. False = dense rows.
+    std::uint32_t rms_s1 = 0, rms_s2 = 0, rms_ne1 = 0;
+    bool rms_strided = false;
     D3D12_GPU_VIRTUAL_ADDRESS add_b_va = 0, add_sum_va = 0;
     // Batched F32 attention GEMM (CLIP): W/X strides and the 12-head batch.
     std::uint32_t af_k = 0, af_n = 0, af_m = 0, af_h = 0;
@@ -4150,7 +4177,15 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         c[1] = op.elem == 1 ? op.rows : (op.elem == 5 ? op.sc_e : 0);
                         c[2] = op.elem == 1 ? op.eps_bits : (op.elem == 5 ? op.sc_t : 0);
                         c[3] = op.elem == 5 ? op.sc_s
-                                            : ((op.norm_w ? 1u : 0u) | (op.norm_add ? 2u : 0u));
+                                            : ((op.norm_w ? 1u : 0u) | (op.norm_add ? 2u : 0u) |
+                                               (op.rms_strided ? 4u : 0u));
+                        // elem==1 only: c[4..6] are otherwise zero (the array
+                        // is zero-initialised and elem 14 uses just c[0..3]).
+                        if (op.elem == 1) {
+                            c[4] = op.rms_strided ? op.rms_s1 : 0u;
+                            c[5] = op.rms_strided ? op.rms_s2 : 0u;
+                            c[6] = op.rms_strided ? op.rms_ne1 : 0u;
+                        }
                     }
                     if (op.elem == 1)
                         cl->SetPipelineState(g.pso_rmsnorm.Get());
@@ -5378,15 +5413,50 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 std::uint32_t eps_bits = 0;
                 std::memcpy(&eps_bits, &eps, sizeof(eps_bits));
                 o.eps_bits = eps_bits;
-                if (x->buffer->buft == &kHostBuft) {
+                // Strided rows the shader can read in place are bound by VA
+                // (host buft); anything else is gathered dense by rows into
+                // the scratch -- never a raw span copy, which would mix the
+                // interleaved neighbour data into the rows.
+                const bool x_strided = !ggml_is_contiguous(x);
+                const bool x_bind = x->buffer->buft == &kHostBuft && rms_rows_readable(x);
+                if (x_bind) {
                     o.staged = false;
+                    if (x_strided) {
+                        o.rms_strided = true;
+                        o.rms_s1 = static_cast<std::uint32_t>(x->nb[1] / 4);
+                        o.rms_s2 = static_cast<std::uint32_t>(x->ne[2] > 1 ? x->nb[2] / 4 : 0);
+                        o.rms_ne1 = static_cast<std::uint32_t>(x->ne[1]);
+                    }
                 } else {
-                    const std::size_t bytes = static_cast<std::size_t>(ggml_nbytes(x));
+                    if (x_strided &&
+                        std::find(produced.begin(), produced.end(), base_of(x)) != produced.end() &&
+                        !flush_r("rms-fused-gather"))
+                        return GGML_STATUS_FAILED;
+                    const std::size_t bytes =
+                        x_strided ? static_cast<std::size_t>(ggml_nelements(x)) * sizeof(float)
+                                  : static_cast<std::size_t>(ggml_nbytes(x));
                     if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
                         return GGML_STATUS_FAILED;
                     if (!ensure_xq(g, used + bytes))
                         return GGML_STATUS_FAILED;
-                    std::memcpy(g.xq_ptr + used, x->data, bytes);
+                    if (x_strided) {
+                        const std::size_t row_bytes =
+                            static_cast<std::size_t>(x->ne[0]) * sizeof(float);
+                        float* dstp = reinterpret_cast<float*>(g.xq_ptr + used);
+                        for (std::int64_t s = 0; s < x->ne[3]; ++s)
+                            for (std::int64_t t = 0; t < x->ne[2]; ++t)
+                                for (std::int64_t h = 0; h < x->ne[1]; ++h)
+                                    std::memcpy(dstp +
+                                                    ((static_cast<std::size_t>(s * x->ne[2] + t) *
+                                                          static_cast<std::size_t>(x->ne[1]) +
+                                                      static_cast<std::size_t>(h)) *
+                                                     static_cast<std::size_t>(x->ne[0])),
+                                                static_cast<const std::uint8_t*>(x->data) +
+                                                    s * x->nb[3] + t * x->nb[2] + h * x->nb[1],
+                                                row_bytes);
+                    } else {
+                        std::memcpy(g.xq_ptr + used, x->data, bytes);
+                    }
                     o.xq_off = used;
                     used += (bytes + 255) & ~std::size_t(255);
                     o.staged = true;
@@ -5799,7 +5869,27 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     a0 == y0 && ggml_nbytes(a) == ggml_nbytes(node) && ggml_are_same_shape(a, node);
                 a_overlap_bad = overlap && !exact;
             }
-            const std::size_t abytes = (a_host && !a_overlap_bad) ? 0 : ggml_nbytes(a);
+            // RMS_NORM over strided rows (design A): bind by VA with row
+            // strides when the rows are readable in place; otherwise gather
+            // dense by rows (never a raw span copy). Rows the shader cannot
+            // read in place are forced to the gather. The exact-alias test
+            // above already fails for a strided src (span != dst bytes), so
+            // a dst inside the src span stages instead of corrupting unread
+            // rows.
+            const bool is_rms = node->op == GGML_OP_RMS_NORM;
+            const bool rms_strided_src = is_rms && !ggml_is_contiguous(a) && rms_rows_readable(a);
+            if (is_rms && !ggml_is_contiguous(a) && !rms_rows_readable(a))
+                a_overlap_bad = true;
+            const std::size_t abytes =
+                (a_host && !a_overlap_bad)
+                    ? 0
+                    : (is_rms && !ggml_is_contiguous(a)
+                           ? static_cast<std::size_t>(ggml_nelements(a)) * sizeof(float)
+                           : ggml_nbytes(a));
+            if (is_rms && !ggml_is_contiguous(a) && abytes > 0 &&
+                std::find(produced.begin(), produced.end(), base_of(a)) != produced.end() &&
+                !flush_r("rms-gather"))
+                return GGML_STATUS_FAILED;
             // A CPU-written broadcast input can share gallocr storage with the
             // output. Preserve b before dispatch so the output UAV cannot
             // overwrite the values that the shader is still reading. A b that
@@ -5816,7 +5906,23 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 return GGML_STATUS_FAILED;
             Op o{node, 0, 0, true};
             if (abytes) {
-                std::memcpy(g.xq_ptr + used, a->data, abytes);
+                if (is_rms && !ggml_is_contiguous(a)) {
+                    const std::size_t row_bytes =
+                        static_cast<std::size_t>(a->ne[0]) * sizeof(float);
+                    float* dstp = reinterpret_cast<float*>(g.xq_ptr + used);
+                    for (std::int64_t s = 0; s < a->ne[3]; ++s)
+                        for (std::int64_t t = 0; t < a->ne[2]; ++t)
+                            for (std::int64_t h = 0; h < a->ne[1]; ++h)
+                                std::memcpy(dstp + ((static_cast<std::size_t>(s * a->ne[2] + t) *
+                                                         static_cast<std::size_t>(a->ne[1]) +
+                                                     static_cast<std::size_t>(h)) *
+                                                    static_cast<std::size_t>(a->ne[0])),
+                                            static_cast<const std::uint8_t*>(a->data) +
+                                                s * a->nb[3] + t * a->nb[2] + h * a->nb[1],
+                                            row_bytes);
+                } else {
+                    std::memcpy(g.xq_ptr + used, a->data, abytes);
+                }
                 g.phase.staged_bytes += abytes;
                 o.xq_off = used;
                 used += (abytes + 255) & ~std::size_t(255);
@@ -5858,6 +5964,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 float eps = 0.0f;
                 std::memcpy(&eps, node->op_params, sizeof(eps));
                 std::memcpy(&o.eps_bits, &eps, sizeof(eps));
+            }
+            if (o.elem == 1 && rms_strided_src && !o.staged) {
+                o.rms_strided = true;
+                o.rms_s1 = static_cast<std::uint32_t>(a->nb[1] / 4);
+                o.rms_s2 = static_cast<std::uint32_t>(a->ne[2] > 1 ? a->nb[2] / 4 : 0);
+                o.rms_ne1 = static_cast<std::uint32_t>(a->ne[1]);
             }
             if (o.elem == 14) {
                 o.total = static_cast<std::uint32_t>(node->ne[0]);
@@ -6438,6 +6550,13 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                (!t->buffer || t->buffer->buft == &kHostBuft ||
                 ggml_backend_buffer_is_host(t->buffer));
     };
+    // RMS_NORM only: same placement as f32_host, but the row layout (dense
+    // rows, disjoint strides) is checked separately by rms_rows_readable.
+    const auto f32_host_rows = [](const ggml_tensor* t) {
+        return t && t->type == GGML_TYPE_F32 && t->nb[0] == sizeof(float) &&
+               (!t->buffer || t->buffer->buft == &kHostBuft ||
+                ggml_backend_buffer_is_host(t->buffer));
+    };
     // A read-only operand (bias / norm weight / patch weight) may live in the
     // D3D12_Weights heap: the kernels bind it as a root SRV, never as UAV.
     const auto f32_read = [](const ggml_tensor* t) {
@@ -6636,8 +6755,11 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     }
     case GGML_OP_RMS_NORM: {
         // One group per row (ne[1..3] are all rows); each thread strides over
-        // the whole row, so n is not limited by the group width.
-        if (!gpu().rmsnorm_ready || (gpu().elem_mask & 1u) == 0 || !f32_host(op->src[0]))
+        // the whole row, so n is not limited by the group width. Strided
+        // disjoint rows are admitted behind the same elem bit0 knob; the
+        // collector passes their strides and the shader reads X[h*s1+t*s2+i].
+        if (!gpu().rmsnorm_ready || (gpu().elem_mask & 1u) == 0 || !f32_host_rows(op->src[0]) ||
+            !rms_rows_readable(op->src[0]))
             return false;
         const ggml_tensor* a = op->src[0];
         float eps = 0.0f;
@@ -9211,6 +9333,131 @@ D3d12SelftestRow run_sigmoid_case(ggml_backend_t backend) {
     return row;
 }
 
+// RMS_NORM over dense and strided-row inputs (elem==1). Encodes n=ne0,
+// k=ne1, ncols=ne2. Layouts: 0 = dense [ne0,ne1,ne2] input; 1 = Q-like
+// Q+gate interleave (base [2*ne0*ne1, ne2], view nb1=2*ne0 floats, the gate
+// half poisoned so a dense misread is loud); 2 = GDN-like 4D view (base
+// [3*ne0*ne1, ne2], s2 = 3*ne0*ne1 floats, sibling blocks poisoned). fused
+// adds the MUL(weight) the collector folds into the norm dispatch; without
+// it the generic elem==1 dispatch runs. Reference: RMSNorm (eps=1e-6) over
+// the logical rows read from the base values, times the weight when fused.
+// Verdict: rel_err <= 1e-4 against max|ref| (the vision-case tolerance).
+D3d12SelftestRow run_rmsnorm_case(ggml_backend_t backend, const char* type, int ne0, int ne1,
+                                  int ne2, int layout, bool fused) {
+    D3d12SelftestRow row;
+    row.type = type;
+    row.n = ne0;
+    row.k = ne1;
+    row.ncols = ne2;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* base = nullptr;
+    ggml_tensor* input = nullptr;
+    const auto row_off = [&](int h, int t) -> std::size_t {
+        if (layout == 1)
+            return static_cast<std::size_t>(t) * 2u * ne0 * ne1 +
+                   static_cast<std::size_t>(h) * 2u * ne0;
+        if (layout == 2)
+            return static_cast<std::size_t>(t) * 3u * ne0 * ne1 + static_cast<std::size_t>(h) * ne0;
+        return static_cast<std::size_t>(t) * ne0 * ne1 + static_cast<std::size_t>(h) * ne0;
+    };
+    if (layout == 1) {
+        base = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 2 * ne0 * ne1, ne2);
+        input = ggml_view_3d(ctx.get(), base, ne0, ne1, ne2, 2 * ne0 * sizeof(float),
+                             2 * ne0 * ne1 * sizeof(float), 0);
+    } else if (layout == 2) {
+        base = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 3 * ne0 * ne1, ne2);
+        input = ggml_view_4d(ctx.get(), base, ne0, ne1, ne2, 1, ne0 * sizeof(float),
+                             3 * ne0 * ne1 * sizeof(float), 3 * ne0 * ne1 * ne2 * sizeof(float), 0);
+    } else {
+        base = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, ne0, ne1, ne2);
+        input = base;
+    }
+    ggml_tensor* w = fused ? ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, ne0) : nullptr;
+    ggml_tensor* normed = ggml_rms_norm(ctx.get(), input, 1e-6f);
+    ggml_tensor* y = fused ? ggml_mul(ctx.get(), normed, w) : normed;
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buf(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
+    if (!buf) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    std::vector<float> base_vals(static_cast<std::size_t>(ggml_nelements(base)));
+    std::mt19937 rng(20261215u + static_cast<unsigned>(layout * 1000 + ne2));
+    std::uniform_real_distribution<float> uni(-2.f, 2.f);
+    for (float& v : base_vals)
+        v = uni(rng);
+    if (layout == 1) { // poison the gate half of every head block
+        for (int t = 0; t < ne2; ++t)
+            for (int h = 0; h < ne1; ++h)
+                for (int i = ne0; i < 2 * ne0; ++i)
+                    base_vals[row_off(h, t) + i] += 100.f;
+    } else if (layout == 2) { // poison the sibling k/v blocks of every token
+        for (int t = 0; t < ne2; ++t)
+            for (std::size_t i = static_cast<std::size_t>(t) * ne0 * ne1;
+                 i < base_vals.size() && i < static_cast<std::size_t>(t + 1) * 3 * ne0 * ne1; ++i)
+                if (i >= static_cast<std::size_t>(t) * 3 * ne0 * ne1 + ne0 * ne1)
+                    base_vals[i] += 100.f;
+    }
+    std::vector<float> wv(fused ? static_cast<std::size_t>(ne0) : 0);
+    for (int i = 0; i < ne0; ++i)
+        wv[static_cast<std::size_t>(i)] = 0.75f + 0.05f * static_cast<float>(i % 13);
+    std::vector<float> expected(static_cast<std::size_t>(ne0) * ne1 * ne2);
+    for (int t = 0; t < ne2; ++t) {
+        for (int h = 0; h < ne1; ++h) {
+            const std::size_t off = row_off(h, t);
+            double ss = 0.0;
+            for (int i = 0; i < ne0; ++i) {
+                const double v = base_vals[off + i];
+                ss += v * v;
+            }
+            const double scale = 1.0 / std::sqrt(ss / ne0 + 1e-6);
+            for (int i = 0; i < ne0; ++i) {
+                const std::size_t idx =
+                    static_cast<std::size_t>(i) +
+                    static_cast<std::size_t>(ne0) *
+                        (static_cast<std::size_t>(h) + static_cast<std::size_t>(t) * ne1);
+                expected[idx] = static_cast<float>(base_vals[off + i] * scale *
+                                                   (fused ? wv[static_cast<std::size_t>(i)] : 1.0));
+            }
+        }
+    }
+    ggml_backend_tensor_set(base, base_vals.data(), 0, base_vals.size() * sizeof(float));
+    if (fused)
+        ggml_backend_tensor_set(w, wv.data(), 0, wv.size() * sizeof(float));
+    ggml_cgraph* graph = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(graph, y);
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    std::vector<float> actual(expected.size());
+    ggml_backend_tensor_get(y, actual.data(), 0, actual.size() * sizeof(float));
+    double max_diff = 0.0, max_ref = 0.0;
+    bool finite = true;
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        finite = finite && std::isfinite(actual[i]);
+        if (std::isfinite(actual[i])) {
+            max_diff = std::max(max_diff, std::fabs(static_cast<double>(actual[i]) - expected[i]));
+            max_ref = std::max(max_ref, std::fabs(static_cast<double>(expected[i])));
+        }
+    }
+    if (!finite)
+        max_diff = std::numeric_limits<double>::infinity();
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && row.rel_err <= 1e-4;
+    if (!row.ok)
+        row.error = finite ? "mismatch vs rmsnorm reference" : "non-finite rmsnorm output";
+    return row;
+}
+
 } // namespace
 
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
@@ -9416,6 +9663,17 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_softplus_case(backend));
     if (gpu().sigmoid_ready && include("sigmoid"))
         out->push_back(run_sigmoid_case(backend));
+    // RMS_NORM (elem==1): dense fused regression, the Q+gate strided fused
+    // shape (prefill and T=1 decode), the strided unfused generic dispatch,
+    // and the GDN-like 4D view. All behind the same rmsnorm PSO/elem bit0
+    // the production gate uses; no extra knob.
+    if (gpu().rmsnorm_ready && (gpu().elem_mask & 1u) != 0 && include("rmsnorm")) {
+        out->push_back(run_rmsnorm_case(backend, "rmsnorm", 256, 8, 304, 0, true));
+        out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 256, 8, 304, 1, true));
+        out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 256, 8, 1, 1, true));
+        out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided_unfused", 256, 8, 304, 1, false));
+        out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 128, 16, 64, 2, false));
+    }
     if (!no_filter && out->empty())
         log_output("[xllama] d3d12be: no cases matched d3d12-selftest-cases.txt\n");
     ggml_backend_free(backend);
