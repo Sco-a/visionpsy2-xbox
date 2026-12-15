@@ -5966,7 +5966,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.sc_s = static_cast<std::uint32_t>(f.bx->nb[0] / sizeof(float));
             o.eps_bits = static_cast<std::uint32_t>(f.bx->nb[1] / sizeof(float));
             o.fa_mask_stride = static_cast<std::uint32_t>(weight->nb[1] / sizeof(float));
-            o.fa_dk = static_cast<std::uint32_t>(node->src[0]->nb[1] / sizeof(float));
+            // node->src[0] is the CONCAT; the state stride is nb[1] of the
+            // state VIEW (concat->src[0], shape [taps-1, C]), not the CONCAT.
+            o.fa_dk = static_cast<std::uint32_t>(node->src[0]->src[0]->nb[1] / sizeof(float));
             o.fused_bx_va = tensor_va(f.bx);
             o.fused_state_va = tensor_va(f.state);
             ops.push_back(o);

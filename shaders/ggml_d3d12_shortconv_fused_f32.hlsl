@@ -41,8 +41,8 @@ RWByteAddressBuffer State : register(u1);
     [loop] for (uint k = 0u; k < taps; ++k) {
         // X[t + k] lives in the state when t+k < taps-1, in bx otherwise.
         const int xi = int(token) + int(k) - int(taps - 1u);
-        const uint sidx = uint(clamp(xi, 0, int(taps - 2u)));
-        const uint bidx = uint(clamp(xi - int(taps - 1u), 0, int(n_tokens) - 1));
+        const uint sidx = uint(clamp(xi + int(taps - 1u), 0, int(taps - 2u))); // slot = token+k
+        const uint bidx = uint(clamp(xi, 0, int(n_tokens) - 1)); // bx idx = token+k-(taps-1)
         const float vs = asfloat(State.Load((ch * state_chan_stride + sidx) * 4u));
         const float vb = Bx[bidx * bx_tok_stride + ch * bx_chan_stride];
         const float x = xi < 0 ? vs : vb;
