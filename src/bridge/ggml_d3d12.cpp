@@ -1360,9 +1360,9 @@ struct Gpu {
         bool in_flight = false;
     };
     Slot slots[2];
-    bool async_submit = false; // d3d12-async-submit.txt = 1 (exact)
-    int async_ring = 1;        // 2 only when async_submit and no debug forcing
-    int cur_slot = 0;          // slot the collector stages into (mirror index)
+    bool async_submit = true; // d3d12-async-submit.txt = 0 disables (opt-out)
+    int async_ring = 1;       // 2 only when async_submit and no debug forcing
+    int cur_slot = 0;         // slot the collector stages into (mirror index)
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso[kPsoCount][2]; // [type][0 = 64 threads, 1 = 128]
     // A2's two-columns-per-group kernels; nullable individually, baseline wins.
@@ -2095,7 +2095,16 @@ bool init_gpu(Gpu& g) {
         err = d3d12c::hr_message("CreateCommandQueue", hr);
         return false;
     }
-    g.async_submit = d3d12_flag_enabled(read_local_text("d3d12-async-submit.txt"));
+    // Opt-out (default on): porteiro PASS - full selftest suite, 10-request
+    // soak clean, H20 profile wall-gpu tower 26->5 ms / lm 30->20 ms.
+    // Exact "0" content restores the synchronous slot-0 path.
+    {
+        const std::string async_knob = read_local_text("d3d12-async-submit.txt");
+        const auto async_first = async_knob.find_first_not_of(" \t\r\n");
+        g.async_submit =
+            !(async_first != std::string::npos && async_knob[async_first] == '0' &&
+              async_knob.find_first_not_of(" \t\r\n", async_first + 1) == std::string::npos);
+    }
     for (int i = 0; i < 2; ++i) {
         hr = g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
                                               IID_PPV_ARGS(&g.slots[i].alloc));
