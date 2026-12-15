@@ -475,12 +475,22 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         vp.print_timings = false;
         vp.warmup = false;
         vp.n_threads = kVisionCpuThreads;
-        // The SigLIP encoder keeps the scores (48 MiB/layer) in D3D12_Host
-        // unless clip.cpp emits ggml_flash_attn_ext.  The F32 K/V FA shader
-        // fuses QK^T, softmax and P·V; opt in until the parity gate passes.
-        vp.flash_attn_type = d3d12_flag_enabled(read_local_text("d3d12-vision-fa.txt"))
-                                 ? LLAMA_FLASH_ATTN_TYPE_ENABLED
-                                 : LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        // The vision tower keeps the scores (48 MiB/layer) in D3D12_Host on
+        // the explicit path; ggml_flash_attn_ext fuses QK^T, softmax and P·V.
+        // Default ON (opt-out, like the other accel knobs): the dk64 tower FA
+        // porteiro passed on console (cast elem 24 + FA rel_err=1.95e-06,
+        // TTFT 2.17s -> ~1.6s). Exact "0" content disables; nodes the D3D12
+        // FA gate rejects (dk outside {64,128,256}, PSO absent) still fall
+        // back through the sched, so other towers stay correct.
+        {
+            const std::string fa_knob = read_local_text("d3d12-vision-fa.txt");
+            const auto fa_first = fa_knob.find_first_not_of(" \t\r\n");
+            const bool fa_opt_out =
+                fa_first != std::string::npos && fa_knob[fa_first] == '0' &&
+                fa_knob.find_first_not_of(" \t\r\n", fa_first + 1) == std::string::npos;
+            vp.flash_attn_type =
+                fa_opt_out ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        }
     #ifdef _WIN32
         // Parity debugging: clip.cpp dumps the final image embeddings
         // (shape/stats/first 16 values) when this env var is set. The knob
