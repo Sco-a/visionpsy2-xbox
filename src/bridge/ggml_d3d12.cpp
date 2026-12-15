@@ -5143,6 +5143,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_GLU:
         case GGML_OP_FLASH_ATTN_EXT:
         case GGML_OP_GATED_DELTA_NET:
+        case GGML_OP_SCALE:
         case GGML_OP_SET_ROWS:
         case GGML_OP_CPY:
         case GGML_OP_CONT:
