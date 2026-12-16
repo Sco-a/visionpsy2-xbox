@@ -1119,6 +1119,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA_TOWER 1
             #include "ggml_d3d12_flash_attn_f16_tower_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_tower48_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_TOWER48 1
+            #include "ggml_d3d12_flash_attn_f16_tower48_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_F32 1
             #include "ggml_d3d12_flash_attn_f32_dxil.h"
@@ -1522,6 +1526,9 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_fa_tower; // vision-tower FA, dk=64 no-mask
     bool fa_tower = true; // d3d12-fa-tower.txt = 0 disables (opt-out, porteiro PASS)
     bool fa_tower_ready = false;
+    ComPtr<ID3D12PipelineState> pso_fa_tower48; // tower FA QT=48 transposed, dk=64
+    bool fa_tower48 = false;                    // d3d12-fa-tower48.txt = 1 enables (opt-in, H48 S1)
+    bool fa_tower48_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_f32; // CLIP encoder, F32 K/V, d=64
     bool fa_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_q8, pso_fa_d128_q8; // q8_0 KV cache
@@ -2187,6 +2194,14 @@ bool init_gpu(Gpu& g) {
         }
     }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_TOWER48
+    {
+        // Opt-in (default off): tower48 (QT=48, transposed dispatch)
+        // wins over tower32 when this knob is on; absent/0 keeps the
+        // current tower32/generic selection untouched (H48 S1).
+        g.fa_tower48 = d3d12_flag_enabled(read_local_text("d3d12-fa-tower48.txt"));
+    }
+            #endif
             #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
     {
         const std::string vec_knob = read_local_text("d3d12-fa-gqa-vec.txt");
@@ -2825,6 +2840,23 @@ bool init_gpu(Gpu& g) {
             }
         }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_TOWER48
+        if (g.flash_attn && g.fa_tower48) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pdt48 = {};
+            pdt48.pRootSignature = g.root.Get();
+            pdt48.CS.pShaderBytecode = kGgmlD3d12FlashAttnF16Tower48Dxil;
+            pdt48.CS.BytecodeLength = kGgmlD3d12FlashAttnF16Tower48DxilSize;
+            const HRESULT hrt48 =
+                g.device->CreateComputePipelineState(&pdt48, IID_PPV_ARGS(&g.pso_fa_tower48));
+            if (FAILED(hrt48)) {
+                log_output("[xllama] d3d12: FLASH_ATTN tower48 PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hrt48) + "\n");
+                g.pso_fa_tower48.Reset();
+            } else {
+                g.fa_tower48_ready = true;
+            }
+        }
+            #endif
             #ifdef XLLAMA_D3D12_HAS_FA_F32
         if (g.flash_attn) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd32 = {};
@@ -2892,6 +2924,7 @@ bool init_gpu(Gpu& g) {
                " fa_ready=" + (g.fa_ready ? "1" : "0") + " fa128=" + (g.fa_d128_ready ? "1" : "0") +
                " fa32=" + (g.fa_f32_ready ? "1" : "0") + " fa256=" + (g.fa_d256_ready ? "1" : "0") +
                " fa_tower=" + (g.fa_tower_ready ? "1" : "0") +
+               " fa_tower48=" + (g.fa_tower48_ready ? "1" : "0") +
                " fa_gqa_vec=" + (g.fa_gqa_vec ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
@@ -4024,6 +4057,8 @@ struct Op {
     bool fa_gqa = false;
     // Tower variant (dk=64, no mask, GQA 1:1): dedicated PSO, same fa_c.
     bool fa_tower = false;
+    // Tower48 variant (QT=48, transposed dispatch): wins over fa_tower.
+    bool fa_tower48 = false;
     std::uint32_t fa_splits = 0;
     // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
     bool bcast_tok = false;
@@ -4825,6 +4860,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         missing_pso = true;
                         return;
         #endif
+                    } else if (op.fa_tower48) {
+                        // Tower48 dk=64 no-mask PSO (same fa_c layout,
+                        // transposed dispatch). The planner only sets
+                        // fa_tower48 when the tower48 PSO was created,
+                        // so pso_fa_tower48 is non-null here.
+                        cl->SetPipelineState(g.pso_fa_tower48.Get());
                     } else if (op.fa_tower) {
                         // Tower dk=64 no-mask PSO (same fa_c layout). The
                         // planner only sets fa_tower when the tower PSO
@@ -5156,6 +5197,13 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         return;
         #endif
                         (void)fa_split_raw;
+                    } else if (op.fa_tower48) {
+                        // Transposed tower48 dispatch: tiles on x, heads
+                        // on y (sc_e = N tokens, sc_t = n_head), so the
+                        // resident window stays on one head and its K/V
+                        // remains L2-resident across the head's tiles.
+                        cl->Dispatch(static_cast<UINT>((op.sc_e + 47u) / 48u),
+                                     static_cast<UINT>(op.sc_t), 1);
                     } else {
                         // Query tile is 16 rows for dk=64/128, 8 for dk=256,
                         // 32 for the tower PSO.
@@ -6452,9 +6500,16 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // layout as the generic kernel, dedicated PSO behind the
             // opt-in knob. The planner only sets this when the PSO was
             // created, so dispatch can trust pso_fa_tower is non-null.
-            o.fa_tower = g.fa_tower && g.fa_tower_ready && k->type == GGML_TYPE_F16 &&
-                         v->type == GGML_TYPE_F16 && q->ne[0] == 64 && mask == nullptr &&
-                         q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
+            // Tower48 uses the same shape predicate plus its own opt-in
+            // knob/PSO and wins over tower32 (precedence tower48 >
+            // tower > generic); tower32 stays selected only when
+            // tower48 did not claim the op.
+            o.fa_tower48 = g.fa_tower48 && g.fa_tower48_ready && k->type == GGML_TYPE_F16 &&
+                           v->type == GGML_TYPE_F16 && q->ne[0] == 64 && mask == nullptr &&
+                           q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
+            o.fa_tower = !o.fa_tower48 && g.fa_tower && g.fa_tower_ready &&
+                         k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 && q->ne[0] == 64 &&
+                         mask == nullptr && q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
             // No CPU pack: submit_ops binds Q/K/V/mask as their tensor VAs.
             // The ROPE/SET_ROWS writes in this command list are ordered by the
             // UAV barrier before the FA dispatch.
@@ -12136,6 +12191,13 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q4_0, "q4_0", 1024, 1024, 512},
         {GGML_TYPE_Q4_K, "q4_k", 1024, 1024, 512},
         {GGML_TYPE_Q6_K, "q6_k", 1024, 1024, 512},
+        // VisionPsy2 LM shapes at ncols=304, the single-batch prefill width
+        // (tile-64 GEMM, last column tile padded): all five projections.
+        {GGML_TYPE_Q6_K, "q6_k", 6144, 1024, 304},
+        {GGML_TYPE_Q6_K, "q6_k", 2048, 1024, 304},
+        {GGML_TYPE_Q6_K, "q6_k", 1024, 2048, 304},
+        {GGML_TYPE_Q6_K, "q6_k", 4096, 1024, 304},
+        {GGML_TYPE_Q6_K, "q6_k", 512, 1024, 304},
         {GGML_TYPE_Q5_K, "q5_k", 11008, 2048, 1},
         {GGML_TYPE_Q5_K, "q5_k", 2048, 11008, 1},
         {GGML_TYPE_Q5_K, "q5_k", 1024, 1024, 7},

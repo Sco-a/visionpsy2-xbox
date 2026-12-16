@@ -74,6 +74,13 @@ EXTRA = MINISTRAL | PREFILL | {
     ("q6_k", 9216, 3072, 8),
     ("q6_k", 9216, 3072, 16),
     ("q6_k", 3072, 9216, 31),
+    # VisionPsy2 LM tile-64 GEMM shapes at the single-batch prefill width
+    # (304 = 4*64 + 48 padded): porteiro for the Q6_K interleaved miolo.
+    ("q6_k", 6144, 1024, 304),
+    ("q6_k", 2048, 1024, 304),
+    ("q6_k", 1024, 2048, 304),
+    ("q6_k", 4096, 1024, 304),
+    ("q6_k", 512, 1024, 304),
     # Vision LLM shapes, emitted when d3d12-vision=1: Q8_0 K=576 (64-element
     # tail) and F16 K=4304 (16-element tail), MMV and GEMM widths.
     ("q8_0", 576, 576, 1),

@@ -267,6 +267,17 @@ compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_d256.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" "kGgmlD3d12FlashAttnF16TowerDxil"
+# QT=48 tower variant: a refusal is a finding (H48 passo 0), not a build
+# failure, so skip only this header (the host's __has_include guard then
+# leaves fa_tower48_ready false; gemm_f16packed precedent). compile_one
+# runs under `if !`, which disables errexit inside it, so a refused
+# compile may still emit a partial header: remove it explicitly.
+if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower48.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower48_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16_tower48.hlsl" "kGgmlD3d12FlashAttnF16Tower48Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower48_dxil.h"
+	echo "WARNING: fxc refused flash_attn_f16_tower48 (cs_5_1); skipping tower48 header" >&2
+fi
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_splitk_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" "kGgmlD3d12FlashAttnF16SplitkDxil"
