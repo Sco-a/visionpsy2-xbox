@@ -161,6 +161,190 @@ void log_single_batch_route(bool on, const char* reason) {
     }
 }
 
+// H59 section 3.1 knob snapshot, observe-only in this change: at each vision
+// request boundary, reread the pure tier-S knob files and log one
+// `knob-snapshot:` line. Pure = H59 tier S classified "no creation" and
+// consulted per graph/op by the planner (init reads in ggml_d3d12.cpp:
+// elem_mask, rope_yarn, fa_gqa_vec, vision_*_cpu, vision_max_ops,
+// attn_noflush, fence_timeout_ms, fence_spin, dispatch_timing,
+// backend_profile, async_submit, gpu_argmax). PSO/root-tied tier-S knobs
+// (elementwise/ssmconv/softmax/swiglu, rope, kv-ops/shortconv, fa-d128/
+// d256/splitk/tower, gdn-*, gemm-v2/cols2/gemm/f32x/q4k-f32x, bias-add,
+// vision) and tier L/X are not reread: they need the H59 section 3.2
+// super-set boot first. Flips are NOT applied (backend fields keep init
+// values; the real per-request flip of the pure bools is future work after
+// the console porteiro), so values are file-effective under init parsing
+// and the line carries applied=0. Gated by d3d12-h20-timing.txt at the call
+// site. Only called from vision_generate, which holds VisionRuntime.mu, so
+// the previous snapshot needs no lock of its own.
+struct KnobSnapshot {
+    unsigned elem_mask = 0xFFu;
+    bool rope_yarn = true;
+    bool fa_gqa_vec = false;
+    bool vision_norm_cpu = false;
+    bool vision_attn_cpu = false;
+    bool vision_im2col_cpu = false;
+    bool vision_gelu_cpu = false;
+    int vision_max_ops = 0;
+    bool attn_noflush = false;
+    std::uint64_t fence_timeout_ms = 30000;
+    bool fence_spin = true;
+    bool dispatch_timing = false;
+    bool backend_profile = false;
+    bool async_submit = true;
+    bool gpu_argmax = false;
+    bool valid = false;
+};
+
+bool snap_flag(const char* name) {
+    return d3d12_flag_enabled(read_local_text(name));
+}
+
+bool snap_flag_empty_on(const char* name) {
+    const std::string raw = read_local_text(name);
+    return raw.empty() || d3d12_flag_enabled(raw);
+}
+
+bool snap_exact_zero(const char* name) {
+    const std::string raw = read_local_text(name);
+    const auto first = raw.find_first_not_of(" \t\r\n");
+    return first != std::string::npos && raw[first] == '0' &&
+           raw.find_first_not_of(" \t\r\n", first + 1) == std::string::npos;
+}
+
+unsigned snap_elem_mask() {
+    const std::string raw = read_local_text("d3d12-elementwise-mask.txt");
+    if (!raw.empty()) {
+        char* end = nullptr;
+        const long v = std::strtol(raw.c_str(), &end, 0);
+        if (end && end != raw.c_str() && v >= 0)
+            return static_cast<unsigned>(v) & 0xFFu;
+    }
+    return 0xFFu;
+}
+
+int snap_vision_max_ops() {
+    const std::string raw = read_local_text("d3d12-vision-max-ops.txt");
+    if (!raw.empty()) {
+        char* end = nullptr;
+        const long v = std::strtol(raw.c_str(), &end, 10);
+        if (end && end != raw.c_str() && v >= 0 && v <= 4096)
+            return static_cast<int>(v);
+    }
+    return 0;
+}
+
+std::uint64_t snap_fence_timeout_ms() {
+    const std::string raw = read_local_text("d3d12-fence-timeout-ms.txt");
+    const auto first = raw.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos || raw[first] < '0' || raw[first] > '9')
+        return 30000;
+    const auto v = parse_knob_int(raw);
+    if (!v || *v < 1 || *v > 600000)
+        return 30000;
+    return static_cast<std::uint64_t>(*v);
+}
+
+void log_knob_snapshot(bool enabled) {
+    if (!enabled)
+        return;
+    KnobSnapshot cur;
+    cur.elem_mask = snap_elem_mask();
+    cur.rope_yarn = snap_flag_empty_on("d3d12-rope-yarn.txt");
+    cur.fa_gqa_vec = snap_flag_empty_on("d3d12-fa-gqa-vec.txt");
+    cur.vision_norm_cpu = snap_flag("d3d12-vision-norm-cpu.txt");
+    cur.vision_attn_cpu = snap_flag("d3d12-vision-attn-cpu.txt");
+    cur.vision_im2col_cpu = snap_flag("d3d12-vision-im2col-cpu.txt");
+    cur.vision_gelu_cpu = snap_flag("d3d12-vision-gelu-cpu.txt");
+    cur.vision_max_ops = snap_vision_max_ops();
+    cur.attn_noflush = snap_flag("d3d12-attn-noflush.txt");
+    cur.fence_timeout_ms = snap_fence_timeout_ms();
+    cur.fence_spin = !snap_flag("d3d12-fence-event.txt");
+    cur.dispatch_timing = snap_flag("d3d12-dispatch-timing.txt");
+    cur.backend_profile = snap_flag("d3d12-backend-profile.txt");
+    cur.async_submit = !snap_exact_zero("d3d12-async-submit.txt");
+    cur.gpu_argmax = snap_flag("d3d12-gpu-argmax.txt");
+    cur.valid = true;
+
+    static KnobSnapshot prev;
+    const auto b01 = [](bool v) { return v ? "1" : "0"; };
+    char mask_a[8] = {};
+    char mask_b[8] = {};
+    std::snprintf(mask_a, sizeof(mask_a), "0x%02x", cur.elem_mask);
+    std::snprintf(mask_b, sizeof(mask_b), "0x%02x", prev.elem_mask);
+    std::string diff;
+    const auto add_diff = [&](const char* name, const std::string& was, const std::string& now) {
+        if (was == now)
+            return;
+        if (!diff.empty())
+            diff += ",";
+        diff += name;
+        diff += ":";
+        diff += was;
+        diff += "->";
+        diff += now;
+    };
+    if (!prev.valid) {
+        diff = "first";
+    } else {
+        add_diff("elem_mask", mask_b, mask_a);
+        add_diff("rope_yarn", b01(prev.rope_yarn), b01(cur.rope_yarn));
+        add_diff("fa_gqa_vec", b01(prev.fa_gqa_vec), b01(cur.fa_gqa_vec));
+        add_diff("vision_norm_cpu", b01(prev.vision_norm_cpu), b01(cur.vision_norm_cpu));
+        add_diff("vision_attn_cpu", b01(prev.vision_attn_cpu), b01(cur.vision_attn_cpu));
+        add_diff("vision_im2col_cpu", b01(prev.vision_im2col_cpu), b01(cur.vision_im2col_cpu));
+        add_diff("vision_gelu_cpu", b01(prev.vision_gelu_cpu), b01(cur.vision_gelu_cpu));
+        add_diff("vision_max_ops", std::to_string(prev.vision_max_ops),
+                 std::to_string(cur.vision_max_ops));
+        add_diff("attn_noflush", b01(prev.attn_noflush), b01(cur.attn_noflush));
+        add_diff("fence_timeout_ms", std::to_string(prev.fence_timeout_ms),
+                 std::to_string(cur.fence_timeout_ms));
+        add_diff("fence_spin", b01(prev.fence_spin), b01(cur.fence_spin));
+        add_diff("dispatch_timing", b01(prev.dispatch_timing), b01(cur.dispatch_timing));
+        add_diff("backend_profile", b01(prev.backend_profile), b01(cur.backend_profile));
+        add_diff("async_submit", b01(prev.async_submit), b01(cur.async_submit));
+        add_diff("gpu_argmax", b01(prev.gpu_argmax), b01(cur.gpu_argmax));
+        if (diff.empty())
+            diff = "none";
+    }
+    prev = cur;
+    std::string line = "[xllama] knob-snapshot:";
+    line += " elem_mask=";
+    line += mask_a;
+    line += " rope_yarn=";
+    line += b01(cur.rope_yarn);
+    line += " fa_gqa_vec=";
+    line += b01(cur.fa_gqa_vec);
+    line += " vision_norm_cpu=";
+    line += b01(cur.vision_norm_cpu);
+    line += " vision_attn_cpu=";
+    line += b01(cur.vision_attn_cpu);
+    line += " vision_im2col_cpu=";
+    line += b01(cur.vision_im2col_cpu);
+    line += " vision_gelu_cpu=";
+    line += b01(cur.vision_gelu_cpu);
+    line += " vision_max_ops=";
+    line += std::to_string(cur.vision_max_ops);
+    line += " attn_noflush=";
+    line += b01(cur.attn_noflush);
+    line += " fence_timeout_ms=";
+    line += std::to_string(cur.fence_timeout_ms);
+    line += " fence_spin=";
+    line += b01(cur.fence_spin);
+    line += " dispatch_timing=";
+    line += b01(cur.dispatch_timing);
+    line += " backend_profile=";
+    line += b01(cur.backend_profile);
+    line += " async_submit=";
+    line += b01(cur.async_submit);
+    line += " gpu_argmax=";
+    line += b01(cur.gpu_argmax);
+    line += " applied=0 diff=";
+    line += diff;
+    line += "\n";
+    log_output(line);
+}
+
 // Single mixed batch for the vision caller: [text, image, text] on seq 0 with
 // a freshly cleared memory (the caller owns llama_memory_clear). Positions
 // replicate mtmd_helper_eval_chunks exactly: text tokens advance the scalar
@@ -582,6 +766,17 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         double h20_decode_ms = 0.0;
         double h20_tokenize_ms = 0.0;
         const auto h20_now = [] { return std::chrono::steady_clock::now(); };
+        // H52 R2 gap sub-timers, same knob and mold (clock reads only under
+        // h20): knob_ms = h20 read above (from t_begin, stamped before the
+        // read) + the single-batch read below; clear_ms = the
+        // llama_memory_clear calls; eval_ms = tokenize-end -> eval entry
+        // (contains the first clear and the single-batch read).
+        double h20_gap_knob_ms = h20 ? elapsed_ms(t_begin, h20_now()) : 0.0;
+        double h20_gap_clear_ms = 0.0;
+        double h20_gap_eval_ms = 0.0;
+        std::chrono::steady_clock::time_point t_h20_dec_end = t_begin;
+        std::chrono::steady_clock::time_point t_h20_tok_end = t_begin;
+        log_knob_snapshot(h20);
         // Phase stats: take_stats resets the backend counters, so the prefill
         // line covers the encoder + LLM prefill and the decode line the loop.
         const auto log_phase = [&](const char* phase) {
@@ -622,8 +817,10 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         const auto t_h20_dec = h20 ? h20_now() : t_begin;
         auto decoded = mtmd_helper_bitmap_init_from_buf(r.state.mctx.get(), request.image.data(),
                                                         request.image.size(), false, opt);
-        if (h20)
-            h20_decode_ms = elapsed_ms(t_h20_dec, h20_now());
+        if (h20) {
+            t_h20_dec_end = h20_now();
+            h20_decode_ms = elapsed_ms(t_h20_dec, t_h20_dec_end);
+        }
         if (!decoded.bitmap)
             return set_err("failed to decode image bytes");
         mtmd::bitmap_ptr bitmap(decoded.bitmap);
@@ -639,8 +836,10 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         const auto t_h20_tok = h20 ? h20_now() : t_begin;
         if (mtmd_tokenize(r.state.mctx.get(), chunks.ptr.get(), &text, bitmaps, 1) != 0)
             return set_err("mtmd_tokenize failed");
-        if (h20)
-            h20_tokenize_ms = elapsed_ms(t_h20_tok, h20_now());
+        if (h20) {
+            t_h20_tok_end = h20_now();
+            h20_tokenize_ms = elapsed_ms(t_h20_tok, t_h20_tok_end);
+        }
         // eval_chunks requests logits on the last TEXT chunk only. A trailing
         // image chunk would leave no logits for the first sampled token.
         const size_t n_chunks = mtmd_input_chunks_size(chunks.ptr.get());
@@ -653,13 +852,19 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             return set_err("prompt + image exceeds the vision context budget");
 
         // One image turn per call: a fresh KV, not a persistent chat session.
+        const auto t_h20_clear0 = h20 ? h20_now() : t_begin;
         llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
+        if (h20)
+            h20_gap_clear_ms += elapsed_ms(t_h20_clear0, h20_now());
         llama_pos n_past = 0;
         log_output("[xllama] vision: eval chunks\n");
         // Opt-out knob: absent/empty/"1" enables the single mixed batch; an
         // exact "0" content leaves the helper path in charge. Preconditions
         // inside the function still fail closed to the helper.
+        const auto t_h20_sknob0 = h20 ? h20_now() : t_begin;
         const auto single_content = read_local_file("d3d12-vision-single-batch.txt");
+        if (h20)
+            h20_gap_knob_ms += elapsed_ms(t_h20_sknob0, h20_now());
         bool single_opt_out = false;
         if (single_content) {
             const auto& s = *single_content;
@@ -673,6 +878,9 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         bool single_ok = false;
         H20Segments h20_seg;
         const std::function<void()> on_tower_done = [&] { log_phase("vision_tower"); };
+        const auto t_h20_eval0 = h20 ? h20_now() : t_begin;
+        if (h20)
+            h20_gap_eval_ms = elapsed_ms(t_h20_tok_end, t_h20_eval0);
         if (single_batch) {
             rc = vision_eval_chunks_single_batch(
                 r.state.mctx.get(), r.state.ctx.get(), chunks.ptr.get(), 0, 0, /*logits_last=*/true,
@@ -681,7 +889,10 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             if (rc != 0 && rc != -2) {
                 // Encode/process may have left partial ubatches behind; the
                 // fresh-KV context makes clear + helper retry safe.
+                const auto t_h20_clear1 = h20 ? h20_now() : t_begin;
                 llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
+                if (h20)
+                    h20_gap_clear_ms += elapsed_ms(t_h20_clear1, h20_now());
             }
         }
         log_single_batch_route(single_ok, single_ok ? nullptr : single_reason);
@@ -713,6 +924,24 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                           single_ok ? 1 : 0, h20_decode_ms, h20_tokenize_ms, h20_seg.tower_ms,
                           h20_seg.batch_ms, h20_seg.lm_ms, prefill_ms - seg_sum, prefill_ms);
             log_output(msg);
+            // Gap partition (H52 section 4.3): pre = t_begin->decode-begin
+            // (h20 knob read, snapshot rereads, header parse, logs), mid =
+            // decode-end->tokenize-begin, eval = tokenize-end->eval entry,
+            // resid = single-batch preamble before its tower timer + route
+            // log (the whole helper eval when single-batch fell back, where
+            // tower/batch/lm stay zero). eval contains the first clear and
+            // the single-batch read: do not sum every field.
+            const double gap_all = prefill_ms - seg_sum;
+            const double pre_gap = elapsed_ms(t_begin, t_h20_dec);
+            const double mid_gap = elapsed_ms(t_h20_dec_end, t_h20_tok);
+            const double resid_gap = gap_all - (pre_gap + mid_gap + h20_gap_eval_ms);
+            char gmsg[320];
+            std::snprintf(gmsg, sizeof(gmsg),
+                          "[xllama] h20-gap clear_ms=%.3f knob_ms=%.3f eval_ms=%.3f "
+                          "pre_ms=%.3f mid_ms=%.3f resid_ms=%.3f gap_ms=%.3f\n",
+                          h20_gap_clear_ms, h20_gap_knob_ms, h20_gap_eval_ms, pre_gap, mid_gap,
+                          resid_gap, gap_all);
+            log_output(gmsg);
         }
         log_phase("vision_prefill");
 
