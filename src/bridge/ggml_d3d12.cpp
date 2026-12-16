@@ -1408,7 +1408,7 @@ struct Gpu {
     bool f32x_gemm_q4k_n32_ready = false;
     // Q4_K 128x64 GEMM variant (raw cache idx 6): created at init only when
     // the knob is on; the dispatch falls back to the 64-row tile on any miss.
-    bool gemm_tile128 = true; // d3d12-gemm-tile128.txt opt-out (absent = on)
+    bool gemm_tile128 = false; // d3d12-gemm-tile128.txt = 1 enables (porteiro FAIL 2026-12-16)
     bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
@@ -2307,7 +2307,12 @@ bool init_gpu(Gpu& g) {
     g.gemm_v2 = !knob_opt_out("d3d12-gemm-v2.txt");
     // Q4_K 128x64 GEMM tile (H47 section 5.4): opt-out, absent = on, so the
     // A/B is this knob alone with the wave predicate deciding per shape.
-    g.gemm_tile128 = !knob_opt_out("d3d12-gemm-tile128.txt");
+    // Opt-in after console porteiro FAIL (2026-12-16, pkg .69): the 128-row
+    // tile measured 0.29-0.34 TF at LM @304 shapes vs 0.60-0.67 for 64x64
+    // (occupancy cliff under /Od, as the H70 risk register predicted). The
+    // kernel and predicate stay for reference; d3d12-gemm-tile128.txt = 1
+    // re-enables for future A/Bs.
+    g.gemm_tile128 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile128.txt"));
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
