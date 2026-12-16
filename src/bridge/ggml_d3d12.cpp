@@ -1295,6 +1295,13 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q4_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q4_k_f32x_t64_dxil.h"
         #endif
+  // Q4_K 128-row GEMM variant (ROWS_TILE=128 of the same shader):
+        // optional on purpose -- the 64-row kernel above stays the required
+        // F32X path, and a missing r128 blob only disables the variant.
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_r128_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q4K_R128 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_r128_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h") &&                  \
                           __has_include(                                             \
                               "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h") &&             \
@@ -1399,6 +1406,10 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_gemm_q6k_n8, pso_gemm_q6k_n16, pso_gemm_q6k_n32;
     bool f32x_gemm_q4k_n8_ready = false, f32x_gemm_q4k_n16_ready = false;
     bool f32x_gemm_q4k_n32_ready = false;
+    // Q4_K 128x64 GEMM variant (raw cache idx 6): created at init only when
+    // the knob is on; the dispatch falls back to the 64-row tile on any miss.
+    bool gemm_tile128 = true; // d3d12-gemm-tile128.txt opt-out (absent = on)
+    bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
     bool f32x_gemm_q6k_n32_ready = false;
@@ -1523,6 +1534,10 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_gdn_prefill_v2;
     bool gdn_prefill_v2 = false, gdn_prefill_v2_ready = false; // d3d12-gdn-v2.txt
     bool gdn_decode = false; // d3d12-gdn-decode.txt opt-out: T == 1 via the v2 PSO
+    // H71 phase-measurement mask forwarded as fa_c[6] (shader ksnap):
+    // 1 = normal (default); bit1 (2) skips the v2 solve -- timing only,
+    // results are wrong on purpose. Absent/invalid knob keeps 1.
+    std::uint32_t gdn_phase_mask = 1;                            // d3d12-gdn-phase-mask.txt
     int gdn_k_param = -1, gdn_g_param = -1, gdn_beta_param = -1; // t2/t3/t4 root indices
     bool flash_attn = false, fa_ready = false;
     bool fa_d128 = true; // d3d12-fa-d128.txt = 0 disables the 3B d=128 FA
@@ -1690,12 +1705,13 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 }
 
         #ifdef XLLAMA_D3D12_HAS_F32X
-// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64.
+// Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 gemm128x64
+// (Q4_K only; idx 6 is never requested for the other types).
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[6] = {};
-    static ID3D12PipelineState* q6k[6] = {};
-    static ID3D12PipelineState* q80[6] = {};
-    static ID3D12PipelineState* f16[6] = {};
+    static ID3D12PipelineState* q4k[7] = {};
+    static ID3D12PipelineState* q6k[7] = {};
+    static ID3D12PipelineState* q80[7] = {};
+    static ID3D12PipelineState* f16[7] = {};
     switch (type) {
     case GGML_TYPE_Q4_K:
         return q4k;
@@ -1738,6 +1754,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             blob = kGgmlD3d12GemmQ4KF32xN32Dxil;
             size = kGgmlD3d12GemmQ4KF32xN32DxilSize;
             break;
+        case 6:
+            #ifdef XLLAMA_D3D12_HAS_Q4K_R128
+            blob = kGgmlD3d12GemmQ4KF32xR128Dxil;
+            size = kGgmlD3d12GemmQ4KF32xR128DxilSize;
+            break;
+            #else
+            return false; // no r128 blob: the dispatch keeps the 64-row tile
+            #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
             size = kGgmlD3d12GemmQ4KF32xDxilSize;
@@ -2268,8 +2292,22 @@ bool init_gpu(Gpu& g) {
     // T == 1 decode through the v2 chunkwise PSO (the gate additionally
     // requires gdn_prefill_v2_ready; "0" keeps decode on the CPU).
     g.gdn_decode = !knob_opt_out("d3d12-gdn-decode.txt");
+    {
+        // H71: 0..3 accepted (bit1 = skip-solve measurement); anything else
+        // (absent, garbage, out of range) keeps the normal mask 1.
+        const std::string raw = read_local_text("d3d12-gdn-phase-mask.txt");
+        if (!raw.empty()) {
+            char* end = nullptr;
+            const long v = std::strtol(raw.c_str(), &end, 0);
+            if (end && end != raw.c_str() && v >= 0 && v <= 3)
+                g.gdn_phase_mask = static_cast<std::uint32_t>(v);
+        }
+    }
     g.vision = d3d12_flag_enabled(read_local_text("d3d12-vision.txt"));
     g.gemm_v2 = !knob_opt_out("d3d12-gemm-v2.txt");
+    // Q4_K 128x64 GEMM tile (H47 section 5.4): opt-out, absent = on, so the
+    // A/B is this knob alone with the wave predicate deciding per shape.
+    g.gemm_tile128 = !knob_opt_out("d3d12-gemm-tile128.txt");
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
@@ -2676,6 +2714,10 @@ bool init_gpu(Gpu& g) {
             raw_f32x_pso(g, GGML_TYPE_Q6_K, i, &p);
             raw_f32x_pso(g, GGML_TYPE_Q8_0, i, &p);
         }
+        if (g.gemm_tile128) {
+            ID3D12PipelineState* p = nullptr;
+            g.f32x_gemm_q4k_r128_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 6, &p);
+        }
         for (int i : {0, 1, 4}) {
             ID3D12PipelineState* p = nullptr;
             raw_f32x_pso(g, GGML_TYPE_F16, i, &p);
@@ -2691,24 +2733,24 @@ bool init_gpu(Gpu& g) {
     g.f32x = false;
         #endif
     g.pso_guard = 0x51A7C0DE12345678ull;
-    log_output(std::string("[xllama] d3d12: vision=") + (g.vision ? "1" : "0") +
-               " f32x=" + (g.f32x ? "1" : "0") + " q4k32=" + (g.q4k_f32x ? "1" : "0") + " gemm=" +
-               (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
-               " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
-               " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
-               " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
-               " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") +
-               " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") +
-               " q6k_mmv128=" + (g.f32x_mmv_q6k_ready[1] ? "1" : "0") +
-               " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
-               " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") +
-               " q80_mmv128=" + (g.f32x_mmv_q80_ready[1] ? "1" : "0") +
-               " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
-               " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
-               " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") +
-               " f16_swapped=" + (g.f32x_gemm_f16_swapped_ready ? "1" : "0") + " vision_max_ops=" +
-               std::to_string(g.vision_max_ops) + " attn_noflush=" + (g.attn_noflush ? "1" : "0") +
-               " elem_mask=" + std::to_string(g.elem_mask) + "\n");
+    log_output(
+        std::string("[xllama] d3d12: vision=") + (g.vision ? "1" : "0") +
+        " f32x=" + (g.f32x ? "1" : "0") + " q4k32=" + (g.q4k_f32x ? "1" : "0") +
+        " gemm=" + (g.f32x_gemm_ready ? "1" : "0") + " mmv64=" + (g.f32x_mmv_ready[0] ? "1" : "0") +
+        " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
+        " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
+        " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
+        " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") + " q4k_r128=" +
+        (g.f32x_gemm_q4k_r128_ready ? "1" : "0") + " tile128=" + (g.gemm_tile128 ? "1" : "0") +
+        " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") + " q6k_mmv128=" +
+        (g.f32x_mmv_q6k_ready[1] ? "1" : "0") + " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
+        " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") + " q80_mmv128=" +
+        (g.f32x_mmv_q80_ready[1] ? "1" : "0") + " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
+        " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
+        " f16_mmv128=" + (g.f32x_mmv_f16_ready[1] ? "1" : "0") +
+        " f16_swapped=" + (g.f32x_gemm_f16_swapped_ready ? "1" : "0") + " vision_max_ops=" +
+        std::to_string(g.vision_max_ops) + " attn_noflush=" + (g.attn_noflush ? "1" : "0") +
+        " elem_mask=" + std::to_string(g.elem_mask) + "\n");
         #ifdef XLLAMA_D3D12_HAS_VISION_OPS
     if (g.vision) {
         const auto make_v = [&](const void* code, std::size_t size, const char* name,
@@ -3352,7 +3394,8 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: gdn_prefill=") + (g.gdn_prefill ? "1" : "0") +
                " ready=" + (g.gdn_prefill_ready ? "1" : "0") + " v2=" +
                (g.gdn_prefill_v2 ? "1" : "0") + " v2ready=" + (g.gdn_prefill_v2_ready ? "1" : "0") +
-               " decode=" + (g.gdn_decode ? "1" : "0") + "\n");
+               " decode=" + (g.gdn_decode ? "1" : "0") +
+               " phase_mask=" + std::to_string(g.gdn_phase_mask) + "\n");
         #endif
     if (SUCCEEDED(g.queue->GetTimestampFrequency(&g.ts_freq)) && g.ts_freq > 0) {
         for (int i = 0; i < 2; ++i) {
@@ -5506,6 +5549,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                                 : 0), // pad0 = ncols for cols2
                                   0};
             const bool fx_q4k = fx && sw_w->type == GGML_TYPE_Q4_K;
+            // H47 section 5.4: the 128-row Q4_K tile replaces the 64-row one
+            // only on the 64-column GEMM path (fx_cols == 64; the narrow
+            // tiles and the MMV never see it), where the wave predicate
+            // admits the shape and the opt-out knob is on. Q6_K is untouched.
+            bool fx_q4k_tile128 = fx_q4k && fx_cols == 64 && g.gemm_tile128 &&
+                                  d3d12_gemm_q4k_tile128(sw_w->ne[1], node->ne[1]);
             if (fx) {
                 // F32X: x_stride is bytes. The q4_0 MMV loops 256-element
                 // chunks and indexes their eight 32-weight blocks; the q4_K
@@ -5533,13 +5582,23 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             }
             if (fx) {
                 if (fx_q4k) {
-                    const int idx = fx_cols == 8    ? 2
-                                    : fx_cols == 16 ? 3
-                                    : fx_cols == 32 ? 5
-                                    : fx_cols == 64 ? 4
-                                                    : wide;
                     ID3D12PipelineState* pso = nullptr;
-                    if (!raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso)) {
+                    bool ok = false;
+                    if (fx_q4k_tile128)
+                        ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, 6, &pso);
+                    if (!ok) {
+                        // No r128 blob (or its PSO failed): the 64-row tile
+                        // covers the same shape, so fall back instead of
+                        // failing the graph.
+                        fx_q4k_tile128 = false;
+                        const int idx = fx_cols == 8    ? 2
+                                        : fx_cols == 16 ? 3
+                                        : fx_cols == 32 ? 5
+                                        : fx_cols == 64 ? 4
+                                                        : wide;
+                        ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso);
+                    }
+                    if (!ok) {
                         missing_pso = true;
                         return;
                     }
@@ -5607,8 +5666,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 // the 64-column tile is the one the PSO expects.
                 const std::int64_t col_tile =
                     fx_gemm ? (fx_cols > 0 ? fx_cols : kD3d12GemmTile) : kD3d12GemmTile;
+                // The r128 Q4_K variant covers 128 rows per group; every
+                // other GEMM here keeps the 64-row grid.
+                const std::int64_t row_tile =
+                    fx_q4k_tile128 ? kD3d12GemmTileRows128 : kD3d12GemmTile;
                 cl->Dispatch(
-                    static_cast<UINT>((sw_w->ne[1] + kD3d12GemmTile - 1) / kD3d12GemmTile),
+                    static_cast<UINT>((sw_w->ne[1] + row_tile - 1) / row_tile),
                     static_cast<UINT>(((op.swap_f32x ? sw_x->ne[1] : node->ne[1]) + col_tile - 1) /
                                       col_tile),
                     1);
@@ -6589,7 +6652,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.fa_c[3] = static_cast<std::uint32_t>(v->ne[2]);            // T
             o.fa_c[4] = static_cast<std::uint32_t>(v->ne[3]);            // B
             o.fa_c[5] = static_cast<std::uint32_t>(state->nb[3] / sizeof(float));
-            o.fa_c[6] = 1; // K snapshots (admission pins K == 1)
+            o.fa_c[6] = g.gdn_phase_mask; // ksnap: phase mask (1 = normal)
             o.fa_c[7] = static_cast<std::uint32_t>(node->src[0]->nb[1] / sizeof(float));
             o.fa_c[8] = static_cast<std::uint32_t>(node->src[0]->nb[2] / sizeof(float));
             o.fa_c[9] = static_cast<std::uint32_t>(node->src[0]->nb[3] / sizeof(float));
@@ -12403,6 +12466,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         // (tile-64 GEMM, last column tile padded): all five projections.
         // Q6_K is the interleaved-miolo porteiro (Braco 5-P1); Q4_K is the
         // Load4 activation-fill porteiro (Braco 5-P2, same shapes).
+        // Braco 5-P3 (128x64 tile): the N>=2048 Q4_K rows dispatch the r128
+        // variant when d3d12-gemm-tile128.txt is absent, so these rows are
+        // also its on/off TF porteiro in one session (1024/512 stay 64x64).
         {GGML_TYPE_Q6_K, "q6_k", 6144, 1024, 304},
         {GGML_TYPE_Q6_K, "q6_k", 2048, 1024, 304},
         {GGML_TYPE_Q6_K, "q6_k", 1024, 2048, 304},
