@@ -239,6 +239,22 @@ inline constexpr int kD3d12GdnPrefillThreads = 128;   // GDN prefill, one group 
 inline constexpr int kD3d12GdnPrefillV2Threads = 256; // GDN prefill v2 (d3d12-gdn-v2.txt)
 inline constexpr int kD3d12GemmThreads = 256;         // A2 tiled Q4_K GEMM
 inline constexpr int kD3d12GemmTile = 64;             // rows / columns per GEMM group
+inline constexpr int kD3d12GemmTileRows128 = 128;     // rows per group of the Q4_K 128x64 variant
+// H47 section 5.4 wave predicate for the Q4_K 128-row tile (256 threads, 8x4
+// accumulators, 25.3 KiB of LDS so 2 workgroups resident per CU, 24 across
+// the One S's 12 CUs): dispatch it only where the tile-128 grid covers at
+// least three full waves, ceil(N/128) * ceil(ncols/64) >= 72, and keep the
+// 64x64 tile everywhere else. At ncols=304 (5 column tiles) that is
+// ceil(N/128) >= 15, i.e. N >= 1793 -- the LM shapes 2048/4096/6144 take the
+// variant, 1024/512 stay on 64x64. Pure shape rule; the knob
+// (d3d12-gemm-tile128.txt) and PSO availability gate it at the dispatch.
+inline bool d3d12_gemm_q4k_tile128(std::int64_t n_rows, std::int64_t ncols) {
+    if (n_rows <= 0 || ncols <= 0)
+        return false;
+    const std::int64_t groups = ((n_rows + kD3d12GemmTileRows128 - 1) / kD3d12GemmTileRows128) *
+                                ((ncols + kD3d12GemmTile - 1) / kD3d12GemmTile);
+    return groups >= 72;
+}
 // The One S is SM 5.1 (0x51) and has no dot4 intrinsic, so Q4_K is faster on
 // the raw-F32 path there. Series S/X stay on q8_K. d3d12-q4k-f32x.txt overrides.
 inline bool d3d12_default_q4k_f32x(bool f32x, unsigned shader_model) {

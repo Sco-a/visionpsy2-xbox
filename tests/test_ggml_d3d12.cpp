@@ -225,6 +225,28 @@ TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
     CHECK_FALSE(d3d12_default_q4k_f32x(true, 0));     // query failed
 }
 
+TEST_CASE("ggml_d3d12: Q4_K 128-row GEMM tile follows the H47 wave predicate") {
+    // ncols=304 is 5 column tiles: the variant needs ceil(N/128) >= 15.
+    CHECK(d3d12_gemm_q4k_tile128(2048, 304));       // LM gate/up, z: 16*5 = 80 groups
+    CHECK(d3d12_gemm_q4k_tile128(4096, 304));       // LM attn QG: 160 groups
+    CHECK(d3d12_gemm_q4k_tile128(6144, 304));       // LM GDN wqkv: 240 groups
+    CHECK_FALSE(d3d12_gemm_q4k_tile128(1024, 304)); // LM down/out: 8*5 = 40 groups
+    CHECK_FALSE(d3d12_gemm_q4k_tile128(512, 304));  // LM attn K/V: 4*5 = 20 groups
+    // The threshold is on the group count, not on N alone: at 14 row tiles
+    // (N=1792) 304 columns give 70 groups (below 3 waves), at 15 they give 75.
+    CHECK_FALSE(d3d12_gemm_q4k_tile128(1792, 304));
+    CHECK(d3d12_gemm_q4k_tile128(1793, 304));
+    // More column tiles lower the row threshold the same way (3 waves of 24).
+    CHECK(d3d12_gemm_q4k_tile128(1025, 512));       // 9*8 = 72 groups
+    CHECK_FALSE(d3d12_gemm_q4k_tile128(1024, 512)); // 8*8 = 64 groups
+    CHECK(d3d12_gemm_q4k_tile128(9216, 256));       // 72*4 = 288 groups
+    CHECK(d3d12_gemm_q4k_tile128(2177, 256));       // 18*4 = 72 groups
+    CHECK_FALSE(d3d12_gemm_q4k_tile128(2176, 256)); // 17*4 = 68 groups
+    CHECK_FALSE(d3d12_gemm_q4k_tile128(0, 304));
+    CHECK_FALSE(d3d12_gemm_q4k_tile128(2048, 0));
+    CHECK_FALSE(d3d12_gemm_q4k_tile128(-2048, 304));
+}
+
 TEST_CASE("ggml_d3d12: kernel emulation matches the CPU backend (q8 activations)") {
     struct Case {
         ggml_type t;
