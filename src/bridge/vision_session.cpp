@@ -866,13 +866,13 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         // before any read and masked padding is skipped by the FA kernel).
         // Opt-out knob d3d12-vision-clear-data.txt exact "0" restores the
         // full memset (rollback). Metadata reset is identical either way.
-        bool clear_data = true;
+        bool clear_data = false;
         if (const auto cc = read_local_file("d3d12-vision-clear-data.txt")) {
             const auto& s = *cc;
             const auto cf = s.find_first_not_of(" \t\r\n");
             if (cf != std::string::npos && s[cf] == '0' &&
                 s.find_first_not_of(" \t\r\n", cf + 1) == std::string::npos)
-                clear_data = false;
+                clear_data = true;
         }
         const auto t_h20_clear0 = h20 ? h20_now() : t_begin;
         llama_memory_clear(llama_get_memory(r.state.ctx.get()), clear_data);
