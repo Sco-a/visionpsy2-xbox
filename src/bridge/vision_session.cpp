@@ -852,8 +852,21 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             return set_err("prompt + image exceeds the vision context budget");
 
         // One image turn per call: a fresh KV, not a persistent chat session.
+        // data=false skips the 107MiB memset (H72: recurrent state self-zeros
+        // via the build_rs FILL on rs_z; attention KV is written by SET_ROWS
+        // before any read and masked padding is skipped by the FA kernel).
+        // Opt-out knob d3d12-vision-clear-data.txt exact "0" restores the
+        // full memset (rollback). Metadata reset is identical either way.
+        bool clear_data = true;
+        if (const auto cc = read_local_file("d3d12-vision-clear-data.txt")) {
+            const auto& s = *cc;
+            const auto cf = s.find_first_not_of(" \t\r\n");
+            if (cf != std::string::npos && s[cf] == '0' &&
+                s.find_first_not_of(" \t\r\n", cf + 1) == std::string::npos)
+                clear_data = false;
+        }
         const auto t_h20_clear0 = h20 ? h20_now() : t_begin;
-        llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
+        llama_memory_clear(llama_get_memory(r.state.ctx.get()), clear_data);
         if (h20)
             h20_gap_clear_ms += elapsed_ms(t_h20_clear0, h20_now());
         llama_pos n_past = 0;
@@ -890,7 +903,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                 // Encode/process may have left partial ubatches behind; the
                 // fresh-KV context makes clear + helper retry safe.
                 const auto t_h20_clear1 = h20 ? h20_now() : t_begin;
-                llama_memory_clear(llama_get_memory(r.state.ctx.get()), true);
+                llama_memory_clear(llama_get_memory(r.state.ctx.get()), clear_data);
                 if (h20)
                     h20_gap_clear_ms += elapsed_ms(t_h20_clear1, h20_now());
             }
