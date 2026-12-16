@@ -57,18 +57,19 @@ groupshared float sX[TILE][LDS_STRIDE];
 
 // block_q8_0 is 34 B, so its half and dwords are not 4-byte aligned. fxc's
 // early-return form is unstable at /O2 (see ggml_d3d12_common.hlsli); always
-// load the two aligned dwords and blend. Kept verbatim from v1: this is the
-// fallback for every segment whose start is not 8 B aligned.
+// load the two aligned dwords and blend with the same funnel. ld32u reads
+// them with one Load2, as ld32 does in ggml_d3d12_common.hlsli; the window
+// is the same 8 B the two scalar loads fetched. This is the fallback for
+// every segment whose start is not 8 B aligned.
 uint ld16u(uint a) {
     return (W.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xffffu;
 }
 
 uint ld32u(uint a) {
-    const uint lo = W.Load(a & ~3u);
-    const uint hi = W.Load((a & ~3u) + 4u);
+    const uint2 v = W.Load2(a & ~3u);
     const uint sh = (a & 3u) * 8u;
     const uint mask = 0u - (uint)(sh != 0u);
-    return (lo >> sh) | ((hi << ((32u - sh) & 31u)) & mask);
+    return (v.x >> sh) | ((v.y << ((32u - sh) & 31u)) & mask);
 }
 
 int sb8(uint v, uint shift) {
@@ -118,7 +119,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         // blk%4 == 3 -- one tile in four. In every other tile (and for rows
         // of shapes whose w_row_bytes%8 != 0) the segment sits at qs%8 in
         // {2,4,6}: a Load2 there would be misaligned, so the v1 ld32u funnel
-        // (2 aligned dword loads + shift/mask per dword) is the fallback.
+        // (1 Load2 of the two aligned dwords + shift/mask per dword) is the fallback.
         // The aligned-window-pair alternative (Load2 at qs&~7 plus the next
         // window) is deliberately not used: for qi=3 of the last block its
         // second window reads up to 6 B past the row end (past the tensor
