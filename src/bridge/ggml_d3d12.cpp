@@ -1087,6 +1087,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_half2_probe_f16_dxil.h"
             #include "ggml_d3d12_half2_probe_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_half2_ldsprobe_reg_dxil.h") &&                \
+                          __has_include("ggml_d3d12_half2_ldsprobe_ldsh_dxil.h") && \
+                                        __has_include("ggml_d3d12_half2_ldsprobe_ldsu_dxil.h")
+            #define XLLAMA_D3D12_HAS_HALF2_LDSPROBE 1
+            #include "ggml_d3d12_half2_ldsprobe_ldsh_dxil.h"
+            #include "ggml_d3d12_half2_ldsprobe_ldsu_dxil.h"
+            #include "ggml_d3d12_half2_ldsprobe_reg_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_f16packed_dxil.h")
             #define XLLAMA_D3D12_HAS_GEMM_F16PACKED 1
             #include "ggml_d3d12_gemm_f16packed_dxil.h"
@@ -1477,6 +1485,11 @@ struct Gpu {
     // H36 iteration 2 register-fragment GEMM (elem 29): same direct
     // submit_ops selftest only; no LDS operand passing (see the shader).
     ComPtr<ID3D12PipelineState> pso_gemm_f16reg;
+    // H60 decisive experiment (elem 30, H56 sec.5.1): MODE=0 register frags,
+    // MODE=1 groupshared half2 frags, MODE=2 groupshared uint + unpack frags.
+    // All three PSOs must exist or the half2_ldsprobe case stays absent.
+    ComPtr<ID3D12PipelineState> pso_half2_ldsprobe_reg, pso_half2_ldsprobe_ldsh,
+        pso_half2_ldsprobe_ldsu;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
         pso_concat;
@@ -1538,6 +1551,7 @@ struct Gpu {
     bool half2_probe_ready = false;    // both half2 probe PSOs created (elem 26)
     bool gemm_f16packed_ready = false; // packed GEMM PSO created (elem 28)
     bool gemm_f16reg_ready = false;    // register-fragment GEMM PSO created (elem 29)
+    bool half2_ldsprobe_ready = false; // all three ldsprobe PSOs created (elem 30)
     bool mul_ready = false, ssmconv_ready = false, softmax_ready = false;
     bool swiglu_ready = false;
     // d3d12-bias-add.txt = 1: supports_op accepts the bias ADD, so llama.cpp
@@ -3155,6 +3169,22 @@ bool init_gpu(Gpu& g) {
             #else
         log_output("[xllama] d3d12: gemm_f16reg blob absent; gemm_f16reg case skipped\n");
             #endif
+            #ifdef XLLAMA_D3D12_HAS_HALF2_LDSPROBE
+        {
+            const bool ldsp_reg =
+                try_elem_pso("half2_ldsprobe_reg", kGgmlD3d12Half2LdsprobeRegDxil,
+                             kGgmlD3d12Half2LdsprobeRegDxilSize, g.pso_half2_ldsprobe_reg);
+            const bool ldsp_ldsh =
+                try_elem_pso("half2_ldsprobe_ldsh", kGgmlD3d12Half2LdsprobeLdshDxil,
+                             kGgmlD3d12Half2LdsprobeLdshDxilSize, g.pso_half2_ldsprobe_ldsh);
+            const bool ldsp_ldsu =
+                try_elem_pso("half2_ldsprobe_ldsu", kGgmlD3d12Half2LdsprobeLdsuDxil,
+                             kGgmlD3d12Half2LdsprobeLdsuDxilSize, g.pso_half2_ldsprobe_ldsu);
+            g.half2_ldsprobe_ready = ldsp_reg && ldsp_ldsh && ldsp_ldsu;
+        }
+            #else
+        log_output("[xllama] d3d12: half2_ldsprobe blobs absent; half2_ldsprobe case skipped\n");
+            #endif
         g.elem_add_ready =
             try_elem_pso("add", kGgmlD3d12AddF32Dxil, kGgmlD3d12AddF32DxilSize, g.pso_elem_add);
         if (g.elementwise)
@@ -3191,10 +3221,10 @@ bool init_gpu(Gpu& g) {
         " ssm_conv=" + (g.ssmconv_ready ? "1" : "0") + " softmax=" + (g.softmax_ready ? "1" : "0") +
         " swiglu=" + (g.swiglu_ready ? "1" : "0") + " softplus=" + (g.softplus_ready ? "1" : "0") +
         " sigmoid=" + (g.sigmoid_ready ? "1" : "0") + " scale=" + (g.scale_ready ? "1" : "0") +
-        " fill=" + (g.fill_ready ? "1" : "0") +
-        " half2_probe=" + (g.half2_probe_ready ? "1" : "0") +
-        " gemm_f16packed=" + (g.gemm_f16packed_ready ? "1" : "0") +
-        " gemm_f16reg=" + (g.gemm_f16reg_ready ? "1" : "0") + "\n");
+        " fill=" + (g.fill_ready ? "1" : "0") + " elem_mask=" + std::to_string(g.elem_mask) +
+        " half2_probe=" + (g.half2_probe_ready ? "1" : "0") + " gemm_f16packed=" +
+        (g.gemm_f16packed_ready ? "1" : "0") + " gemm_f16reg=" + (g.gemm_f16reg_ready ? "1" : "0") +
+        " half2_ldsprobe=" + (g.half2_ldsprobe_ready ? "1" : "0") + "\n");
         #if defined(XLLAMA_D3D12_HAS_GDN_PREFILL) || defined(XLLAMA_D3D12_HAS_GDN_PREFILL_V2)
     if (g.gdn_prefill) {
         bool pso_ok = false;
@@ -3944,14 +3974,18 @@ struct Op {
     std::size_t tab_off = 0;    // ROPE: cos/sin table in g.xq
     std::size_t params_off = 0; // broadcast MUL/ADD: packed C/N in g.xq (u1)
     int n_dims = 0;             // ROPE
-    int mode = 0;               // ROPE; elem 26 probe: 0 = MODE=0 float, 1 = MODE=1 half2
+    int mode = 0;               // ROPE; elem 26 probe: 0 = MODE=0 float, 1 = MODE=1 half2;
+                                // elem 30 ldsprobe: 0 = REG, 1 = LDS half2, 2 = LDS uint
     // 0 none, 1 RMS_NORM, 2 SiLU, 3 ADD, 4 MUL, 5 SSM_CONV, 6 SOFT_MAX,
     // 7 SWIGLU, 8 FLASH_ATTN, 9 SET_ROWS, 10 CPY, 11 CONCAT,
     // 12 fused shortconv, 13 fused shortconv state write, 21 GDN prefill, 25 SCALE,
     // 26 half2 probe (direct submit_ops only; sc_d = iters, total = threads), 27 FILL,
     // 28 GEMM F16 packed (direct submit_ops only; sc_d = n, sc_e = k_dim,
     // sc_t = ncols, sc_s = w_row_bytes, eps_bits = x_stride bytes,
-    // fa_dk = y_stride floats; t0 = src[0] weights, u1 = src[1] activation).
+    // fa_dk = y_stride floats; t0 = src[0] weights, u1 = src[1] activation),
+    // 29 GEMM F16 register fragments (same constants/binds as 28),
+    // 30 half2 LDS probe (direct submit_ops only; sc_d = iters, total =
+    // threads, mode = 0 REG / 1 LDS half2 / 2 LDS uint+unpack; t0 = src[0]).
     int elem = 0;
     // C8 fused shortconv: b*x and the recurrent state bypass the graph views.
     // fused_state_va is the read VA (elem12 and elem13's old-state slots);
@@ -4605,6 +4639,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 } else if (op.elem == 26) { // half2 probe: total threads, iters
                     c[0] = op.total;
                     c[1] = op.sc_d;
+                } else if (op.elem == 30) { // half2 LDS probe: same layout as elem 26
+                    c[0] = op.total;
+                    c[1] = op.sc_d;
                 } else if (op.elem == 28) { // GEMM F16 packed: gemm_f16 molde (8 dwords)
                     c[0] = op.sc_d;         // n
                     c[1] = op.sc_e;         // k_dim
@@ -4876,6 +4913,16 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         return;
                     }
                     cl->SetPipelineState(g.pso_gemm_f16reg.Get());
+                } else if (op.elem == 30) {
+                    ID3D12PipelineState* ldsprobe_pso =
+                        op.mode == 1   ? g.pso_half2_ldsprobe_ldsh.Get()
+                        : op.mode == 2 ? g.pso_half2_ldsprobe_ldsu.Get()
+                                       : g.pso_half2_ldsprobe_reg.Get();
+                    if (!ldsprobe_pso) {
+                        missing_pso = true;
+                        return;
+                    }
+                    cl->SetPipelineState(ldsprobe_pso);
                 } else
                     cl->SetPipelineState(g.pso_elem_add.Get());
                 if (op.elem == 8 || op.elem == 21)
@@ -4912,7 +4959,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     op.elem == 7 || op.elem == 14 || op.elem == 16 ||
                     (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23 &&
                      op.elem != 24 && op.elem != 25 && op.elem != 26 && op.elem != 27 &&
-                     op.elem != 28 && op.elem != 29)) {
+                     op.elem != 28 && op.elem != 29 && op.elem != 30)) {
                     if (g.t1_param < 0) {
                         missing_pso = true;
                         return;
@@ -5062,7 +5109,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     // Register-fragment tile is 128x64 (shader contract).
                     cl->Dispatch(static_cast<UINT>((op.sc_d + 127u) / 128u),
                                  static_cast<UINT>((op.sc_t + 63u) / 64u), 1);
-                else if (op.elem == 17 || op.elem == 24 || op.elem == 26)
+                else if (op.elem == 17 || op.elem == 24 || op.elem == 26 || op.elem == 30)
                     cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
                 else if (op.elem == 18) {
                     // The IM2COL shader reads the image through t0; src[0]
@@ -7570,8 +7617,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         if (!gpu().fill_ready || (gpu().elem_mask & 128u) == 0 || !f32_host(op->src[0]))
             return false;
         const ggml_tensor* a = op->src[0];
+        // A zero-element FILL writes nothing and the collector skips it
+        // without dispatching, so only the total>0 leg of elem_total_ok
+        // is waived for it; every other predicate still applies.
+        const bool zero = ggml_nelements(op) == 0;
         return op->type == GGML_TYPE_F32 && ggml_are_same_shape(a, op) && ggml_is_contiguous(op) &&
-               op->nb[0] == sizeof(float) && elem_total_ok(op);
+               op->nb[0] == sizeof(float) && (zero || elem_total_ok(op));
     }
     case GGML_OP_MUL: {
         if (is_bcast_tok(op)) {
@@ -7890,6 +7941,13 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             return ok;
         }
         const std::int64_t total = ggml_nelements(src);
+        // A zero-element copy (build_rs states-extra at n_rs == n_seqs)
+        // moves no bytes and the collector skips nelements==0 without
+        // dispatching, so accept it here instead of letting the
+        // src3d/2D routing below reject the empty shape. The kv-ops,
+        // F32 and contiguity checks above already passed.
+        if (total == 0)
+            return ours(src) && ours(op) && ggml_nelements(op) == 0;
         // A transposed 2D view has nb0 != 4; route it to the 3D kernel, which
         // takes nb0/nb1/nb2 explicitly. The 2D kernel assumes nb0 == 4.
         const bool src3d = src->ne[2] > 1 || src->nb[0] != sizeof(float);
@@ -11279,6 +11337,62 @@ D3d12SelftestRow run_fill_cache_case(ggml_backend_t backend) {
     return run_fill_case_impl(backend, "fill_cache", 128, 16, 64, -7.75f, 128, 16, 64);
 }
 
+// Zero-element CPY + FILL (the build_rs pattern at n_rs == n_seqs): both
+// ops are views with 0 rows over a nonzero base, so the collector must
+// skip them without dispatching and the graph must complete. The base is
+// poisoned and read back, so a stray dispatch would show. Encodes n=ne0,
+// k=ne1 (0), ncols=0. No element is compared, so rel_err stays 0.
+D3d12SelftestRow run_zero_elem_case(ggml_backend_t backend) {
+    D3d12SelftestRow row;
+    row.type = "cpy_fill_zero";
+    row.n = 128;
+    row.k = 0;
+    row.ncols = 0;
+    const ggml_init_params params = {8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* base = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 128, 2);
+    ggml_tensor* src = ggml_view_2d(ctx.get(), base, 128, 0, base->nb[1], base->nb[1]);
+    ggml_tensor* dst = ggml_view_2d(ctx.get(), base, 128, 0, base->nb[1], 0);
+    ggml_tensor* cpy = ggml_cpy(ctx.get(), src, dst);
+    ggml_tensor* fill = ggml_fill(ctx.get(), src, 0.0f);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buf(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
+    if (!buf) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    constexpr std::size_t count = 128 * 2;
+    std::vector<float> poisoned(count);
+    for (std::size_t i = 0; i < count; ++i)
+        poisoned[i] = 1000.0f + static_cast<float>(i);
+    ggml_backend_tensor_set(base, poisoned.data(), 0, poisoned.size() * sizeof(float));
+    ggml_cgraph* graph = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(graph, cpy);
+    ggml_build_forward_expand(graph, fill);
+    log_cold_scratch("cpy_fill_zero");
+    row.d3d12_ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    std::vector<float> actual(count);
+    ggml_backend_tensor_get(base, actual.data(), 0, actual.size() * sizeof(float));
+    std::size_t mismatches = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (actual[i] != poisoned[i])
+            ++mismatches;
+    row.ok = mismatches == 0;
+    if (!row.ok)
+        row.error = "zero-element op touched the base tensor";
+    return row;
+}
+
 // RMS_NORM over dense and strided-row inputs (elem==1). Encodes n=ne0,
 // k=ne1, ncols=ne2. Layouts: 0 = dense [ne0,ne1,ne2] input; 1 = Q-like
 // Q+gate interleave (base [2*ne0*ne1, ne2], view nb1=2*ne0 floats, the gate
@@ -11496,6 +11610,120 @@ D3d12SelftestRow run_half2_probe_case() {
     row.error = note;
     if (!row.ok)
         log_output("[xllama] d3d12be: half2_probe failed: " + gpu().last_error + "\n");
+    return row;
+}
+
+// H60 decisive experiment (elem 30; direct submit_ops, not a ggml op, so no
+// dev_supports_op gate). Same dressed 4x4 half2 core in three arms - MODE=0
+// register fragments, MODE=1 groupshared half2 fragments, MODE=2 groupshared
+// uint fragments unpacked on read - on the same buffers with the same work
+// (see shaders/ggml_d3d12_half2_ldsprobe.hlsl; H56 sec.5). Times each arm via
+// last_gpu_ms (median of 3 measured runs after a 1024-iter warmup per arm,
+// per H56 sec.5.1; the H27 molde above times a single run) and reports
+// "reg_ms=X ldsh_ms=Y ldsu_ms=Z tf_reg=.. tf_ldsh=.. tf_ldsu=.." in the
+// note, tf being scalar-equivalent TFLOPS over the fixed ~137 GFLOP funnel
+// (65536 threads x 32768 iters x 64 FLOP). ok=1 iff all nine measured
+// dispatches ran and overwrote the sentinel checksum; a measurement row, so
+// rel_err stays 0. Encodes n=k=ncols=1 by convention (the probe has no
+// tensor shape; the measurement travels in the note). row.gpu_ms carries the
+// MODE=0 (register) time.
+D3d12SelftestRow run_half2_ldsprobe_case() {
+    constexpr std::uint32_t kThreads = 65536; // 256 workgroups x 256 threads
+    constexpr std::uint32_t kIters = 32768;   // measured; ~137 GFLOP total
+    constexpr std::uint32_t kWarmIters = 1024;
+    constexpr float kSentinel = 12345.678f;
+    constexpr double kFlops = 65536.0 * 32768.0 * 64.0; // threads x iters x 64
+    D3d12SelftestRow row;
+    row.type = "half2_ldsprobe";
+    row.n = 1;
+    row.k = 1;
+    row.ncols = 1;
+    const ggml_init_params params = {4 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr,
+                                     true};
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(ggml_init(params), ggml_free);
+    if (!ctx) {
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* input = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, kThreads);
+    ggml_tensor* output = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, kThreads);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> host_buffer(
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), &kHostBuft), ggml_backend_buffer_free);
+    if (!host_buffer) {
+        row.error = "buffer allocation failed";
+        return row;
+    }
+    // +/-0.05 (H56 sec.5.1): the 16-deep accH partial stays in half range.
+    std::vector<float> values(static_cast<std::size_t>(kThreads));
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const std::uint32_t h = static_cast<std::uint32_t>(i * 2654435761u);
+        values[i] = static_cast<float>(static_cast<int>(h % 2001u) - 1000) * 0.00005f;
+    }
+    ggml_backend_tensor_set(input, values.data(), 0, values.size() * sizeof(float));
+    output->src[0] = input; // submit_ops elem path: staged=false reads src[0]
+
+    Gpu& g = gpu();
+    const auto run_mode = [&](int mode, std::uint32_t iters, double* ms_out) {
+        float sentinel = kSentinel;
+        ggml_backend_tensor_set(output, &sentinel, 0, sizeof(sentinel));
+        Op op{};
+        op.node = output;
+        op.elem = 30;
+        op.mode = mode;
+        op.staged = false;
+        op.staged1 = false;
+        op.total = kThreads;
+        op.sc_d = iters;
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(g.mu);
+            g.last_gpu_ms = 0.0;
+            g.last_error.clear();
+            ok = submit_ops(g, std::vector<Op>{op});
+            *ms_out = g.last_gpu_ms;
+        }
+        float checksum = kSentinel;
+        if (ok)
+            ggml_backend_tensor_get(output, &checksum, 0, sizeof(checksum));
+        return ok && std::isfinite(checksum) && checksum != kSentinel;
+    };
+    const auto median_ms = [&](int mode, double* ms_out) {
+        std::vector<double> runs;
+        bool ran = true;
+        for (int i = 0; i < 3; ++i) {
+            double run_ms = 0.0;
+            ran = run_mode(mode, kIters, &run_ms) && ran;
+            runs.push_back(run_ms);
+        }
+        std::nth_element(runs.begin(), runs.begin() + runs.size() / 2, runs.end());
+        *ms_out = runs[runs.size() / 2];
+        return ran;
+    };
+    double warm_ms = 0.0;
+    const bool warm_reg = run_mode(0, kWarmIters, &warm_ms);
+    const bool warm_ldsh = run_mode(1, kWarmIters, &warm_ms);
+    const bool warm_ldsu = run_mode(2, kWarmIters, &warm_ms);
+    if (!warm_reg || !warm_ldsh || !warm_ldsu)
+        log_output("[xllama] d3d12be: half2_ldsprobe warmup dispatch failed\n");
+    double reg_ms = 0.0;
+    double ldsh_ms = 0.0;
+    double ldsu_ms = 0.0;
+    const bool ran_reg = median_ms(0, &reg_ms);
+    const bool ran_ldsh = median_ms(1, &ldsh_ms);
+    const bool ran_ldsu = median_ms(2, &ldsu_ms);
+    row.d3d12_ran = ran_reg && ran_ldsh && ran_ldsu;
+    row.ok = row.d3d12_ran;
+    row.gpu_ms = reg_ms;
+    const double tf_reg = reg_ms > 0.0 ? kFlops / (reg_ms * 1e9) : 0.0;
+    const double tf_ldsh = ldsh_ms > 0.0 ? kFlops / (ldsh_ms * 1e9) : 0.0;
+    const double tf_ldsu = ldsu_ms > 0.0 ? kFlops / (ldsu_ms * 1e9) : 0.0;
+    char note[192];
+    std::snprintf(note, sizeof(note),
+                  "reg_ms=%.3f ldsh_ms=%.3f ldsu_ms=%.3f tf_reg=%.3f tf_ldsh=%.3f tf_ldsu=%.3f",
+                  reg_ms, ldsh_ms, ldsu_ms, tf_reg, tf_ldsh, tf_ldsu);
+    row.error = note;
+    if (!row.ok)
+        log_output("[xllama] d3d12be: half2_ldsprobe failed: " + gpu().last_error + "\n");
     return row;
 }
 
@@ -11943,6 +12171,13 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q8_0, "q8_0", 3072, 768, 256},
         {GGML_TYPE_Q8_0, "q8_0", 768, 3072, 256},
         {GGML_TYPE_Q8_0, "q8_0", 3072, 3072, 64},
+        // The same tower shapes at the production 1024 columns, plus a
+        // 65-row ragged case that exercises the row clamp off-tile.
+        {GGML_TYPE_Q8_0, "q8_0", 768, 768, 1024},
+        {GGML_TYPE_Q8_0, "q8_0", 2304, 768, 1024},
+        {GGML_TYPE_Q8_0, "q8_0", 768, 3072, 1024},
+        {GGML_TYPE_Q8_0, "q8_0", 3072, 768, 1024},
+        {GGML_TYPE_Q8_0, "q8_0", 65, 768, 64},
         // F16 is the mmproj/vision-weight path; K=4304 ends with a 16-element
         // tail that only lanes 0..12 of the last chunk may read.
         {GGML_TYPE_F16, "f16", 1152, 4304, 1},
@@ -12072,11 +12307,23 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_fill_case(backend));
     if (gpu().fill_ready && (gpu().elem_mask & 128u) != 0 && include("fill_cache", 128, 16, 64))
         out->push_back(run_fill_cache_case(backend));
+    // Zero-element CPY + FILL: the collector skips both without
+    // dispatching, but the CPY branch still refuses the graph unless
+    // kv-ops is ready, so mirror the production gates.
+    if (gpu().kv_ops_ready && gpu().fill_ready && (gpu().elem_mask & 128u) != 0 &&
+        include("cpy_fill_zero", 128, 0, 0))
+        out->push_back(run_zero_elem_case(backend));
     // H27 half2 probe (elem 26): emitted when both probe PSOs exist, which
     // needs the elementwise block at init (d3d12-elementwise.txt). Direct
     // submit_ops measurement, no ggml graph; see run_half2_probe_case.
     if (gpu().half2_probe_ready && include("half2_probe", 1, 1, 1))
         out->push_back(run_half2_probe_case());
+    // H60 decisive experiment (elem 30, H56 sec.5.1): emitted when all three
+    // ldsprobe PSOs exist, which needs the elementwise block at init
+    // (d3d12-elementwise.txt). Direct submit_ops measurement, no ggml graph;
+    // see run_half2_ldsprobe_case.
+    if (gpu().half2_ldsprobe_ready && include("half2_ldsprobe", 1, 1, 1))
+        out->push_back(run_half2_ldsprobe_case());
     // H34 slice 1 packed GEMM (elem 28): emitted when its PSO exists, which
     // needs the elementwise block at init (d3d12-elementwise.txt). Direct
     // submit_ops on the 7 real tower shapes (H34 sec.2.2; the four @1024

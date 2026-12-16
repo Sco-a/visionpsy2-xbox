@@ -148,11 +148,23 @@ EXTRA = MINISTRAL | PREFILL | {
     # other rows.
     ("fill", 257, 0, 2),
     ("fill_cache", 128, 16, 64),
+    # Zero-element CPY + FILL case (build_rs pattern at n_rs == n_seqs),
+    # emitted when kv-ops and the FILL PSO are ready. Encodes n=ne0,
+    # k=ne1 (0), ncols=0 (run_zero_elem_case in ggml_d3d12.cpp). No
+    # element is compared, so the row keeps rel_err 0 (default
+    # tolerance). Optional like the other rows.
+    ("cpy_fill_zero", 128, 0, 0),
     # H27 half2 probe (elem 26), emitted when both probe PSOs exist. Encodes
     # n=k=ncols=1 by convention (no tensor shape; the measurement travels in
     # the error/note field as f32_ms/half2_ms/ratio, like the RoPE rows carry
     # their comparison). Optional like the other rows.
     ("half2_probe", 1, 1, 1),
+    # H60 decisive experiment (elem 30, H56 sec.5.1), emitted when all three
+    # ldsprobe PSOs exist. Encodes n=k=ncols=1 by convention (no tensor
+    # shape; the measurement travels in the error/note field as
+    # reg_ms/ldsh_ms/ldsu_ms/tf_reg/tf_ldsh/tf_ldsu). Optional like the other
+    # rows: receipts without the PSOs stay valid.
+    ("half2_ldsprobe", 1, 1, 1),
     # H34 packed GEMM cases (elem 28), emitted when the gemm_f16packed PSO
     # exists (elementwise block at init). Encode n, k, ncols of the 7 real
     # tower shapes; the success note carries tflops=..., re-derived from
@@ -206,11 +218,17 @@ EXTRA = MINISTRAL | PREFILL | {
     # vision rows: validated when present, absent on older receipts.
     ("f16_swapped", 768, 768, 1024),
     # Tower-shape Q8_0 GEMM cases (64-column tile, K=768/3072), emitted
-    # under vision+f32x like the other q8_0 rows.
+    # under vision+f32x like the other q8_0 rows. The @1024 rows are the
+    # production column count; the 65-row row is the ragged clamp case.
     ("q8_0", 2304, 768, 256),
     ("q8_0", 3072, 768, 256),
     ("q8_0", 768, 3072, 256),
     ("q8_0", 3072, 3072, 64),
+    ("q8_0", 768, 768, 1024),
+    ("q8_0", 2304, 768, 1024),
+    ("q8_0", 768, 3072, 1024),
+    ("q8_0", 3072, 768, 1024),
+    ("q8_0", 65, 768, 64),
     # Tower flash-attention case (dk=64 F16 path with CAST), emitted when the
     # FA and cast PSOs exist. Encodes n=dk, k=heads, ncols=tokens.
     ("flash_attn_tower", 64, 12, 1024),
@@ -300,6 +318,30 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                 expected_ratio = f32_ms / half2_ms
                 if abs(ratio - expected_ratio) > 0.02 * max(1.0, expected_ratio):
                     raise ValueError(f"{key}: inconsistent half2 probe ratio")
+            tolerance = 0
+        elif typ == "half2_ldsprobe":
+            # Measurement row (H56 sec.5.1): rel_err stays 0 and no numeric
+            # tolerance applies; the note carries the three arm times and
+            # their scalar-equivalent TFLOPS over the fixed funnel
+            # (65536 threads x 32768 iters x 64 FLOP). Each tf is re-derived
+            # from its own ms, like the half2 ratio above. "-" is accepted
+            # for synthetic fixtures (tests/test_d3d12_selftest.py builds
+            # EXTRA rows with the placeholder error).
+            if row["error"] != "-":
+                note = re.fullmatch(
+                    r"reg_ms=(\S+) ldsh_ms=(\S+) ldsu_ms=(\S+) "
+                    r"tf_reg=(\S+) tf_ldsh=(\S+) tf_ldsu=(\S+)", row["error"])
+                if not note:
+                    raise ValueError(f"{key}: missing half2_ldsprobe measurement")
+                reg_ms, ldsh_ms, ldsu_ms, tf_reg, tf_ldsh, tf_ldsu = map(float, note.groups())
+                if not all(math.isfinite(x) and x > 0
+                           for x in (reg_ms, ldsh_ms, ldsu_ms, tf_reg, tf_ldsh, tf_ldsu)):
+                    raise ValueError(f"{key}: invalid half2_ldsprobe measurement")
+                funnel = 65536.0 * 32768.0 * 64.0
+                for arm_ms, arm_tf in ((reg_ms, tf_reg), (ldsh_ms, tf_ldsh), (ldsu_ms, tf_ldsu)):
+                    expected_tf = funnel / (arm_ms * 1e9)
+                    if abs(arm_tf - expected_tf) > 0.02 * max(1.0, expected_tf):
+                        raise ValueError(f"{key}: inconsistent half2_ldsprobe tflops")
             tolerance = 0
         elif typ in ("gemm_f16packed", "gemm_f16reg"):
             # Packed GEMMs (slice 1 LDS half2, H36 register fragments):
