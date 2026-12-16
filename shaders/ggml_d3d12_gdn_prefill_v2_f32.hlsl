@@ -31,10 +31,12 @@
 //     dot length tiled by s in steps of 32 over K/Q tiles in LDS (stride 33).
 //   - B = M0 k^T: 32(i) x 32(j) tiles, thread owns 1 token x 4 consecutive j
 //     (float4 accumulators, float4 U store, float4 V load in the epilogue).
-//   - Solve (I+A) U = B: per 32-column sub-tile U is LDS-resident
-//     (UT[64][33]); the r-sum of row i is split over 8 segments x 32 columns
-//     (all 256 threads), partials reduced through LDS by segment 0.
-//     2 barriers per row i, none of the v1 global-stride-512B sweep.
+//   - Solve (I+A) U = B: two 32-column sub-tiles per pass are LDS-resident
+//     (UT0/UT1 [64][33]) and share one packed-triangular A read per r; the
+//     r-sum of row i is split over 8 segments x 32 columns (all 256 threads),
+//     partials reduced through LDS by segment 0, in the same per-sub-tile
+//     subtraction order as the unpaired solve. 2 barriers per row i per pair
+//     of sub-tiles (260/chunk at clen=64, was 520), no v1 stride-512B sweep.
 //   - Output: M0 q^T inter part as a Gram-style GEMM into the same 2x2
 //     register accumulators the intra part (KQ x U, U re-tiled into LDS per
 //     32-token r-tile) accumulates into; float2 Dst stores.
@@ -46,14 +48,18 @@
 // epilogue reassociate (measured in the report against the double ref).
 //
 // LDS account (one declared pool, phases alias disjoint slices):
-//   smem[7872] floats = 31488 B, offsets in floats:
-//     AMAT  [64][64] stride 64   off    0..4095  (A, then reused as KQ)
-//     T1    [32][33]              off 4096..5151  (left GEMM tile)
-//     T2    [32][33]              off 5152..6207  (right GEMM tile)
-//     UT    [64][33]              off 4096..6207  (aliases T1+T2, solve only)
-//     PART  [8][32]  stride 32   off 6208..6463  (solve partials)
+//   smem[6816] floats = 27264 B, offsets in floats:
+//     APACK packed strict-lower A  off    0..2079  (2016 used: idx i(i-1)/2+r,
+//                                     solve only; written by the Gram A epilogue)
+//     UT0   [64][33]               off 2080..4191  (solve only)
+//     UT1   [64][33]               off 4192..6303  (solve only)
+//     PART0 [8][32]  stride 32     off 6304..6559  (solve partials, subtile 0)
+//     PART1 [8][32]  stride 32     off 6560..6815  (solve partials, subtile 1)
+//     AMAT  [64][64] stride 64     off    0..4095  (non-solve phases: KQ)
+//     T1    [32][33]               off 4096..5151  (left GEMM tile)
+//     T2    [32][33]               off 5152..6207  (right GEMM tile)
 //   gcs[64] + gexp[64] + betaL[64] = 768 B (betaL reused for Mnew coeffs)
-//   total 32256 B <= 32768 B. Stride 33 keeps the column accesses used below
+//   total 28032 B <= 32768 B. Stride 33 keeps the column accesses used below
 //   bank-conflict-free (address (33r + c) mod 32 = (r + c) mod 32).
 //
 // Root constants b0 (floats are byte strides / 4, from the ggml nb), IDENTICAL
@@ -103,7 +109,7 @@ RWStructuredBuffer<float2> Dst : register(u0);
 RWStructuredBuffer<float4> State : register(u1);
 RWStructuredBuffer<float4> U : register(u2);
 
-groupshared float smem[7872];
+groupshared float smem[6816];
 groupshared float gcs[64];
 groupshared float gexp[64];
 groupshared float betaL[64];
@@ -111,8 +117,11 @@ groupshared float betaL[64];
 #define AMAT_OFF 0u
 #define T1_OFF 4096u
 #define T2_OFF 5152u
-#define UT_OFF 4096u
-#define PART_OFF 6208u
+#define APACK_OFF 0u
+#define UT0_OFF 2080u
+#define UT1_OFF 4192u
+#define PART0_OFF 6304u
+#define PART1_OFF 6560u
 #define TILE_STRIDE 33u
 
 // Cooperative 32x32 tile loads: 256 threads x one float4 each cover the tile
@@ -263,10 +272,14 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     for (uint dj = 0; dj < 2u; ++dj) {
                         const uint i = i0 + locA + di;
                         const uint r = r0 + locB + dj;
-                        float v = 0.0f;
+                        // Packed strict-lower A for the paired solve: only
+                        // r < i entries exist, and every such (i, r) with
+                        // i < clen is written exactly once here (its Gram
+                        // tile has r0 <= i0). The dense AMAT cell is never
+                        // built; KQ later reuses the same pool densely.
                         if (i < clen && r < i)
-                            v = betaL[i] * exp(gcs[i] - gcs[r]) * acc[di][dj];
-                        smem[AMAT_OFF + i * 64u + r] = v;
+                            smem[APACK_OFF + i * (i - 1u) / 2u + r] =
+                                betaL[i] * exp(gcs[i] - gcs[r]) * acc[di][dj];
                     }
                 }
             }
@@ -310,32 +323,59 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
         GroupMemoryBarrierWithGroupSync(); // B stores visible to the solve loads
 
-        // ---- Forward solve (I + A) U = B, per 32-column sub-tile in LDS.
-        // Thread (seg = tid>>5, col = tid&31) sums r in [seg*8, seg*8+8) of
-        // row i; segment 0 reduces the 8 partials into UT[i][col]. Two
-        // barriers per row: publish partials, then publish the UT row.
+        // ---- Forward solve (I + A) U = B, paired 32-column sub-tiles (H73,
+        // H49 section 4-P2). Each pass loads UT0 (columns j0..j0+31) and UT1
+        // (columns j0+32..j0+63) and solves both against the same packed A:
+        // thread (seg = tid>>5, col = tid&31) sums r in [seg*8, seg*8+8) of
+        // row i for both sub-tiles, reading each packed A[i][r] once; segment
+        // 0 reduces both sets of 8 partials, in the same subtraction order the
+        // unpaired solve used per sub-tile (segments 1..7, then segment 0).
+        // Per-element arithmetic is therefore identical to the unpaired solve
+        // (verified bit-for-bit in float32 simulation, see the H73 report);
+        // only the barriers halve: 2 per row per pair, 260/chunk at clen=64.
+        // When S leaves a single unpaired sub-tile, UT1 is zero-filled,
+        // computed and discarded (no store-back), keeping the flow uniform.
         // Phase measurement (H71): ksnap bit1 (host knob
         // d3d12-gdn-phase-mask.txt = 2) starts the loop past the end, so the
         // whole solve body -- loads, barriers, store-back -- is skipped on a
         // uniform branch and the selftest gpu_ms (recorded before the
         // compare) times the remainder. Default mask 1 runs the solve.
-        for (uint j0 = (ksnap & 2u) ? S : 0u; j0 < S; j0 += 32u) {
+        for (uint j0 = (ksnap & 2u) ? S : 0u; j0 < S; j0 += 64u) {
+            const bool second = (j0 + 32u < S);
+            const uint j1 = j0 + 32u;
             for (uint it = 0; it < 2u; ++it) {
                 const uint v = tid + it * 256u;
                 const uint row = v >> 3;
                 const uint col4 = (v & 7u) * 4u;
-                const uint o = UT_OFF + row * TILE_STRIDE + col4;
+                const uint o0 = UT0_OFF + row * TILE_STRIDE + col4;
+                const uint o1 = UT1_OFF + row * TILE_STRIDE + col4;
                 if (row < clen) {
-                    const float4 uv = U[(ubase + row * S + j0 + col4) >> 2];
-                    smem[o + 0u] = uv.x;
-                    smem[o + 1u] = uv.y;
-                    smem[o + 2u] = uv.z;
-                    smem[o + 3u] = uv.w;
+                    const float4 uv0 = U[(ubase + row * S + j0 + col4) >> 2];
+                    smem[o0 + 0u] = uv0.x;
+                    smem[o0 + 1u] = uv0.y;
+                    smem[o0 + 2u] = uv0.z;
+                    smem[o0 + 3u] = uv0.w;
+                    if (second) {
+                        const float4 uv1 = U[(ubase + row * S + j1 + col4) >> 2];
+                        smem[o1 + 0u] = uv1.x;
+                        smem[o1 + 1u] = uv1.y;
+                        smem[o1 + 2u] = uv1.z;
+                        smem[o1 + 3u] = uv1.w;
+                    } else {
+                        smem[o1 + 0u] = 0.0f;
+                        smem[o1 + 1u] = 0.0f;
+                        smem[o1 + 2u] = 0.0f;
+                        smem[o1 + 3u] = 0.0f;
+                    }
                 } else {
-                    smem[o + 0u] = 0.0f;
-                    smem[o + 1u] = 0.0f;
-                    smem[o + 2u] = 0.0f;
-                    smem[o + 3u] = 0.0f;
+                    smem[o0 + 0u] = 0.0f;
+                    smem[o0 + 1u] = 0.0f;
+                    smem[o0 + 2u] = 0.0f;
+                    smem[o0 + 3u] = 0.0f;
+                    smem[o1 + 0u] = 0.0f;
+                    smem[o1 + 1u] = 0.0f;
+                    smem[o1 + 2u] = 0.0f;
+                    smem[o1 + 3u] = 0.0f;
                 }
             }
             GroupMemoryBarrierWithGroupSync();
@@ -343,19 +383,33 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const uint seg = tid >> 5;
             const uint rBeg = seg * 8u;
             for (uint i = 0; i < clen; ++i) {
-                float part = 0.0f;
+                float part0 = 0.0f;
+                float part1 = 0.0f;
                 const uint rEnd = min(rBeg + 8u, i);
-                for (uint r = rBeg; r < rEnd; ++r)
-                    part += smem[i * 64u + r] * smem[UT_OFF + r * TILE_STRIDE + scol];
-                smem[PART_OFF + seg * 32u + scol] = part;
+                // i == 0 never enters the r loop (rEnd == 0), and the uint
+                // product 0u * (0u-1u) is 0, so aBase needs no special case.
+                const uint aBase = i * (i - 1u) / 2u;
+                for (uint r = rBeg; r < rEnd; ++r) {
+                    const float a = smem[APACK_OFF + aBase + r];
+                    part0 += a * smem[UT0_OFF + r * TILE_STRIDE + scol];
+                    part1 += a * smem[UT1_OFF + r * TILE_STRIDE + scol];
+                }
+                smem[PART0_OFF + seg * 32u + scol] = part0;
+                smem[PART1_OFF + seg * 32u + scol] = part1;
                 GroupMemoryBarrierWithGroupSync();
                 if (seg == 0u) {
-                    float accv = smem[UT_OFF + i * TILE_STRIDE + scol];
+                    float acc0 = smem[UT0_OFF + i * TILE_STRIDE + scol];
                     [unroll]
                     for (uint s8 = 1u; s8 < 8u; ++s8)
-                        accv -= smem[PART_OFF + s8 * 32u + scol];
-                    accv -= smem[PART_OFF + scol];
-                    smem[UT_OFF + i * TILE_STRIDE + scol] = accv;
+                        acc0 -= smem[PART0_OFF + s8 * 32u + scol];
+                    acc0 -= smem[PART0_OFF + scol];
+                    smem[UT0_OFF + i * TILE_STRIDE + scol] = acc0;
+                    float acc1 = smem[UT1_OFF + i * TILE_STRIDE + scol];
+                    [unroll]
+                    for (uint s8 = 1u; s8 < 8u; ++s8)
+                        acc1 -= smem[PART1_OFF + s8 * 32u + scol];
+                    acc1 -= smem[PART1_OFF + scol];
+                    smem[UT1_OFF + i * TILE_STRIDE + scol] = acc1;
                 }
                 GroupMemoryBarrierWithGroupSync();
             }
@@ -364,20 +418,27 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 const uint row = v >> 3;
                 const uint col4 = (v & 7u) * 4u;
                 if (row < clen) {
-                    const uint o = UT_OFF + row * TILE_STRIDE + col4;
+                    const uint o0 = UT0_OFF + row * TILE_STRIDE + col4;
                     U[(ubase + row * S + j0 + col4) >> 2] =
-                        float4(smem[o + 0u], smem[o + 1u], smem[o + 2u], smem[o + 3u]);
+                        float4(smem[o0 + 0u], smem[o0 + 1u], smem[o0 + 2u], smem[o0 + 3u]);
+                    if (second) {
+                        const uint o1 = UT1_OFF + row * TILE_STRIDE + col4;
+                        U[(ubase + row * S + j1 + col4) >> 2] =
+                            float4(smem[o1 + 0u], smem[o1 + 1u], smem[o1 + 2u],
+                                   smem[o1 + 3u]);
+                    }
                 }
             }
-            GroupMemoryBarrierWithGroupSync(); // UT reuse next sub-tile
+            GroupMemoryBarrierWithGroupSync(); // UT reuse next pass
         }
 
         // No zero-upper fill (H71 P1): the Gram loops only visit r0 <= i0
         // tiles, so strict-upper AMAT blocks keep stale values -- but no
-        // remaining phase reads them. The solve reads only r < i (visited
-        // blocks), the KQ epilogues rewrite every visited cell, and the
-        // output intra below is bounded to r0 <= i0 tiles, which is exactly
-        // the visited set. The removed terms were exact 0.0f * delta.
+        // remaining phase reads them. The paired solve reads only packed
+        // r < i entries (exactly the cells the Gram A epilogue wrote), the
+        // KQ epilogues rewrite every visited cell, and the output intra
+        // below is bounded to r0 <= i0 tiles, which is exactly the visited
+        // set. The removed terms were exact 0.0f * delta.
 
         // ---- Gram KQ (Q K^T, lower incl. diagonal), overwrites AMAT. ----
         for (uint i0 = 0; i0 < clen; i0 += 32u) {
