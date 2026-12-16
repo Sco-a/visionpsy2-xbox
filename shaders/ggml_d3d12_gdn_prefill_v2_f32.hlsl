@@ -58,7 +58,9 @@
 //
 // Root constants b0 (floats are byte strides / 4, from the ggml nb), IDENTICAL
 // to v1: c[0]=S c[1]=Hv c[2]=Hk c[3]=T c[4]=B c[5]=state seq stride
-//   c[6]=K (=1 by admission) c[7..9]=q nb1/nb2/nb3 c[10..12]=k strides
+//   c[6]=phase mask (ksnap; 1 = normal, bit1 = skip the solve, a timing-only
+//   measurement channel set by the host knob, see the solve below)
+//   c[7..9]=q nb1/nb2/nb3 c[10..12]=k strides
 //   c[13..15]=v strides. g/beta are contiguous [1, Hv, T, B] by admission.
 //
 // Registers: t0=q t1=k t2=v (ByteAddressBuffer: the same root SRV slots the
@@ -312,7 +314,12 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         // Thread (seg = tid>>5, col = tid&31) sums r in [seg*8, seg*8+8) of
         // row i; segment 0 reduces the 8 partials into UT[i][col]. Two
         // barriers per row: publish partials, then publish the UT row.
-        for (uint j0 = 0; j0 < S; j0 += 32u) {
+        // Phase measurement (H71): ksnap bit1 (host knob
+        // d3d12-gdn-phase-mask.txt = 2) starts the loop past the end, so the
+        // whole solve body -- loads, barriers, store-back -- is skipped on a
+        // uniform branch and the selftest gpu_ms (recorded before the
+        // compare) times the remainder. Default mask 1 runs the solve.
+        for (uint j0 = (ksnap & 2u) ? S : 0u; j0 < S; j0 += 32u) {
             for (uint it = 0; it < 2u; ++it) {
                 const uint v = tid + it * 256u;
                 const uint row = v >> 3;
@@ -365,16 +372,12 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             GroupMemoryBarrierWithGroupSync(); // UT reuse next sub-tile
         }
 
-        // The Gram loops above only visit r0 <= i0 tiles, so the strict-upper
-        // tile blocks of AMAT still hold stale values from the previous phase
-        // or chunk. The output phase reads the full KQ matrix, so zero the
-        // strict-upper entries first (diagonal blocks are fully rewritten by
-        // the KQ stores below).
-        for (uint idx = tid; idx < 64u * 64u; idx += 256u) {
-            if ((idx & 63u) > (idx >> 6))
-                smem[AMAT_OFF + idx] = 0.0f;
-        }
-        GroupMemoryBarrierWithGroupSync();
+        // No zero-upper fill (H71 P1): the Gram loops only visit r0 <= i0
+        // tiles, so strict-upper AMAT blocks keep stale values -- but no
+        // remaining phase reads them. The solve reads only r < i (visited
+        // blocks), the KQ epilogues rewrite every visited cell, and the
+        // output intra below is bounded to r0 <= i0 tiles, which is exactly
+        // the visited set. The removed terms were exact 0.0f * delta.
 
         // ---- Gram KQ (Q K^T, lower incl. diagonal), overwrites AMAT. ----
         for (uint i0 = 0; i0 < clen; i0 += 32u) {
@@ -450,7 +453,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     acc[di][0] *= gam;
                     acc[di][1] *= gam;
                 }
-                for (uint r0 = 0; r0 < clen; r0 += 32u) {
+                for (uint r0 = 0; r0 <= i0 && r0 < clen; r0 += 32u) {
                     loadUTile(tid, r0, j0, min(32u, clen - r0), T1_OFF, ubase);
                     GroupMemoryBarrierWithGroupSync();
                     [unroll]
@@ -518,7 +521,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         GroupMemoryBarrierWithGroupSync();
     }
 
-    // Final state into the dst snapshot slot (ksnap == 1 by admission):
+    // Final state into the dst snapshot slot (unconditional; ksnap bit0 is
+    // the legacy admission value 1 and bit1 is the measurement skip above):
     // float4 State reads, two float2 Dst stores per vector.
     {
         const uint fb = S * Hv * T * B + wg * (S * S);
