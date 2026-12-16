@@ -379,6 +379,21 @@ catch {
     $regF16Out = Join-Path $Generated "ggml_d3d12_gemm_f16reg_dxil.h"
     if (Test-Path $regF16Out) { Remove-Item -Force $regF16Out }
 }
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16lds2.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_f16lds2_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_f16lds2.hlsl" `
+        -Symbol "kGgmlD3d12GemmF16lds2Dxil" -FastMath
+}
+catch {
+    # Same skip-on-refusal treatment as gemm_f16packed/gemm_f16reg above
+    # (H65 geometry 2, elem 31): a cs_5_1 refusal is a finding, not a build
+    # failure; the host's __has_include guard then leaves the
+    # gemm_f16lds2 case absent instead of half-measured.
+    Write-Host "WARNING: fxc refused gemm_f16lds2 (cs_5_1); skipping gemm_f16lds2 header"
+    $lds2F16Out = Join-Path $Generated "ggml_d3d12_gemm_f16lds2_dxil.h"
+    if (Test-Path $lds2F16Out) { Remove-Item -Force $lds2F16Out }
+}
 # Passo 0 (H56 sec.5.0): /Fc text dumps + one DXIL-DUMP count line each for
 # the slice-1/slice-2 kernels, the F32 molde (control) and gdn_prefill_v2.
 # Flags mirror each header's Compile-One above (-FastMath for the three

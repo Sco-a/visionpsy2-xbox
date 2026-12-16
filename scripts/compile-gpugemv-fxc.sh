@@ -219,6 +219,14 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16reg.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_f16reg_dxil.h"
 	echo "WARNING: fxc refused gemm_f16reg (cs_5_1); skipping gemm_f16reg header" >&2
 fi
+# Same skip-if-refused treatment for the H65 geometry-2 sibling (elem 31):
+# refill W once per 64x128 supertile and reuse it across both column tiles.
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16lds2.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16lds2_dxil.h" \
+	"shaders/ggml_d3d12_gemm_f16lds2.hlsl" "kGgmlD3d12GemmF16lds2Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_f16lds2_dxil.h"
+	echo "WARNING: fxc refused gemm_f16lds2 (cs_5_1); skipping gemm_f16lds2 header" >&2
+fi
 compile_one "$ROOT/shaders/ggml_d3d12_layernorm_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_layernorm_f32_dxil.h" \
 	"shaders/ggml_d3d12_layernorm_f32.hlsl" "kGgmlD3d12LayerNormF32Dxil"

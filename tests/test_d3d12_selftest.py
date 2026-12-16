@@ -206,6 +206,40 @@ class SelftestGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing gemm_f16reg tflops note"):
             verify(rows + reg_rows("0.001", "gpu_ms=1.0"))
 
+    def test_gemm_f16lds2_rows_tolerance_and_tflops_note(self):
+        rows = receipt("off")
+        template = next(r for r in rows if r["type"] == "q4_k")
+        lds2 = [key for key in gate.EXTRA if key[0] == "gemm_f16lds2"]
+        self.assertEqual(len(lds2), 7)
+        # Same 7 shapes as slice 1 (gemm_f16packed), so the rows of a receipt
+        # stay directly comparable shape by shape (same host RNG seed).
+        packed = [key for key in gate.EXTRA if key[0] == "gemm_f16packed"]
+        self.assertEqual(sorted((n, k, c) for _, n, k, c in lds2),
+                         sorted((n, k, c) for _, n, k, c in packed))
+
+        def lds2_rows(rel_err, note):
+            out = []
+            for typ, n, k, ncols in sorted(lds2):
+                tflops = 2.0 * n * k * ncols / 1e9  # gpu_ms = 1.0 below
+                out.append(dict(template, type=typ, n=str(n), k=str(k), ncols=str(ncols),
+                                rel_err=rel_err, gpu_ms="1.0", packed_gbs="0",
+                                ok="1", d3d12_ran="1",
+                                error=note(tflops) if callable(note) else note))
+            return out
+
+        # At the shared 3e-3 gate with a consistent tflops note: accepted.
+        self.assertEqual(verify(rows + lds2_rows("0.003", lambda t: f"tflops={t:.3f}")),
+                         len(rows) + len(lds2))
+        # Past the gate: rejected (the note is checked before the tolerance).
+        with self.assertRaisesRegex(ValueError, r"rel_err .* exceeds 0.003"):
+            verify(rows + lds2_rows("0.0031", lambda t: f"tflops={t:.3f}"))
+        # A tflops note that disagrees with gpu_ms/shape: rejected.
+        with self.assertRaisesRegex(ValueError, "inconsistent gemm_f16lds2 tflops"):
+            verify(rows + lds2_rows("0.001", lambda t: f"tflops={t * 2:.3f}"))
+        # Any other note shape: rejected.
+        with self.assertRaisesRegex(ValueError, "missing gemm_f16lds2 tflops note"):
+            verify(rows + lds2_rows("0.001", "gpu_ms=1.0"))
+
     def test_half2_ldsprobe_row_note_and_tflops(self):
         rows = receipt("off")
         template = next(r for r in rows if r["type"] == "q4_k")

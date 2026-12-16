@@ -75,12 +75,18 @@ EXTRA = MINISTRAL | PREFILL | {
     ("q6_k", 9216, 3072, 16),
     ("q6_k", 3072, 9216, 31),
     # VisionPsy2 LM tile-64 GEMM shapes at the single-batch prefill width
-    # (304 = 4*64 + 48 padded): porteiro for the Q6_K interleaved miolo.
+    # (304 = 4*64 + 48 padded): porteiro for the Q6_K interleaved miolo
+    # and, in the same shapes, for the Q4_K Load4 activation fill.
     ("q6_k", 6144, 1024, 304),
     ("q6_k", 2048, 1024, 304),
     ("q6_k", 1024, 2048, 304),
     ("q6_k", 4096, 1024, 304),
     ("q6_k", 512, 1024, 304),
+    ("q4_k", 6144, 1024, 304),
+    ("q4_k", 2048, 1024, 304),
+    ("q4_k", 1024, 2048, 304),
+    ("q4_k", 4096, 1024, 304),
+    ("q4_k", 512, 1024, 304),
     # Vision LLM shapes, emitted when d3d12-vision=1: Q8_0 K=576 (64-element
     # tail) and F16 K=4304 (16-element tail), MMV and GEMM widths.
     ("q8_0", 576, 576, 1),
@@ -196,6 +202,17 @@ EXTRA = MINISTRAL | PREFILL | {
     ("gemm_f16reg", 3072, 3072, 256),
     ("gemm_f16reg", 1024, 3072, 256),
     ("gemm_f16reg", 2304, 768, 256),
+    # H65 geometry-2 packed GEMM cases (elem 31), emitted when the
+    # gemm_f16lds2 PSO exists (elementwise block at init). Same 7 tower
+    # shapes, same 3e-3 tolerance and tflops note as gemm_f16packed above:
+    # see the shared branch in verify().
+    ("gemm_f16lds2", 2304, 768, 1024),
+    ("gemm_f16lds2", 768, 768, 1024),
+    ("gemm_f16lds2", 3072, 768, 1024),
+    ("gemm_f16lds2", 768, 3072, 1024),
+    ("gemm_f16lds2", 3072, 3072, 256),
+    ("gemm_f16lds2", 1024, 3072, 256),
+    ("gemm_f16lds2", 2304, 768, 256),
     # RMS_NORM cases (elem 1), emitted when the rmsnorm PSO exists. Encode
     # n=ne0, k=ne1, ncols=ne2 (run_rmsnorm_case in ggml_d3d12.cpp): dense
     # fused, Q+gate strided fused at prefill (304) and decode (1), the
@@ -350,12 +367,14 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                     if abs(arm_tf - expected_tf) > 0.02 * max(1.0, expected_tf):
                         raise ValueError(f"{key}: inconsistent half2_ldsprobe tflops")
             tolerance = 0
-        elif typ in ("gemm_f16packed", "gemm_f16reg"):
-            # Packed GEMMs (slice 1 LDS half2, H36 register fragments):
+        elif typ in ("gemm_f16packed", "gemm_f16reg", "gemm_f16lds2"):
+            # Packed GEMMs (slice 1 LDS half2, H36 register fragments, H65
+            # geometry-2 LDS supertile):
             # rel_err is against a double reference over the F16-rounded
             # operands, gated at 3e-3 (half2 accumulation error, H34
-            # sec.4.1; both kernels reduce every 32 k, so the tolerance is
-            # shared). The success note carries tflops, re-derived from
+            # sec.4.1; slice1/f16reg reduce every 32 k and geometry 2 every
+            # 64 k, both inside the shared 3e-3 tolerance). The success
+            # note carries tflops, re-derived from
             # gpu_ms and the shape like the half2 ratio. "-" is accepted for
             # synthetic fixtures (tests/test_d3d12_selftest.py builds EXTRA
             # rows with the placeholder error).
