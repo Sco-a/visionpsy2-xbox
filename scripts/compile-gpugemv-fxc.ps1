@@ -268,7 +268,7 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_f32.hlsl") `
     -Source "shaders/ggml_d3d12_gdn_prefill_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v2_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV2F32Dxil"
+    -Source "shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV2F32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k.hlsl" -Symbol "kGgmlD3d12GemmQ4KDxil"
@@ -388,6 +388,9 @@ Dump-DxilCounts -Name "gemm_f16packed" -Hlsl (Join-Path $Shaders "ggml_d3d12_gem
 Dump-DxilCounts -Name "gemm_f16reg" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16reg.hlsl") -FastMath
 Dump-DxilCounts -Name "gemm_f16" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") -FastMath
 Dump-DxilCounts -Name "gdn_prefill_v2" -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl")
+# H63 tower48 passo 0: same diagnostic dump (-FastMath mirrors its header
+# above) so the CI log carries the register proxy for the VGPR<=128 gate.
+Dump-DxilCounts -Name "flash_attn_f16_tower48" -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower48.hlsl") -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_layernorm_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_layernorm_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_layernorm_f32.hlsl" -Symbol "kGgmlD3d12LayerNormF32Dxil" -FastMath
@@ -448,6 +451,22 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_d256.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" -Symbol "kGgmlD3d12FlashAttnF16TowerDxil" -FastMath
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower48.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower48_dxil.h") `
+        -Source "shaders/ggml_d3d12_flash_attn_f16_tower48.hlsl" `
+        -Symbol "kGgmlD3d12FlashAttnF16Tower48Dxil" -FastMath
+}
+catch {
+    # FXC may refuse the QT=48 tower variant at cs_5_1 (e.g. groupshared
+    # budget). That refusal is itself a finding (H48 porteiro passo 0), so
+    # skip only this header: the host's __has_include guard then leaves
+    # fa_tower48_ready false and the planner keeps tower32/generic instead
+    # of failing the whole regeneration (gemm_f16packed precedent).
+    Write-Host "WARNING: fxc refused flash_attn_f16_tower48 (cs_5_1); skipping tower48 header"
+    $tower48Out = Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower48_dxil.h"
+    if (Test-Path $tower48Out) { Remove-Item -Force $tower48Out }
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_d128_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f16.hlsl -D DIM=128" `
