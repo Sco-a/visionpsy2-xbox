@@ -1527,7 +1527,7 @@ struct Gpu {
     bool fa_tower = true; // d3d12-fa-tower.txt = 0 disables (opt-out, porteiro PASS)
     bool fa_tower_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_tower48; // tower FA QT=48 transposed, dk=64
-    bool fa_tower48 = false;                    // d3d12-fa-tower48.txt = 1 enables (opt-in, H48 S1)
+    bool fa_tower48 = true;                     // d3d12-fa-tower48.txt = 0 disables (opt-out)
     bool fa_tower48_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_f32; // CLIP encoder, F32 K/V, d=64
     bool fa_f32_ready = false;
@@ -2199,7 +2199,16 @@ bool init_gpu(Gpu& g) {
         // Opt-in (default off): tower48 (QT=48, transposed dispatch)
         // wins over tower32 when this knob is on; absent/0 keeps the
         // current tower32/generic selection untouched (H48 S1).
-        g.fa_tower48 = d3d12_flag_enabled(read_local_text("d3d12-fa-tower48.txt"));
+        // Opt-out (default on): console porteiro with the knob file present
+        // measured 10.14ms vs 11.85ms tower32 baseline. Exact "0" content
+        // falls back to tower32; planner precedence unchanged.
+        {
+            const std::string t48_knob = read_local_text("d3d12-fa-tower48.txt");
+            const auto t48_first = t48_knob.find_first_not_of(" \t\r\n");
+            g.fa_tower48 =
+                !(t48_first != std::string::npos && t48_knob[t48_first] == '0' &&
+                  t48_knob.find_first_not_of(" \t\r\n", t48_first + 1) == std::string::npos);
+        }
     }
             #endif
             #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
