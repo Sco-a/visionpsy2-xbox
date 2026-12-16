@@ -751,7 +751,12 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         return set_err("vision model is not loaded");
 
     try {
-        log_output("[xllama] vision: generate begin\n");
+        // H74 R1: the per-request progress lines below (and the decode
+        // token= line in the loop) stay silent unless
+        // d3d12-verbose-log.txt = "1"; the knob is read once per process.
+        const bool verbose_log = d3d12_verbose_log_enabled();
+        if (verbose_log)
+            log_output("[xllama] vision: generate begin\n");
         const auto t_begin = std::chrono::steady_clock::now();
         const auto elapsed_ms = [](std::chrono::steady_clock::time_point a,
                                    std::chrono::steady_clock::time_point b) {
@@ -806,14 +811,16 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         if (nx <= 0 || ny <= 0 || nx > kVisionImageMaxDim || ny > kVisionImageMaxDim ||
             static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) > kVisionImageMaxPixels)
             return set_err("image too large: max 4096x4096 and 16 MP");
-        log_output(std::string("[xllama] vision: image=") + std::to_string(nx) + "x" +
-                   std::to_string(ny) + " channels=" + std::to_string(nc) +
-                   " bytes=" + std::to_string(request.image.size()) + "\n");
+        if (verbose_log)
+            log_output(std::string("[xllama] vision: image=") + std::to_string(nx) + "x" +
+                       std::to_string(ny) + " channels=" + std::to_string(nc) +
+                       " bytes=" + std::to_string(request.image.size()) + "\n");
 
         // mtmd-helper.cpp:404 decodes with stb_image (3 channels) and calls
         // mtmd_bitmap_init(nx, ny, rgb) at line 406; it also sets a SHA-256 id.
         mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
-        log_output("[xllama] vision: decode image\n");
+        if (verbose_log)
+            log_output("[xllama] vision: decode image\n");
         const auto t_h20_dec = h20 ? h20_now() : t_begin;
         auto decoded = mtmd_helper_bitmap_init_from_buf(r.state.mctx.get(), request.image.data(),
                                                         request.image.size(), false, opt);
@@ -831,8 +838,10 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         mtmd::input_chunks chunks(mtmd_input_chunks_init());
         if (!chunks.ptr)
             return set_err("failed to allocate input chunks");
-        log_output("[xllama] vision: prompt=\"" + escape_log(request.prompt, 512) + "\"\n");
-        log_output("[xllama] vision: tokenize\n");
+        if (verbose_log)
+            log_output("[xllama] vision: prompt=\"" + escape_log(request.prompt, 512) + "\"\n");
+        if (verbose_log)
+            log_output("[xllama] vision: tokenize\n");
         const auto t_h20_tok = h20 ? h20_now() : t_begin;
         if (mtmd_tokenize(r.state.mctx.get(), chunks.ptr.get(), &text, bitmaps, 1) != 0)
             return set_err("mtmd_tokenize failed");
@@ -870,7 +879,8 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         if (h20)
             h20_gap_clear_ms += elapsed_ms(t_h20_clear0, h20_now());
         llama_pos n_past = 0;
-        log_output("[xllama] vision: eval chunks\n");
+        if (verbose_log)
+            log_output("[xllama] vision: eval chunks\n");
         // Opt-out knob: absent/empty/"1" enables the single mixed batch; an
         // exact "0" content leaves the helper path in charge. Preconditions
         // inside the function still fail closed to the helper.
@@ -1125,7 +1135,8 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             batch.n_seq_id[0] = 1;
             batch.seq_id[0][0] = 0;
             batch.logits[0] = 1;
-            log_output("[xllama] vision: decode token=" + std::to_string(tok) + "\n");
+            if (verbose_log)
+                log_output("[xllama] vision: decode token=" + std::to_string(tok) + "\n");
             const auto t_dec = std::chrono::steady_clock::now();
             if (llama_decode(r.state.ctx.get(), batch) != 0) {
                 llama_batch_free(batch);

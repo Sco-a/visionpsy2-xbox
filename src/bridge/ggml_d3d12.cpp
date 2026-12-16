@@ -598,6 +598,11 @@ bool d3d12_flag_enabled(std::string_view config) {
     return config.find_first_not_of(" \t\r\n", first + 1) == std::string_view::npos;
 }
 
+bool d3d12_verbose_log_enabled() {
+    static const bool on = d3d12_flag_enabled(read_local_text("d3d12-verbose-log.txt"));
+    return on;
+}
+
 const char* d3d12_cols_class(std::int64_t ncols) {
     if (ncols <= 1)
         return "1";
@@ -6220,10 +6225,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         return true;
     };
     // Debug: why a submission ended, so a small batch size can be traced to
-    // its trigger instead of guessed. Capped per process.
+    // its trigger instead of guessed. Capped per process, and behind the
+    // d3d12-verbose-log.txt knob (default off: silent on the hot path).
+    const bool verbose_log = d3d12_verbose_log_enabled();
     int flush_log = 0;
     auto flush_r = [&](const char* why) -> bool {
-        if (!ops.empty() && flush_log < 300) {
+        if (verbose_log && !ops.empty() && flush_log < 300) {
             ++flush_log;
             char msg[192];
             std::snprintf(msg, sizeof(msg),

@@ -372,6 +372,12 @@ ggml_backend_buffer_type_t ggml_d3d12_weights_buft();
 // "1" (surrounding whitespace allowed) enables a LocalState flag file.
 bool d3d12_flag_enabled(std::string_view config);
 
+// LocalState\d3d12-verbose-log.txt = "1" restores the hot-path per-request
+// log lines gated by it (backend flush reasons, the vision pre-prefill and
+// decode-token lines). Read once per process on first use, like the other
+// backend-start knobs; absent (the default) keeps them silent.
+bool d3d12_verbose_log_enabled();
+
 // LocalState\d3d12-flash-attn.txt (default off). Context setup uses this to
 // keep the KV cache in a D3D12_Host buffer; false on non-Windows.
 bool d3d12_flash_attn_enabled();
