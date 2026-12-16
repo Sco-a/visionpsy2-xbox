@@ -101,6 +101,90 @@ function Compile-One {
     }
 }
 
+# Passo 0 (H60/H56 sec.5.0): extra diagnostic pass, local to this script and
+# not wired into Compile-One. Recompiles one shader with fxc /Fc (text
+# disassembly of the cs_5_1 blob - DXBC, called "DXIL" in this repo's header
+# names) into shaders/generated/dxil-dumps/<Name>.txt and prints one
+# DXIL-DUMP count line per shader to the log, so the CI windows-2022 log
+# carries the evidence without opening the workspace. Counts are labelled
+# proxies, not type proofs: FXC/DXBC disassembly expresses register width
+# (destination .xy vs .x vs .xyzw) but not the HLSL element type, so a
+# 2-component `mad` line is a packed-half2 OR a promoted-float2 candidate -
+# promotion must be read from the conjunction of mad2/madScalar counts, cvt
+# density and the raw dump, not from mad2 alone. Likewise the maximum temp
+# register index is a VGPR lower-bound proxy, and LDS/VGPR sizes are only
+# reported when the dump text literally exposes them. A dump failure (e.g.
+# the same cs_5_1 refusal that skipped the header above) is logged and
+# skipped: this pass must never fail the regeneration.
+function Dump-DxilCounts {
+    param(
+        [string]$Name,
+        [string]$Hlsl,
+        [switch]$FastMath
+    )
+
+    $dumpDir = Join-Path $Generated "dxil-dumps"
+    $dump = Join-Path $dumpDir "$Name.txt"
+    $tmp = [System.IO.Path]::GetTempFileName()
+    try {
+        New-Item -ItemType Directory -Force $dumpDir | Out-Null
+        $opt = $Optimization
+        $fast = @()
+        $safeDefines = @()
+        if ($FastMath) {
+            $opt = "/O2"
+            $fast = @("/Gfp")
+            $safeDefines = @("/D", "FXC_O2_SAFE=1")
+        }
+        elseif ($Optimization -eq "/O2" -or $Optimization -eq "/O3") {
+            $safeDefines = @("/D", "FXC_O2_SAFE=1")
+        }
+        $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", $opt,
+                     "/I", $Shaders) + $fast + $safeDefines + @("/Fc$dump", "/Fo", $tmp, $Hlsl)
+        & $Fxc @fxcArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "fxc /Fc failed for $Hlsl"
+        }
+        $text = Get-Content -Raw $dump
+        $mad2 = 0
+        $madScalar = 0
+        $madVec = 0
+        $cvt = 0
+        $maxReg = -1
+        foreach ($line in ($text -split "`r?`n")) {
+            if ($line -match '^\s*mad(?:_\w+)?\s+(\S+)') {
+                $dest = $Matches[1]
+                if ($dest -match '\.([xyzw]+)') {
+                    $width = $Matches[1].Length
+                    if ($width -eq 2) { $mad2++ }
+                    elseif ($width -eq 1) { $madScalar++ }
+                    else { $madVec++ }
+                }
+                else { $madVec++ }
+            }
+            if ($line -match '^\s*cvt\b') { $cvt++ }
+            foreach ($m in [regex]::Matches($line, '\br(\d+)\b')) {
+                $v = [int]$m.Groups[1].Value
+                if ($v -gt $maxReg) { $maxReg = $v }
+            }
+        }
+        $lds = "nao-exposto-no-Fc"
+        $ldsMatch = [regex]::Match($text, '(?i)(?:lds|groupshared|shared memory)\D{0,30}(\d+)')
+        if ($ldsMatch.Success) { $lds = $ldsMatch.Groups[1].Value }
+        $vgpr = "nao-exposto-no-Fc"
+        $vgprMatch = [regex]::Match($text, '(?i)vgpr\D{0,20}(\d+)')
+        if ($vgprMatch.Success) { $vgpr = $vgprMatch.Groups[1].Value }
+        Write-Host ("DXIL-DUMP {0} mad2={1} madScalar={2} madVec={3} cvt={4} maxRegProxy=r{5} lds={6} vgpr={7} dump={8}" -f `
+            $Name, $mad2, $madScalar, $madVec, $cvt, $maxReg, $lds, $vgpr, $dump)
+    }
+    catch {
+        Write-Host "DXIL-DUMP $Name FAILED ($($_.Exception.Message)); continuing (diagnostic only)"
+    }
+    finally {
+        Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+    }
+}
+
 function Compile-Mmv {
     param([string]$Type, [int]$Threads, [switch]$FastMath)
 
@@ -295,6 +379,15 @@ catch {
     $regF16Out = Join-Path $Generated "ggml_d3d12_gemm_f16reg_dxil.h"
     if (Test-Path $regF16Out) { Remove-Item -Force $regF16Out }
 }
+# Passo 0 (H56 sec.5.0): /Fc text dumps + one DXIL-DUMP count line each for
+# the slice-1/slice-2 kernels, the F32 molde (control) and gdn_prefill_v2.
+# Flags mirror each header's Compile-One above (-FastMath for the three
+# gemms, script-default optimization for gdn_prefill_v2), so the dump
+# describes the shipped blob. Diagnostic only; see Dump-DxilCounts.
+Dump-DxilCounts -Name "gemm_f16packed" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16packed.hlsl") -FastMath
+Dump-DxilCounts -Name "gemm_f16reg" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16reg.hlsl") -FastMath
+Dump-DxilCounts -Name "gemm_f16" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") -FastMath
+Dump-DxilCounts -Name "gdn_prefill_v2" -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl")
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_layernorm_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_layernorm_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_layernorm_f32.hlsl" -Symbol "kGgmlD3d12LayerNormF32Dxil" -FastMath
@@ -441,6 +534,47 @@ catch {
     Write-Host "WARNING: fxc refused half2 probe MODE=1 (cs_5_1); skipping probe_f16 header"
     $probeF16Out = Join-Path $Generated "ggml_d3d12_half2_probe_f16_dxil.h"
     if (Test-Path $probeF16Out) { Remove-Item -Force $probeF16Out }
+}
+
+# H60 decisive experiment (elem 30, H56 sec.5.1): three arms of the dressed
+# 4x4 half2 core - MODE=0 register frags, MODE=1 groupshared half2 frags,
+# MODE=2 groupshared uint frags unpacked on read. Each arm gets the probe's
+# skip-on-refusal treatment: an FXC refusal at cs_5_1 is itself a finding
+# (packed half unreachable through that operand source), so skip only that
+# header; the host's __has_include guard requires all three headers, so the
+# half2_ldsprobe case stays absent instead of half-measured.
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_half2_ldsprobe.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_half2_ldsprobe_reg_dxil.h") `
+        -Source "shaders/ggml_d3d12_half2_ldsprobe.hlsl -D MODE=0" `
+        -Symbol "kGgmlD3d12Half2LdsprobeRegDxil" -Defines @("/D", "MODE=0") -FastMath
+}
+catch {
+    Write-Host "WARNING: fxc refused half2_ldsprobe MODE=0 REG (cs_5_1); skipping ldsprobe_reg header"
+    $ldsprobeRegOut = Join-Path $Generated "ggml_d3d12_half2_ldsprobe_reg_dxil.h"
+    if (Test-Path $ldsprobeRegOut) { Remove-Item -Force $ldsprobeRegOut }
+}
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_half2_ldsprobe.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_half2_ldsprobe_ldsh_dxil.h") `
+        -Source "shaders/ggml_d3d12_half2_ldsprobe.hlsl -D MODE=1" `
+        -Symbol "kGgmlD3d12Half2LdsprobeLdshDxil" -Defines @("/D", "MODE=1") -FastMath
+}
+catch {
+    Write-Host "WARNING: fxc refused half2_ldsprobe MODE=1 LDS half2 (cs_5_1); skipping ldsprobe_ldsh header"
+    $ldsprobeLdshOut = Join-Path $Generated "ggml_d3d12_half2_ldsprobe_ldsh_dxil.h"
+    if (Test-Path $ldsprobeLdshOut) { Remove-Item -Force $ldsprobeLdshOut }
+}
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_half2_ldsprobe.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_half2_ldsprobe_ldsu_dxil.h") `
+        -Source "shaders/ggml_d3d12_half2_ldsprobe.hlsl -D MODE=2" `
+        -Symbol "kGgmlD3d12Half2LdsprobeLdsuDxil" -Defines @("/D", "MODE=2") -FastMath
+}
+catch {
+    Write-Host "WARNING: fxc refused half2_ldsprobe MODE=2 LDS uint (cs_5_1); skipping ldsprobe_ldsu header"
+    $ldsprobeLdsuOut = Join-Path $Generated "ggml_d3d12_half2_ldsprobe_ldsu_dxil.h"
+    if (Test-Path $ldsprobeLdsuOut) { Remove-Item -Force $ldsprobeLdsuOut }
 }
 
 if ($Cols2) {

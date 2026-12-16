@@ -335,6 +335,34 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_half2_probe.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_half2_probe_f16_dxil.h"
 	echo "WARNING: fxc refused half2 probe MODE=1 (cs_5_1); skipping probe_f16 header" >&2
 fi
+# H60 decisive experiment (elem 30, H56 sec.5.1): three arms of the dressed
+# 4x4 half2 core - MODE=0 register frags, MODE=1 groupshared half2 frags,
+# MODE=2 groupshared uint frags unpacked on read. Skip-on-refusal per arm,
+# like probe MODE=1 above (compile_one under `if !` disables errexit inside
+# it, so a refused compile may emit a partial header: remove it explicitly).
+# The host's __has_include guard requires all three headers, so the
+# half2_ldsprobe case stays absent instead of half-measured.
+if ! compile_one "$ROOT/shaders/ggml_d3d12_half2_ldsprobe.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_half2_ldsprobe_reg_dxil.h" \
+	"shaders/ggml_d3d12_half2_ldsprobe.hlsl -D MODE=0" "kGgmlD3d12Half2LdsprobeRegDxil" \
+	/D "MODE=0"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_half2_ldsprobe_reg_dxil.h"
+	echo "WARNING: fxc refused half2_ldsprobe MODE=0 REG (cs_5_1); skipping ldsprobe_reg header" >&2
+fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_half2_ldsprobe.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_half2_ldsprobe_ldsh_dxil.h" \
+	"shaders/ggml_d3d12_half2_ldsprobe.hlsl -D MODE=1" "kGgmlD3d12Half2LdsprobeLdshDxil" \
+	/D "MODE=1"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_half2_ldsprobe_ldsh_dxil.h"
+	echo "WARNING: fxc refused half2_ldsprobe MODE=1 LDS half2 (cs_5_1); skipping ldsprobe_ldsh header" >&2
+fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_half2_ldsprobe.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_half2_ldsprobe_ldsu_dxil.h" \
+	"shaders/ggml_d3d12_half2_ldsprobe.hlsl -D MODE=2" "kGgmlD3d12Half2LdsprobeLdsuDxil" \
+	/D "MODE=2"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_half2_ldsprobe_ldsu_dxil.h"
+	echo "WARNING: fxc refused half2_ldsprobe MODE=2 LDS uint (cs_5_1); skipping ldsprobe_ldsu header" >&2
+fi
 
 # Opt-in 2-column kernels. They reuse the weight loads across two activation
 # columns, but require the backend to dispatch groups_y = ceil(ncols/2) and to

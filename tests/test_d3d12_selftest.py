@@ -206,6 +206,37 @@ class SelftestGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing gemm_f16reg tflops note"):
             verify(rows + reg_rows("0.001", "gpu_ms=1.0"))
 
+    def test_half2_ldsprobe_row_note_and_tflops(self):
+        rows = receipt("off")
+        template = next(r for r in rows if r["type"] == "q4_k")
+        keys = [key for key in gate.EXTRA if key[0] == "half2_ldsprobe"]
+        self.assertEqual(keys, [("half2_ldsprobe", 1, 1, 1)])
+        funnel = 65536.0 * 32768.0 * 64.0  # threads x iters x FLOP/thread/iter
+
+        def ldsprobe_row(note):
+            return dict(template, type="half2_ldsprobe", n="1", k="1", ncols="1",
+                        rel_err="0", gpu_ms="120.0", packed_gbs="0",
+                        ok="1", d3d12_ran="1", error=note)
+
+        def note(reg_ms, ldsh_ms, ldsu_ms,
+                 tf_reg=None, tf_ldsh=None, tf_ldsu=None):
+            tf = lambda ms, given: given if given is not None else funnel / (ms * 1e9)
+            return ("reg_ms=%.3f ldsh_ms=%.3f ldsu_ms=%.3f "
+                    "tf_reg=%.3f tf_ldsh=%.3f tf_ldsu=%.3f"
+                    % (reg_ms, ldsh_ms, ldsu_ms, tf(reg_ms, tf_reg),
+                       tf(ldsh_ms, tf_ldsh), tf(ldsu_ms, tf_ldsu)))
+
+        # Consistent three-arm note: accepted (gpu_ms carries the REG time).
+        good = note(120.0, 210.0, 130.0)
+        self.assertEqual(verify(rows + [ldsprobe_row(good)]), len(rows) + 1)
+        # A tf that disagrees with its own ms: rejected.
+        bad_tf = note(120.0, 210.0, 130.0, tf_ldsh=2.0 * funnel / (210.0 * 1e9))
+        with self.assertRaisesRegex(ValueError, "inconsistent half2_ldsprobe tflops"):
+            verify(rows + [ldsprobe_row(bad_tf)])
+        # Any other note shape: rejected.
+        with self.assertRaisesRegex(ValueError, "missing half2_ldsprobe measurement"):
+            verify(rows + [ldsprobe_row("reg_ms=120.0")])
+
     def test_one_s_profile_uses_the_ddr3_floor(self):
         rows = receipt("off")
         q4 = next(r for r in rows if r["type"] == "q4_0" and r["n"] == "8192")
