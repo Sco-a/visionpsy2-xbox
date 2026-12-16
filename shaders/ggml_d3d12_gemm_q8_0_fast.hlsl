@@ -22,6 +22,12 @@
 //   3. W fill: one aligned Load2 replaces the two ld32u funnel loads for
 //      this thread's 8 qs bytes when the segment start is 8 B aligned;
 //      the v1 ld32u path is kept otherwise (see alignment notes below).
+//   4. Software-pipelined fill: the next tile's raw loads (W: d+q0+q1, X: two
+//      Load4) are issued into registers before the current tile's compute, so
+//      load latency overlaps the 512 FMA instead of serializing at the
+//      barrier. Only dequant ALU (W) and LDS stores stay exposed after the
+//      compute barrier. Load addresses, summation order and lane map are
+//      unchanged, so the result stays bit-identical.
 // K summation order and lane map per output are unchanged, so with the same
 // FastMath compile class the result is expected bit-identical to v1 (the
 // selftest gate is rel_err vs the dequantized-F32 reference, ~0).
@@ -77,6 +83,75 @@ int sb8(uint v, uint shift) {
     return x >= 128 ? x - 256 : x;
 }
 
+// Raw W loads for one block, factored out of the fill so the pipeline can
+// issue them one tile early (into registers) and dequantize later.
+// Alignment: the segment start qs = bb+2+klocal has
+// qs%8 == (row*w_row_bytes + blk*34 + 2) % 8 (klocal is a multiple of 8), so
+// Load2 is legal only when bb%8 == 6. For the vision tower shapes
+// w_row_bytes is a multiple of 8 (768: 816 B, 3072: 3264 B), hence
+// qs%8 == (2*blk + 2) % 8 and the vector path fires for blk%4 == 3 -- one
+// tile in four. In every other tile (and for rows of shapes whose
+// w_row_bytes%8 != 0) the segment sits at qs%8 in {2,4,6}: a Load2 there
+// would be misaligned, so the v1 ld32u funnel (1 Load2 of the two aligned
+// dwords + shift/mask per dword) is the fallback. The aligned-window-pair
+// alternative (Load2 at qs&~7 plus the next window) is deliberately not
+// used: for qi=3 of the last block its second window reads up to 6 B past
+// the row end (past the tensor end on the last row), which the v1 path
+// never does. The scale d stays an ld16u scalar load: the 4 threads of a
+// row reload the same dword, exactly as in v1 and as the Q4_K header Load4
+// does there; folding d into a Load2 only pays for qi==0 with bb%8 == 0
+// (1/16 of thread-tiles on the tower shapes).
+void load_w_raw(uint blk, uint w_row, uint klocal, out float d, out uint q0, out uint q1) {
+    const uint bb = w_row + blk * 34u;
+    d = f16tof32(ld16u(bb));
+    const uint qs = bb + 2u + klocal;
+    if ((qs & 7u) == 0u) {
+        const uint2 seg = W.Load2(qs);
+        q0 = seg.x;
+        q1 = seg.y;
+    } else {
+        q0 = ld32u(qs);
+        q1 = ld32u(qs + 4u);
+    }
+}
+
+void store_w_deq(float d, uint q0, uint q1, uint row_l, uint klocal) {
+    [unroll]
+    for (uint i = 0u; i < 8u; ++i) {
+        const uint wd = i < 4u ? q0 : q1;
+        sW[row_l][klocal + i] = d * (float)sb8(wd, (i & 3u) * 8u);
+    }
+}
+
+// Raw X loads for one tile. Alignment: xb%16 == (col*x_stride +
+// (k0+klocal)*4) % 16, and (k0+klocal) is a multiple of 8, so the vector
+// path is legal whenever x_stride%16 == 0 -- always true for the dispatched
+// F32X shapes (x_stride = K*4 with K%32 == 0, hence a multiple of 128;
+// tensor bases are allocator-aligned as the MMV Load4 path assumes). The
+// runtime guard keeps a hypothetical sliced activation with a
+// non-multiple-of-16 stride on the scalar path instead of issuing a
+// misaligned Load4.
+void load_x_raw(uint xb, out uint4 xa, out uint4 xb4) {
+    if ((xb & 15u) == 0u) {
+        xa = X.Load4(xb);
+        xb4 = X.Load4(xb + 16u);
+    } else {
+        xa = uint4(X.Load(xb), X.Load(xb + 4u), X.Load(xb + 8u), X.Load(xb + 12u));
+        xb4 = uint4(X.Load(xb + 16u), X.Load(xb + 20u), X.Load(xb + 24u), X.Load(xb + 28u));
+    }
+}
+
+void store_x_raw(uint4 xa, uint4 xb4, uint row_l, uint klocal) {
+    sX[row_l][klocal + 0u] = asfloat(xa.x);
+    sX[row_l][klocal + 1u] = asfloat(xa.y);
+    sX[row_l][klocal + 2u] = asfloat(xa.z);
+    sX[row_l][klocal + 3u] = asfloat(xa.w);
+    sX[row_l][klocal + 4u] = asfloat(xb4.x);
+    sX[row_l][klocal + 5u] = asfloat(xb4.y);
+    sX[row_l][klocal + 6u] = asfloat(xb4.z);
+    sX[row_l][klocal + 7u] = asfloat(xb4.w);
+}
+
 [numthreads(NUM_THREADS, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint tx = tid & 15u;
@@ -107,102 +182,72 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint w_row = min(row0 + row_l, n - 1u) * w_row_bytes;
     const uint x_col = min(col0 + row_l, ncols - 1u) * x_stride + klocal * 4u;
 
-    for (uint k0 = 0u; k0 < k_dim; k0 += K_TILE) {
-        const uint blk = k0 >> 5; // one q8_0 block per 32 weights
-
-        // --- W tile: 8 dequantized weights of this row -----------------------
-        // Alignment: the segment start qs = bb+2+klocal has
-        // qs%8 == (row*w_row_bytes + blk*34 + 2) % 8 (klocal is a multiple
-        // of 8), so Load2 is legal only when bb%8 == 6. For the vision tower
-        // shapes w_row_bytes is a multiple of 8 (768: 816 B, 3072: 3264 B),
-        // hence qs%8 == (2*blk + 2) % 8 and the vector path fires for
-        // blk%4 == 3 -- one tile in four. In every other tile (and for rows
-        // of shapes whose w_row_bytes%8 != 0) the segment sits at qs%8 in
-        // {2,4,6}: a Load2 there would be misaligned, so the v1 ld32u funnel
-        // (1 Load2 of the two aligned dwords + shift/mask per dword) is the fallback.
-        // The aligned-window-pair alternative (Load2 at qs&~7 plus the next
-        // window) is deliberately not used: for qi=3 of the last block its
-        // second window reads up to 6 B past the row end (past the tensor
-        // end on the last row), which the v1 path never does.
-        // The scale d stays an ld16u scalar load: the 4 threads of a row
-        // reload the same dword, exactly as in v1 and as the Q4_K header
-        // Load4 does there; folding d into a Load2 only pays for qi==0 with
-        // bb%8 == 0 (1/16 of thread-tiles on the tower shapes).
+    // Software-pipelined fill. Tile 0 is loaded, stored and published before
+    // the loop; inside the loop the next tile's raw loads (W: d+q0+q1, X:
+    // two Load4) are issued into registers before the current tile's
+    // compute, so their latency overlaps the 512 FMA instead of serializing
+    // at the barrier. After the compute barrier only the W dequant ALU and
+    // the LDS stores remain exposed. Prefetch addresses are clamped to the
+    // current tile on the last iteration (knext0 == k0), so those loads are
+    // in-bounds duplicates whose registers the break discards; the break is
+    // uniform across the workgroup (depends only on k0), so every barrier
+    // below stays whole-workgroup. LDS is unchanged (16896 B, see header);
+    // the cost is 11 extra live registers at the compute peak (d_n, q0_n,
+    // q1_n, xa_n.xyzw, xb_n.xyzw) on top of acc[4][4].
+    if (k_dim != 0u) {
         {
-            const uint bb = w_row + blk * 34u;
-            const float d = f16tof32(ld16u(bb));
-            const uint qs = bb + 2u + klocal;
-            uint q0 = 0u;
-            uint q1 = 0u;
-            if ((qs & 7u) == 0u) {
-                const uint2 seg = W.Load2(qs);
-                q0 = seg.x;
-                q1 = seg.y;
-            } else {
-                q0 = ld32u(qs);
-                q1 = ld32u(qs + 4u);
-            }
-            [unroll]
-            for (uint i = 0u; i < 8u; ++i) {
-                const uint wd = i < 4u ? q0 : q1;
-                sW[row_l][klocal + i] = d * (float)sb8(wd, (i & 3u) * 8u);
-            }
+            float d0;
+            uint q0_0 = 0u;
+            uint q1_0 = 0u;
+            load_w_raw(0u, w_row, klocal, d0, q0_0, q1_0);
+            uint4 xa0;
+            uint4 xb0;
+            load_x_raw(x_col, xa0, xb0);
+            store_w_deq(d0, q0_0, q1_0, row_l, klocal);
+            store_x_raw(xa0, xb0, row_l, klocal);
         }
-
-        // --- X tile: 8 raw F32 activations for this column --------------------
-        // Alignment: xb%16 == (col*x_stride + (k0+klocal)*4) % 16, and
-        // (k0+klocal) is a multiple of 8, so the vector path is legal
-        // whenever x_stride%16 == 0 -- always true for the dispatched F32X
-        // shapes (x_stride = K*4 with K%32 == 0, hence a multiple of 128;
-        // tensor bases are allocator-aligned as the MMV Load4 path assumes).
-        // The runtime guard keeps a hypothetical sliced activation with a
-        // non-multiple-of-16 stride on the scalar path instead of issuing a
-        // misaligned Load4.
-        {
-            const uint xb = x_col + k0 * 4u;
-            if ((xb & 15u) == 0u) {
-                const uint4 xa = X.Load4(xb);
-                const uint4 xb4 = X.Load4(xb + 16u);
-                sX[row_l][klocal + 0u] = asfloat(xa.x);
-                sX[row_l][klocal + 1u] = asfloat(xa.y);
-                sX[row_l][klocal + 2u] = asfloat(xa.z);
-                sX[row_l][klocal + 3u] = asfloat(xa.w);
-                sX[row_l][klocal + 4u] = asfloat(xb4.x);
-                sX[row_l][klocal + 5u] = asfloat(xb4.y);
-                sX[row_l][klocal + 6u] = asfloat(xb4.z);
-                sX[row_l][klocal + 7u] = asfloat(xb4.w);
-            } else {
-                [unroll]
-                for (uint i = 0u; i < 8u; ++i)
-                    sX[row_l][klocal + i] = asfloat(X.Load(xb + i * 4u));
-            }
-        }
-
         GroupMemoryBarrierWithGroupSync();
 
-        // Columns are interleaved (tx + 16*lc) instead of contiguous
-        // (tx*4 + lc), as in ggml_d3d12_gemm_q4_k_f32x.hlsl: with LDS stride
-        // 33 the contiguous form maps the 16 threads of a wavefront onto
-        // 16 banks with two-way conflicts, the interleaved form onto
-        // 16 distinct banks. wr stays contiguous (ty*4 + lr), also as there.
-        [unroll]
-        for (uint k = 0u; k < K_TILE; ++k) {
-            float wr[4];
-            float xc[4];
+        for (uint k0 = 0u; k0 < k_dim; k0 += K_TILE) {
+            const bool has_next = (k0 + K_TILE < k_dim);
+            const uint knext0 = has_next ? k0 + K_TILE : k0;
+            float d_n;
+            uint q0_n = 0u;
+            uint q1_n = 0u;
+            load_w_raw(knext0 >> 5, w_row, klocal, d_n, q0_n, q1_n);
+            uint4 xa_n;
+            uint4 xb_n;
+            load_x_raw(x_col + knext0 * 4u, xa_n, xb_n);
+
+            // Columns are interleaved (tx + 16*lc) instead of contiguous
+            // (tx*4 + lc), as in ggml_d3d12_gemm_q4_k_f32x.hlsl: with LDS stride
+            // 33 the contiguous form maps the 16 threads of a wavefront onto
+            // 16 banks with two-way conflicts, the interleaved form onto
+            // 16 distinct banks. wr stays contiguous (ty*4 + lr), also as there.
             [unroll]
-            for (uint lr = 0; lr < 4u; ++lr)
-                wr[lr] = sW[wr0 + lr][k];
-            [unroll]
-            for (uint lc = 0; lc < 4u; ++lc)
-                xc[lc] = sX[xc0 + 16u * lc][k];
-            [unroll]
-            for (uint ar = 0; ar < 4u; ++ar) {
+            for (uint k = 0u; k < K_TILE; ++k) {
+                float wr[4];
+                float xc[4];
                 [unroll]
-                for (uint ac = 0; ac < 4u; ++ac)
-                    acc[ar][ac] += wr[ar] * xc[ac];
+                for (uint lr = 0; lr < 4u; ++lr)
+                    wr[lr] = sW[wr0 + lr][k];
+                [unroll]
+                for (uint lc = 0; lc < 4u; ++lc)
+                    xc[lc] = sX[xc0 + 16u * lc][k];
+                [unroll]
+                for (uint ar = 0; ar < 4u; ++ar) {
+                    [unroll]
+                    for (uint ac = 0; ac < 4u; ++ac)
+                        acc[ar][ac] += wr[ar] * xc[ac];
+                }
             }
+            GroupMemoryBarrierWithGroupSync();
+            if (!has_next)
+                break;
+            store_w_deq(d_n, q0_n, q1_n, row_l, klocal);
+            store_x_raw(xa_n, xb_n, row_l, klocal);
+            GroupMemoryBarrierWithGroupSync();
         }
-        GroupMemoryBarrierWithGroupSync();
     }
 
     [unroll]
