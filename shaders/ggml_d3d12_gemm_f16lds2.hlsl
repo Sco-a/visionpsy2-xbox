@@ -3,14 +3,18 @@
 //   REG (fragments in registers)      1.354 TFLOPS
 //   LDSH (groupshared half2 -> mad)   1.130 TFLOPS  (83% of REG)
 //   LDSU (groupshared uint + unpack)  0.640 TFLOPS
-// LDS-half2 is therefore NOT promoted to float by FXC: the dressed 4x4
-// half2 core sustains ~1.13 TFLOPS when fed from `groupshared half2` at
+// The dressed 4x4 half2 core therefore stays packed when fed from
+// `groupshared half2` (its LDS *storage* accounting is another matter,
+// see the H67 note at point 3): it sustains ~1.13 TFLOPS at
 // 0.5 LDS loads/mad with zero fill/barrier inside the loop. Slice 1
 // (ggml_d3d12_gemm_f16packed.hlsl, 0.49-0.57 TFLOPS) ran that same core
 // but paid a cooperative global fill (Load4 + f16tof32 pack per pair),
 // two GroupMemory barriers and an F32 reduce every K_TILE=32 slice.
 // This kernel keeps slice 1's core and attacks exactly those three
 // per-slice costs; it does not touch slice 1, slice 2 or the probe.
+// H67: the H65 geometry (K_TILE 64, stride 33) was refused by FXC in
+// CI package .67 (X4586, 33792 B compiled > 32768 B); this file now
+// carries the K_TILE 48 fix. Everything else about H65 is unchanged.
 //
 // Geometry (divergences from slice 1, each justified by the H60 numbers):
 //  1. Operand source is `groupshared half2` (LDSH arm), never uint:
@@ -24,40 +28,70 @@
 //     column tiles, so every W fragment is loaded/packed 1x and reused
 //     by all output tiles of its row; each X tile is filled once into
 //     the same sX buffer (tile0 compute, barrier, tile1 fill+compute).
-//     W global Load4s+packs per output halve vs slice 1 (see counts).
-//  3. K_TILE 64 (32 k pairs) instead of 32: one fill+barrier pair and
-//     one accH reduce serve 2x the work. accH still reduces every
-//     32 pairs per lane (host simulation: rel ~1e-3 at the 3e-3 gate,
-//     sec. precision in the H65 report). The kp loop is rolled (probe
-//     precedent) to keep the code body at one kp instead of 32.
+//     W global loads+packs per output halve vs slice 1 (see counts).
+//  3. K_TILE 48 (24 k pairs) instead of 32: one fill+barrier pair and
+//     one accH reduce serve 1.5x the work. accH reduces every 24 pairs
+//     per lane (shorter segment than the H65 32 pairs; host simulation
+//     in the H65 report brackets rel ~1e-3 at the 3e-3 gate). The kp
+//     loop is rolled (probe precedent) to keep the code body at one kp
+//     instead of 24. H65 had K_TILE 64 here; FXC cs_5_1 charges 8 B per
+//     `groupshared half2` element (the promotion slice 1 flagged: its
+//     declared 8704 B compiled as 17408 B, under the limit, so it
+//     passed silently), and 2 x 64 x 33 x 8 = 33792 B > 32768 B was
+//     refused (X4586). 48 keeps the supertile, thread map, half2 LDS
+//     and dispatch, at compiled 25600 B (account below); the fill
+//     becomes Load4+Load2 (12 f16/thread = 4 threads/row x 12 = 48 k).
 //  4. Register fragments recycled per kp exactly as in the probe:
 //     wr[4]/xc[4] are loaded from LDS once per kp and feed 16 packed
 //     mad(half2) into accH[4][4]; the column tile loop then reuses
 //     the resident sW tile for the second tile. LDS loads/mad stay
 //     0.5, the ratio the LDSH arm proved sustains 1.13 TFLOPS.
 //
-// Per-thread work over 1024 packed mad (declared counts vs slice 1):
-//   slice1 x4 tiles : Load4 8 (W4+X4), packs 32, LDS stores 32,
-//                     barriers 8, reduces 64 outputs, LDS loads 512
-//   this kernel    : Load4 6 (W2+X2+X2), packs 24, LDS stores 24,
-//                     barriers 4, reduces 32 outputs, LDS loads 512
-// (W fill per mad -50%; total fill/pack -25%; barriers -50%;
-//  reduces -50%. X fill and LDS loads/mad are unchanged by design.)
+// Per-thread work over 3072 packed mad (declared counts):
+//   slice1 x12 tiles : Load4 24, packs 96, LDS stores 96,
+//                     barriers 24, reduces 192 outputs, LDS loads 1536
+//   H65 K64 (refused): Load4 18, packs 72, LDS stores 72,
+//                     barriers 12, reduces 96 outputs, LDS loads 1536
+//   this kernel (K48): 12xLoad4 + 12xLoad2, packs 72, LDS stores 72,
+//                     barriers 16, reduces 128 outputs, LDS loads 1536
+// (Fill bytes/packs per mad identical to H65 and -25% vs slice 1;
+//  barriers and reduces +33% vs the refused K64 geometry, -33% vs
+//  slice 1. W fill per output still halved by the supertile reuse, and
+//  LDS loads/mad are unchanged by design.)
 //
 // Occupancy estimate (declared, porteiro confirms in DXIL):
 //   accF[2][4][4] 32 + accH[4][4] 16 + wr/xc 8 = 56 core registers,
-//   + addresses/indices/fill temps ~14-22 => ~70-78 VGPR total (<=128).
-//   LDS: sW+sX = 2 x 64 x 33 x 4 B = 16896 B/workgroup (stride 33 =
-//   32 k pairs + 1 anti-conflict pad) => 3 WG/CU by LDS, 3 by VGPR.
+//   + addresses/indices/fill temps ~14-22 => ~70-78 VGPR total (<=128;
+//   unchanged from H65 - same accumulators/fragments, the Load2 half
+//   of the fill adds at most a couple of temps).
+//   LDS account (H67, in full): FXC cs_5_1 charges 8 B per
+//   `groupshared half2` element. Stride = 24 k pairs + 1 anti-conflict
+//   pad = 25, two arrays (sW, sX), 64 rows each:
+//     declared (4 B/elem): 2 x 64 x 25 x 4 = 12800 B
+//     compiled (8 B/elem): 2 x 64 x 25 x 8 = 25600 B
+//   25600 <= 30 KiB (30720): 5120 B under target, 7168 B under the
+//   32768 B hard limit. The refused H65 geometry read declared
+//   2 x 64 x 33 x 4 = 16896 B / compiled 2 x 64 x 33 x 8 = 33792 B
+//   (X4586). Sequential X reuse was already real in H65 (one sW and
+//   one sX declaration; sX refilled after a barrier per column tile),
+//   so it is not the cause: two resident X tiles would have compiled
+//   at 3 x 64 x 33 x 8 = 50688 B, not the observed 33792 B.
+//   Occupancy: compiled LDS gives 65536/25600 = 2 WG/CU (the H65
+//   design expected 3 by its declared 16896 B; the refused geometry
+//   would have compiled to 1 WG/CU at 33792 B). VGPR still allows 3,
+//   so LDS is now the binding limit at 2 WG/CU - declared risk, the
+//   porteiro reads the real VGPR/LDS in DXIL.
 //   The probe core is accF16+accH16+frag8 ~50 VGPR; the extra accF
 //   tile (16) is the price of holding both column tiles' outputs
-//   while W is reused. Sequential X-tile reuse (one sX buffer)
-//   keeps LDS at 16896 B instead of 25344 B for two resident X tiles.
+//   while W is reused.
 //
 // Contract (no tail, no clamp): n % 64 == 0, ncols % 128 == 0 and
-// k_dim % 64 == 0 (the 7 tower shapes satisfy all three). Outside it
-// the result is undefined; the caller guarantees it (direct selftest
-// only, elem 31, no production gate).
+// k_dim % 48 == 0 (the 7 tower shapes, k = 768/3072, satisfy all
+// three; they also satisfy the unchanged selftest runner's k % 64
+// guard, but that guard alone does not imply % 48 - do not register
+// a shape with k % 64 but not % 48 without updating the guard).
+// Outside it the result is undefined; the caller guarantees it
+// (direct selftest only, elem 31, no production gate).
 //
 // Root constants b0 (8 dwords), same layout as the slice-1 molde:
 //   c[0]=n (rows of W), c[1]=k_dim, c[2]=ncols,
@@ -88,9 +122,9 @@ RWByteAddressBuffer X : register(u1);
 RWStructuredBuffer<float> Y : register(u0);
 
 #define TILE 64u
-#define K_TILE 64u
-#define LDS_STRIDE 33u // 32 k pairs + 1 anti-conflict pad
-#define K_PAIRS 32u
+#define K_TILE 48u
+#define LDS_STRIDE 25u // 24 k pairs + 1 anti-conflict pad
+#define K_PAIRS 24u
 
 groupshared half2 sW[TILE][LDS_STRIDE];
 groupshared half2 sX[TILE][LDS_STRIDE];
@@ -108,7 +142,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint row0 = gid.x * TILE;
     const uint col0 = gid.y * 2u * TILE; // supertile: 2 column tiles of 64
     const uint row_l = tid >> 2;         // 64 rows, 4 threads each (fill map)
-    const uint qi = tid & 3u;            // 16 f16 (2 Load4) per thread per operand
+    const uint qi = tid & 3u;            // 12 f16 (Load4+Load2) per thread per operand
 
     float accF[2][4][4];
     [unroll]
@@ -121,17 +155,18 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     }
 
     for (uint k0 = 0u; k0 < k_dim; k0 += K_TILE) {
-        // --- W tile: 16 F16 weights = 2x Load4 per thread, stored as half2.
+        // --- W tile: 12 F16 weights = Load4+Load2 per thread, as half2.
+        // 4 threads/row x 12 f16 = the 48k chunk; slots qi*6..qi*6+5.
         // Filled ONCE per K chunk; both column tiles read this same sW.
-        [unroll]
-        for (uint fj = 0u; fj < 2u; ++fj) {
-            const uint ke = k0 + fj * 32u + qi * 8u;
+        {
+            const uint ke = k0 + qi * 12u;
             const uint bb = (row0 + row_l) * w_row_bytes + ke * 2u;
             const uint4 wv = W.Load4(bb);
-            const uint words[4] = {wv.x, wv.y, wv.z, wv.w};
+            const uint2 wv2 = W.Load2(bb + 16u);
+            const uint words[6] = {wv.x, wv.y, wv.z, wv.w, wv2.x, wv2.y};
             [unroll]
-            for (uint j = 0u; j < 4u; ++j)
-                sW[row_l][fj * 16u + qi * 4u + j] = pack_half2_word(words[j]);
+            for (uint j = 0u; j < 6u; ++j)
+                sW[row_l][qi * 6u + j] = pack_half2_word(words[j]);
         }
 
         // --- Two column tiles over the resident W tile. sX is reused:
@@ -139,21 +174,21 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         // next fill and sW before the next K chunk's fill).
         [unroll]
         for (uint tile = 0u; tile < 2u; ++tile) {
-            [unroll]
-            for (uint fj = 0u; fj < 2u; ++fj) {
-                const uint ke = k0 + fj * 32u + qi * 8u;
+            {
+                const uint ke = k0 + qi * 12u;
                 const uint xb = (col0 + tile * TILE + row_l) * x_stride + ke * 2u;
                 const uint4 xv = X.Load4(xb);
-                const uint words[4] = {xv.x, xv.y, xv.z, xv.w};
+                const uint2 xv2 = X.Load2(xb + 16u);
+                const uint words[6] = {xv.x, xv.y, xv.z, xv.w, xv2.x, xv2.y};
                 [unroll]
-                for (uint j = 0u; j < 4u; ++j)
-                    sX[row_l][fj * 16u + qi * 4u + j] = pack_half2_word(words[j]);
+                for (uint j = 0u; j < 6u; ++j)
+                    sX[row_l][qi * 6u + j] = pack_half2_word(words[j]);
             }
 
             GroupMemoryBarrierWithGroupSync();
 
             // Slice-1/probe thread map: rows ty*4+lr, interleaved cols
-            // tx+16*lc (distinct LDS banks at stride 33).
+            // tx+16*lc (distinct LDS banks at odd stride 25, as at 33).
             const uint wr0 = ty * 4u;
             const uint xc0 = tx;
             half2 accH[4][4];
