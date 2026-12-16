@@ -968,6 +968,12 @@ bool ggml_d3d12_take_stats(D3d12PhaseStats* out) {
     return false;
 }
 
+bool ggml_d3d12_refresh_knobs_for_request(D3d12RequestKnobs* out) {
+    if (out)
+        *out = D3d12RequestKnobs{};
+    return false;
+}
+
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (!out)
         return;
@@ -1605,6 +1611,10 @@ struct Gpu {
     ComPtr<ID3D12Resource> readback;   // get_tensor on weights (kStagingBytes)
     ComPtr<ID3D12Resource> argmax_out; // GPU greedy argmax result (16 B, UAV)
     D3D12_GPU_VIRTUAL_ADDRESS argmax_out_va = 0;
+    // d3d12-gpu-argmax.txt: was a function-local static const (first token
+    // froze it); now a backend field so the per-request refresh can flip it.
+    // The buffer and PSO are created lazily under mu on first use either way.
+    bool gpu_argmax = false;
     std::uint8_t* staging_ptr = nullptr;
     std::uint8_t* readback_ptr = nullptr;
     // Collector mirror of slots[cur_slot] q8 activations (CPU-written,
@@ -3440,10 +3450,12 @@ bool init_gpu(Gpu& g) {
                "\n");
     g.profile = d3d12_flag_enabled(read_local_text("d3d12-backend-profile.txt"));
     g.fence_spin = !d3d12_flag_enabled(read_local_text("d3d12-fence-event.txt"));
+    g.gpu_argmax = d3d12_flag_enabled(read_local_text("d3d12-gpu-argmax.txt"));
     log_output(std::string("[xllama] d3d12: backend_profile=") + (g.profile ? "1" : "0") +
-               " fence_spin=" + (g.fence_spin ? "1" : "0") + " fence_timeout_ms=" +
-               std::to_string(g.fence_timeout_ms) + " cols2=" + (g.cols2 ? "1" : "0") +
-               " async_ring=" + std::to_string(g.async_ring) + "\n");
+               " fence_spin=" + (g.fence_spin ? "1" : "0") +
+               " fence_timeout_ms=" + std::to_string(g.fence_timeout_ms) +
+               " cols2=" + (g.cols2 ? "1" : "0") + " async_ring=" + std::to_string(g.async_ring) +
+               " gpu_argmax=" + (g.gpu_argmax ? "1" : "0") + "\n");
     g.staging = d3d12c::create_buffer(g.device.Get(), kStagingBytes, D3D12_HEAP_TYPE_UPLOAD,
                                       D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ,
                                       "staging", &err);
@@ -3744,8 +3756,7 @@ bool gpu_cpy_tensor(ggml_backend_buffer_t, const ggml_tensor* src, ggml_tensor* 
 // Greedy argmax over a host-visible logits row: one dispatch + a 4-byte
 // readback. Matches llama_sampler_init_greedy (first maximum wins, NaN never).
 int32_t xllama_argmax(const float* logits, int32_t n) {
-    static const bool on = d3d12_flag_enabled(read_local_text("d3d12-gpu-argmax.txt"));
-    if (!on || logits == nullptr || n <= 0)
+    if (logits == nullptr || n <= 0)
         return -1;
     Gpu& g = gpu();
     if (!g.ok || !g.root || !g.readback)
@@ -3765,6 +3776,8 @@ int32_t xllama_argmax(const float* logits, int32_t n) {
     if (!host)
         return -1;
     std::lock_guard<std::mutex> lk(g.mu);
+    if (!g.gpu_argmax)
+        return -1;
     if (!g.argmax_out) {
         std::string err;
         g.argmax_out = d3d12c::create_buffer(g.device.Get(), 16, D3D12_HEAP_TYPE_DEFAULT,
@@ -7426,6 +7439,122 @@ bool ggml_d3d12_take_stats(D3d12PhaseStats* out) {
         log_output(format_d3d12_backend_profile(taken));
     g.phase = D3d12PhaseStats{};
     return g.ok;
+}
+
+// Per-request tier-S refresh (H59 section 3.1 slice 1). File reads happen
+// before the lock; the pure resolvers map each content to the value to store
+// or nullopt (discard). The writes land under g.mu, the same mutex
+// graph_compute holds for its whole compute: acquiring it here is the proof
+// that no graph is in flight (graph_compute also drains the async ring
+// before returning), so flipping async_submit/async_ring, dispatch_timing
+// or gpu_argmax between requests cannot tear a graph. No device resource is
+// created here: both ring slots, their allocators/command lists and their
+// timestamp heaps are built at init unconditionally, the q8 scratch and the
+// per-dispatch timestamp heaps grow on demand under g.mu inside the
+// collector, and the argmax buffer/PSO are created lazily under g.mu on
+// first use. Slot 1 is the one boot-time contingency: if its command list
+// failed at init it was never retried, so async stays disabled exactly as
+// init left it (the snapshot then reports the backend truth).
+bool ggml_d3d12_refresh_knobs_for_request(D3d12RequestKnobs* out) {
+    if (out)
+        *out = D3d12RequestKnobs{};
+    Gpu& g = gpu();
+    if (!g.ok)
+        return false;
+
+    const std::string c_elem = read_local_text("d3d12-elementwise-mask.txt");
+    const std::string c_yarn = read_local_text("d3d12-rope-yarn.txt");
+    const std::string c_gqa = read_local_text("d3d12-fa-gqa-vec.txt");
+    const std::string c_vnorm = read_local_text("d3d12-vision-norm-cpu.txt");
+    const std::string c_vattn = read_local_text("d3d12-vision-attn-cpu.txt");
+    const std::string c_vim2col = read_local_text("d3d12-vision-im2col-cpu.txt");
+    const std::string c_vgelu = read_local_text("d3d12-vision-gelu-cpu.txt");
+    const std::string c_vmax = read_local_text("d3d12-vision-max-ops.txt");
+    const std::string c_noflush = read_local_text("d3d12-attn-noflush.txt");
+    const std::string c_ftimeout = read_local_text("d3d12-fence-timeout-ms.txt");
+    const std::string c_fevent = read_local_text("d3d12-fence-event.txt");
+    const std::string c_dtiming = read_local_text("d3d12-dispatch-timing.txt");
+    const std::string c_profile = read_local_text("d3d12-backend-profile.txt");
+    const std::string c_async = read_local_text("d3d12-async-submit.txt");
+    const std::string c_argmax = read_local_text("d3d12-gpu-argmax.txt");
+
+    const auto r_elem = d3d12_refresh_elem_mask(std::string_view(c_elem));
+    const auto r_yarn = d3d12_refresh_default_on_flag(std::string_view(c_yarn));
+    const auto r_gqa = d3d12_refresh_default_on_flag(std::string_view(c_gqa));
+    const auto r_vnorm = d3d12_refresh_opt_in_flag(std::string_view(c_vnorm));
+    const auto r_vattn = d3d12_refresh_opt_in_flag(std::string_view(c_vattn));
+    const auto r_vim2col = d3d12_refresh_opt_in_flag(std::string_view(c_vim2col));
+    const auto r_vgelu = d3d12_refresh_opt_in_flag(std::string_view(c_vgelu));
+    const auto r_vmax = d3d12_refresh_vision_max_ops(std::string_view(c_vmax));
+    const auto r_noflush = d3d12_refresh_opt_in_flag(std::string_view(c_noflush));
+    const auto r_ftimeout = d3d12_refresh_fence_timeout_ms(std::string_view(c_ftimeout));
+    const auto r_fevent = d3d12_refresh_opt_in_flag(std::string_view(c_fevent));
+    const auto r_dtiming = d3d12_refresh_opt_in_flag(std::string_view(c_dtiming));
+    const auto r_profile = d3d12_refresh_opt_in_flag(std::string_view(c_profile));
+    const auto r_async = d3d12_refresh_default_on_flag(std::string_view(c_async));
+    const auto r_argmax = d3d12_refresh_opt_in_flag(std::string_view(c_argmax));
+
+    std::lock_guard<std::mutex> lock(g.mu);
+    const auto put = [](const char* file, const auto& resolved, auto& field) {
+        if (resolved) {
+            field = *resolved;
+        } else {
+            log_output(std::string("[xllama] knob-refresh: discard ") + file +
+                       " (invalid content; keep current)\n");
+        }
+    };
+    put("d3d12-elementwise-mask.txt", r_elem, g.elem_mask);
+    put("d3d12-rope-yarn.txt", r_yarn, g.rope_yarn);
+    put("d3d12-fa-gqa-vec.txt", r_gqa, g.fa_gqa_vec);
+    put("d3d12-vision-norm-cpu.txt", r_vnorm, g.vision_norm_cpu);
+    put("d3d12-vision-attn-cpu.txt", r_vattn, g.vision_attn_cpu);
+    put("d3d12-vision-im2col-cpu.txt", r_vim2col, g.vision_im2col_cpu);
+    put("d3d12-vision-gelu-cpu.txt", r_vgelu, g.vision_gelu_cpu);
+    put("d3d12-vision-max-ops.txt", r_vmax, g.vision_max_ops);
+    put("d3d12-attn-noflush.txt", r_noflush, g.attn_noflush);
+    put("d3d12-fence-timeout-ms.txt", r_ftimeout, g.fence_timeout_ms);
+    if (r_fevent) {
+        g.fence_spin = !*r_fevent;
+    } else {
+        log_output("[xllama] knob-refresh: discard d3d12-fence-event.txt (invalid content; keep "
+                   "current)\n");
+    }
+    put("d3d12-dispatch-timing.txt", r_dtiming, g.dispatch_timing);
+    put("d3d12-backend-profile.txt", r_profile, g.profile);
+    put("d3d12-gpu-argmax.txt", r_argmax, g.gpu_argmax);
+    // async_submit mirrors the init failure line: a slot 1 without a command
+    // list at boot disables async for the process lifetime.
+    if (r_async) {
+        g.async_submit = *r_async && g.slots[1].cl != nullptr;
+    } else {
+        log_output("[xllama] knob-refresh: discard d3d12-async-submit.txt (invalid content; keep "
+                   "current)\n");
+        g.async_submit = g.async_submit && g.slots[1].cl != nullptr;
+    }
+    const bool slot1_ready = g.slots[1].cl && g.slots[1].ts && g.slots[1].ts_rb;
+    g.async_ring =
+        d3d12_async_ring_for(g.async_submit, g.vision_oplog, g.vision_submit_each, slot1_ready);
+
+    if (out) {
+        out->elem_mask = g.elem_mask;
+        out->rope_yarn = g.rope_yarn;
+        out->fa_gqa_vec = g.fa_gqa_vec;
+        out->vision_norm_cpu = g.vision_norm_cpu;
+        out->vision_attn_cpu = g.vision_attn_cpu;
+        out->vision_im2col_cpu = g.vision_im2col_cpu;
+        out->vision_gelu_cpu = g.vision_gelu_cpu;
+        out->vision_max_ops = g.vision_max_ops;
+        out->attn_noflush = g.attn_noflush;
+        out->fence_timeout_ms = g.fence_timeout_ms;
+        out->fence_spin = g.fence_spin;
+        out->dispatch_timing = g.dispatch_timing;
+        out->backend_profile = g.profile;
+        out->async_submit = g.async_submit;
+        out->async_ring = g.async_ring;
+        out->gpu_argmax = g.gpu_argmax;
+        out->valid = true;
+    }
+    return true;
 }
 
 namespace {

@@ -161,22 +161,25 @@ void log_single_batch_route(bool on, const char* reason) {
     }
 }
 
-// H59 section 3.1 knob snapshot, observe-only in this change: at each vision
-// request boundary, reread the pure tier-S knob files and log one
-// `knob-snapshot:` line. Pure = H59 tier S classified "no creation" and
-// consulted per graph/op by the planner (init reads in ggml_d3d12.cpp:
-// elem_mask, rope_yarn, fa_gqa_vec, vision_*_cpu, vision_max_ops,
-// attn_noflush, fence_timeout_ms, fence_spin, dispatch_timing,
-// backend_profile, async_submit, gpu_argmax). PSO/root-tied tier-S knobs
+// H59 section 3.1 knob snapshot + refresh (slice 1): at each vision request
+// boundary, call ggml_d3d12_refresh_knobs_for_request (strict parse, invalid
+// content discarded keeping the current value, applied under the backend
+// mutex with no graph in flight) and log one `knob-snapshot:` line with the
+// values the backend now holds and applied=1. Pure = H59 tier S classified
+// "no creation" and consulted per graph/op by the planner (elem_mask,
+// rope_yarn, fa_gqa_vec, vision_*_cpu, vision_max_ops, attn_noflush,
+// fence_timeout_ms, fence_spin, dispatch_timing, backend_profile,
+// async_submit (+ring), gpu_argmax). PSO/root-tied tier-S knobs
 // (elementwise/ssmconv/softmax/swiglu, rope, kv-ops/shortconv, fa-d128/
 // d256/splitk/tower, gdn-*, gemm-v2/cols2/gemm/f32x/q4k-f32x, bias-add,
 // vision) and tier L/X are not reread: they need the H59 section 3.2
-// super-set boot first. Flips are NOT applied (backend fields keep init
-// values; the real per-request flip of the pure bools is future work after
-// the console porteiro), so values are file-effective under init parsing
-// and the line carries applied=0. Gated by d3d12-h20-timing.txt at the call
-// site. Only called from vision_generate, which holds VisionRuntime.mu, so
-// the previous snapshot needs no lock of its own.
+// super-set boot first. When the backend is unavailable the refresh refuses
+// (applied=0) and the line falls back to the file-effective values reread
+// below (H69 behaviour). Gated by d3d12-h20-timing.txt at the call site: with
+// the test knob off nothing is reread and no flip is applied. Only called
+// from vision_generate, which holds VisionRuntime.mu, so the previous
+// snapshot needs no lock of its own (the refresh adds the backend mutex
+// inside that boundary, the same lock order as the computes it precedes).
 struct KnobSnapshot {
     unsigned elem_mask = 0xFFu;
     bool rope_yarn = true;
@@ -192,6 +195,7 @@ struct KnobSnapshot {
     bool dispatch_timing = false;
     bool backend_profile = false;
     bool async_submit = true;
+    int async_ring = 1;
     bool gpu_argmax = false;
     bool valid = false;
 };
@@ -248,22 +252,47 @@ std::uint64_t snap_fence_timeout_ms() {
 void log_knob_snapshot(bool enabled) {
     if (!enabled)
         return;
+    // The refresh is the boundary write: reread + strict resolve + store
+    // under the backend mutex. When it applies, log backend truth; when the
+    // backend is unavailable the line keeps the H69 file-effective reread
+    // and applied=0 so the two cases can never be confused.
+    D3d12RequestKnobs eff;
+    const bool applied = ggml_d3d12_refresh_knobs_for_request(&eff);
     KnobSnapshot cur;
-    cur.elem_mask = snap_elem_mask();
-    cur.rope_yarn = snap_flag_empty_on("d3d12-rope-yarn.txt");
-    cur.fa_gqa_vec = snap_flag_empty_on("d3d12-fa-gqa-vec.txt");
-    cur.vision_norm_cpu = snap_flag("d3d12-vision-norm-cpu.txt");
-    cur.vision_attn_cpu = snap_flag("d3d12-vision-attn-cpu.txt");
-    cur.vision_im2col_cpu = snap_flag("d3d12-vision-im2col-cpu.txt");
-    cur.vision_gelu_cpu = snap_flag("d3d12-vision-gelu-cpu.txt");
-    cur.vision_max_ops = snap_vision_max_ops();
-    cur.attn_noflush = snap_flag("d3d12-attn-noflush.txt");
-    cur.fence_timeout_ms = snap_fence_timeout_ms();
-    cur.fence_spin = !snap_flag("d3d12-fence-event.txt");
-    cur.dispatch_timing = snap_flag("d3d12-dispatch-timing.txt");
-    cur.backend_profile = snap_flag("d3d12-backend-profile.txt");
-    cur.async_submit = !snap_exact_zero("d3d12-async-submit.txt");
-    cur.gpu_argmax = snap_flag("d3d12-gpu-argmax.txt");
+    if (applied && eff.valid) {
+        cur.elem_mask = eff.elem_mask;
+        cur.rope_yarn = eff.rope_yarn;
+        cur.fa_gqa_vec = eff.fa_gqa_vec;
+        cur.vision_norm_cpu = eff.vision_norm_cpu;
+        cur.vision_attn_cpu = eff.vision_attn_cpu;
+        cur.vision_im2col_cpu = eff.vision_im2col_cpu;
+        cur.vision_gelu_cpu = eff.vision_gelu_cpu;
+        cur.vision_max_ops = eff.vision_max_ops;
+        cur.attn_noflush = eff.attn_noflush;
+        cur.fence_timeout_ms = eff.fence_timeout_ms;
+        cur.fence_spin = eff.fence_spin;
+        cur.dispatch_timing = eff.dispatch_timing;
+        cur.backend_profile = eff.backend_profile;
+        cur.async_submit = eff.async_submit;
+        cur.async_ring = eff.async_ring;
+        cur.gpu_argmax = eff.gpu_argmax;
+    } else {
+        cur.elem_mask = snap_elem_mask();
+        cur.rope_yarn = snap_flag_empty_on("d3d12-rope-yarn.txt");
+        cur.fa_gqa_vec = snap_flag_empty_on("d3d12-fa-gqa-vec.txt");
+        cur.vision_norm_cpu = snap_flag("d3d12-vision-norm-cpu.txt");
+        cur.vision_attn_cpu = snap_flag("d3d12-vision-attn-cpu.txt");
+        cur.vision_im2col_cpu = snap_flag("d3d12-vision-im2col-cpu.txt");
+        cur.vision_gelu_cpu = snap_flag("d3d12-vision-gelu-cpu.txt");
+        cur.vision_max_ops = snap_vision_max_ops();
+        cur.attn_noflush = snap_flag("d3d12-attn-noflush.txt");
+        cur.fence_timeout_ms = snap_fence_timeout_ms();
+        cur.fence_spin = !snap_flag("d3d12-fence-event.txt");
+        cur.dispatch_timing = snap_flag("d3d12-dispatch-timing.txt");
+        cur.backend_profile = snap_flag("d3d12-backend-profile.txt");
+        cur.async_submit = !snap_exact_zero("d3d12-async-submit.txt");
+        cur.gpu_argmax = snap_flag("d3d12-gpu-argmax.txt");
+    }
     cur.valid = true;
 
     static KnobSnapshot prev;
@@ -303,6 +332,7 @@ void log_knob_snapshot(bool enabled) {
         add_diff("dispatch_timing", b01(prev.dispatch_timing), b01(cur.dispatch_timing));
         add_diff("backend_profile", b01(prev.backend_profile), b01(cur.backend_profile));
         add_diff("async_submit", b01(prev.async_submit), b01(cur.async_submit));
+        add_diff("async_ring", std::to_string(prev.async_ring), std::to_string(cur.async_ring));
         add_diff("gpu_argmax", b01(prev.gpu_argmax), b01(cur.gpu_argmax));
         if (diff.empty())
             diff = "none";
@@ -337,9 +367,13 @@ void log_knob_snapshot(bool enabled) {
     line += b01(cur.backend_profile);
     line += " async_submit=";
     line += b01(cur.async_submit);
+    line += " async_ring=";
+    line += std::to_string(cur.async_ring);
     line += " gpu_argmax=";
     line += b01(cur.gpu_argmax);
-    line += " applied=0 diff=";
+    line += " applied=";
+    line += applied ? "1" : "0";
+    line += " diff=";
     line += diff;
     line += "\n";
     log_output(line);

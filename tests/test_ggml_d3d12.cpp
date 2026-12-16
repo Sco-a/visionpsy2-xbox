@@ -1413,3 +1413,119 @@ TEST_CASE("ggml: patch embed front-end via backend sched on CPU (0013 graph prob
     ggml_backend_free(backend);
     ggml_free(ctx);
 }
+
+// --- Per-request knob refresh helpers (H59 section 3.1 slice 1) ---
+// Strict parse: exact trimmed "0"/"1" or a whole in-range integer applies;
+// absent/empty applies the init default; anything else is a discard
+// (nullopt = caller keeps the current backend value).
+
+TEST_CASE("d3d12 knob refresh: opt-in flag strict parse") {
+    using std::nullopt;
+    using std::optional;
+    using std::string_view;
+    const auto opt_in = [](optional<string_view> c) { return d3d12_refresh_opt_in_flag(c); };
+    CHECK(opt_in(nullopt) == optional<bool>(false));
+    CHECK(opt_in(string_view("")) == optional<bool>(false));
+    CHECK(opt_in(string_view(" \t\r\n")) == optional<bool>(false));
+    CHECK(opt_in(string_view("1")) == optional<bool>(true));
+    CHECK(opt_in(string_view(" 1 \n")) == optional<bool>(true));
+    CHECK(opt_in(string_view("0")) == optional<bool>(false));
+    CHECK(opt_in(string_view(" 0 ")) == optional<bool>(false));
+    CHECK_FALSE(opt_in(string_view("2")));
+    CHECK_FALSE(opt_in(string_view("10")));
+    CHECK_FALSE(opt_in(string_view("1x")));
+    CHECK_FALSE(opt_in(string_view("true")));
+    CHECK_FALSE(opt_in(string_view("-1")));
+    CHECK_FALSE(opt_in(string_view("on")));
+}
+
+TEST_CASE("d3d12 knob refresh: default-on flag strict parse") {
+    using std::nullopt;
+    using std::optional;
+    using std::string_view;
+    const auto def_on = [](optional<string_view> c) { return d3d12_refresh_default_on_flag(c); };
+    CHECK(def_on(nullopt) == optional<bool>(true));
+    CHECK(def_on(string_view("")) == optional<bool>(true));
+    CHECK(def_on(string_view("1")) == optional<bool>(true));
+    CHECK(def_on(string_view("0")) == optional<bool>(false));
+    CHECK(def_on(string_view(" 0\n")) == optional<bool>(false));
+    CHECK_FALSE(def_on(string_view("00")));
+    CHECK_FALSE(def_on(string_view("yes")));
+    CHECK_FALSE(def_on(string_view("0x0")));
+}
+
+TEST_CASE("d3d12 knob refresh: elem_mask strict parse") {
+    using std::nullopt;
+    using std::optional;
+    using std::string_view;
+    const auto mask = [](optional<string_view> c) { return d3d12_refresh_elem_mask(c); };
+    CHECK(mask(nullopt) == optional<unsigned>(0xFFu));
+    CHECK(mask(string_view("")) == optional<unsigned>(0xFFu));
+    CHECK(mask(string_view("0xfe")) == optional<unsigned>(0xFEu));
+    CHECK(mask(string_view("254")) == optional<unsigned>(0xFEu));
+    CHECK(mask(string_view("0")) == optional<unsigned>(0u));
+    CHECK(mask(string_view("0x1ff")) == optional<unsigned>(0xFFu));
+    CHECK(mask(string_view(" 0x0f ")) == optional<unsigned>(0x0Fu));
+    CHECK_FALSE(mask(string_view("-1")));
+    CHECK_FALSE(mask(string_view("0xfe junk")));
+    CHECK_FALSE(mask(string_view("0x")));
+    CHECK_FALSE(mask(string_view("abc")));
+}
+
+TEST_CASE("d3d12 knob refresh: vision_max_ops strict parse") {
+    using std::nullopt;
+    using std::optional;
+    using std::string_view;
+    const auto vmax = [](optional<string_view> c) { return d3d12_refresh_vision_max_ops(c); };
+    CHECK(vmax(nullopt) == optional<int>(0));
+    CHECK(vmax(string_view("")) == optional<int>(0));
+    CHECK(vmax(string_view("0")) == optional<int>(0));
+    CHECK(vmax(string_view("6")) == optional<int>(6));
+    CHECK(vmax(string_view("4096")) == optional<int>(4096));
+    CHECK_FALSE(vmax(string_view("4097")));
+    CHECK_FALSE(vmax(string_view("-1")));
+    CHECK_FALSE(vmax(string_view("6 ops")));
+    CHECK_FALSE(vmax(string_view("0x6")));
+}
+
+TEST_CASE("d3d12 knob refresh: fence timeout strict parse") {
+    using std::nullopt;
+    using std::optional;
+    using std::string_view;
+    const auto fto = [](optional<string_view> c) { return d3d12_refresh_fence_timeout_ms(c); };
+    CHECK(fto(nullopt) == optional<std::uint64_t>(30000));
+    CHECK(fto(string_view("")) == optional<std::uint64_t>(30000));
+    CHECK(fto(string_view("1")) == optional<std::uint64_t>(1));
+    CHECK(fto(string_view("600000")) == optional<std::uint64_t>(600000));
+    CHECK_FALSE(fto(string_view("0")));
+    CHECK_FALSE(fto(string_view("600001")));
+    CHECK_FALSE(fto(string_view("-5")));
+    CHECK_FALSE(fto(string_view("30000ms")));
+}
+
+TEST_CASE("d3d12 knob refresh: init precedences") {
+    // gdn_v2 implies gdn_prefill; gemm disables cols2 (deferred to the
+    // super-set boot, pinned here so the definitions cannot drift).
+    CHECK(d3d12_gdn_prefill_effective(true, false));
+    CHECK(d3d12_gdn_prefill_effective(false, true));
+    CHECK_FALSE(d3d12_gdn_prefill_effective(false, false));
+    CHECK(d3d12_cols2_effective(true, false));
+    CHECK_FALSE(d3d12_cols2_effective(true, true));
+    CHECK_FALSE(d3d12_cols2_effective(false, false));
+    // async_ring: 2 only with async on, no debug forcing, slot 1 ready
+    // (command list + timestamp readback, the init downgrade folded in).
+    CHECK(d3d12_async_ring_for(true, false, false, true) == 2);
+    CHECK(d3d12_async_ring_for(false, false, false, true) == 1);
+    CHECK(d3d12_async_ring_for(true, true, false, true) == 1);
+    CHECK(d3d12_async_ring_for(true, false, true, true) == 1);
+    CHECK(d3d12_async_ring_for(true, false, false, false) == 1);
+}
+
+TEST_CASE("d3d12 knob refresh: unavailable backend applies nothing") {
+    D3d12RequestKnobs knobs;
+    knobs.elem_mask = 0x12u; // poison: the stub must zero the struct
+    CHECK_FALSE(ggml_d3d12_refresh_knobs_for_request(&knobs));
+    CHECK(knobs.elem_mask == 0xFFu);
+    CHECK_FALSE(knobs.valid);
+    CHECK_FALSE(ggml_d3d12_refresh_knobs_for_request(nullptr));
+}

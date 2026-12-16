@@ -21,8 +21,10 @@
 // Linux, where ggml_d3d12_register() returns false.
 #pragma once
 
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -554,6 +556,157 @@ std::string format_d3d12_backend_profile(const D3d12PhaseStats& s);
 // False (and zeroed stats) when the backend is not available on this
 // platform, so a missing measurement is never reported as zero activity.
 bool ggml_d3d12_take_stats(D3d12PhaseStats* out);
+
+// --- Per-request knob refresh (H59 section 3.1, slice 1) ---
+// Pure tier-S knobs only: no PSO or root-signature creation is tied to them,
+// so a flip between requests needs no new device resource. The helpers take
+// the raw knob-file content (nullopt = file absent) and return the value to
+// store. Strict parse (H59 section 3.1a): only the exact trimmed "0"/"1"
+// (bools) or a whole-content in-range integer (numbers) applies; absent or
+// empty content applies the knob's init default; anything else is nullopt
+// (discard: the caller keeps the current backend value and logs the discard).
+// This deliberately diverges from the init reads, which partial-parse with
+// strtol and map garbage to the default: a torn WDP upload mid-request must
+// not silently flip a backend field for one request.
+inline std::string_view d3d12_knob_trimmed(std::string_view s) {
+    const std::size_t first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos)
+        return {};
+    const std::size_t last = s.find_last_not_of(" \t\r\n");
+    return s.substr(first, last - first + 1);
+}
+
+// Opt-in flag (init: d3d12_flag_enabled): exact "1" on, exact "0" or
+// absent/empty off.
+inline std::optional<bool> d3d12_refresh_opt_in_flag(std::optional<std::string_view> content) {
+    const std::string_view t = content ? d3d12_knob_trimmed(*content) : std::string_view{};
+    if (t.empty())
+        return false;
+    if (t == "1")
+        return true;
+    if (t == "0")
+        return false;
+    return std::nullopt;
+}
+
+// Default-on flag (init: absent/empty on, exact "0" off; also the
+// async-submit exact-zero opt-out): absent/empty or exact "1" on, exact "0"
+// off.
+inline std::optional<bool> d3d12_refresh_default_on_flag(std::optional<std::string_view> content) {
+    const std::string_view t = content ? d3d12_knob_trimmed(*content) : std::string_view{};
+    if (t.empty())
+        return true;
+    if (t == "1")
+        return true;
+    if (t == "0")
+        return false;
+    return std::nullopt;
+}
+
+inline std::optional<long long> d3d12_refresh_whole_int(std::string_view t, int base) {
+    if (t.empty())
+        return std::nullopt;
+    const std::string s(t);
+    errno = 0;
+    char* end = nullptr;
+    const long long v = std::strtoll(s.c_str(), &end, base);
+    if (errno == ERANGE || end == s.c_str() || *end != '\0')
+        return std::nullopt;
+    return v;
+}
+
+// d3d12-elementwise-mask.txt: init default 0xFF; base-0 whole-content parse
+// (accepts 0x.. like init), masked to 8 bits; negative is a discard.
+inline std::optional<unsigned> d3d12_refresh_elem_mask(std::optional<std::string_view> content) {
+    const std::string_view t = content ? d3d12_knob_trimmed(*content) : std::string_view{};
+    if (t.empty())
+        return 0xFFu;
+    const auto v = d3d12_refresh_whole_int(t, 0);
+    if (!v || *v < 0)
+        return std::nullopt;
+    return static_cast<unsigned>(*v) & 0xFFu;
+}
+
+// d3d12-vision-max-ops.txt: init default 0 (no per-submit cut); whole decimal
+// in 0..4096 (init bounds).
+inline std::optional<int> d3d12_refresh_vision_max_ops(std::optional<std::string_view> content) {
+    const std::string_view t = content ? d3d12_knob_trimmed(*content) : std::string_view{};
+    if (t.empty())
+        return 0;
+    const auto v = d3d12_refresh_whole_int(t, 10);
+    if (!v || *v < 0 || *v > 4096)
+        return std::nullopt;
+    return static_cast<int>(*v);
+}
+
+// d3d12-fence-timeout-ms.txt: init default 30000; whole decimal in
+// 1..600000. Out of range is a discard here (init clamps above the max and
+// defaults below 1; a refresh must not silently clamp an operator value).
+inline std::optional<std::uint64_t>
+d3d12_refresh_fence_timeout_ms(std::optional<std::string_view> content) {
+    const std::string_view t = content ? d3d12_knob_trimmed(*content) : std::string_view{};
+    if (t.empty())
+        return std::uint64_t{30000};
+    const auto v = d3d12_refresh_whole_int(t, 10);
+    if (!v || *v < 1 || *v > 600000)
+        return std::nullopt;
+    return static_cast<std::uint64_t>(*v);
+}
+
+// Init precedences, kept here so the refresh and the future super-set boot
+// share one definition. Only the async ring is applied in slice 1 (the GDN
+// and cols2/gemm bools gate PSO/root creation at boot; flipping them without
+// the super-set boot would be a silent no-op).
+inline bool d3d12_gdn_prefill_effective(bool gdn_prefill, bool gdn_v2) {
+    return gdn_prefill || gdn_v2;
+}
+
+inline bool d3d12_cols2_effective(bool cols2, bool gemm) {
+    return cols2 && !gemm;
+}
+
+// async_ring derivation (init): 2 only when async submit is on, no debug
+// path forces the synchronous ring, and slot 1 exists with its timestamp
+// readback (the init downgrade for a slot 1 without timestamps is folded in
+// here, so a refresh can never re-enable the ring without them).
+inline int d3d12_async_ring_for(bool async_submit, bool vision_oplog, bool vision_submit_each,
+                                bool slot1_ready) {
+    return (async_submit && !vision_oplog && !vision_submit_each && slot1_ready) ? 2 : 1;
+}
+
+// Effective pure-knob values after a refresh: exactly what the backend
+// stores, so the request-boundary snapshot line (vision_session.cpp) logs
+// backend truth, not file opinion. `valid` is false when the backend is
+// unavailable (non-Windows, or init failed): defaults only, nothing applied.
+struct D3d12RequestKnobs {
+    unsigned elem_mask = 0xFFu;
+    bool rope_yarn = true;
+    bool fa_gqa_vec = false;
+    bool vision_norm_cpu = false;
+    bool vision_attn_cpu = false;
+    bool vision_im2col_cpu = false;
+    bool vision_gelu_cpu = false;
+    int vision_max_ops = 0;
+    bool attn_noflush = false;
+    std::uint64_t fence_timeout_ms = 30000;
+    bool fence_spin = true;
+    bool dispatch_timing = false;
+    bool backend_profile = false;
+    bool async_submit = true;
+    int async_ring = 1;
+    bool gpu_argmax = false;
+    bool valid = false;
+};
+
+// Reread the pure tier-S knob files, resolve them with the strict helpers
+// above, discard (and log) invalid contents keeping the current value, and
+// store the rest under the backend mutex. The caller must be at a request
+// boundary (no graph in flight: graph_compute holds the same mutex for its
+// whole compute and drains the async ring before returning, so taking it
+// here proves the boundary). Returns true when the backend is up and the
+// values were applied; `out` (nullable) receives the effective values.
+// False on non-Windows and when backend init failed.
+bool ggml_d3d12_refresh_knobs_for_request(D3d12RequestKnobs* out);
 
 // Register the backend with ggml (idempotent). False when D3D12 is unavailable
 // (always on non-Windows). The device appears as a GPU device named "D3D12".
