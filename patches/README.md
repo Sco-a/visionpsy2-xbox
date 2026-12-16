@@ -25,6 +25,7 @@ backports. Each backport identifies its upstream source for the next pin review.
 | `0013-im2col-f32-out-for-f16-kernel.patch`         | xllama-only. `ggml_conv_2d` emits F32 im2col output for F16 kernels (the Qwen-VL patch embed) instead of F16, so the following F32X GEMM accepts the activation on the D3D12 backend; F32 kernels keep the F16 output (SmolVLM path unchanged). Without it the im2col+GEMM patch embed falls back to CPU islands in the tower graph.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `0014-cpu-mul-mat-f32-act-f16-weight.patch`        | xllama-only. CPU backend `supports_op` accepts `MUL_MAT` with an F32 activation as src0 and an F16 kernel as src1 (the `ggml_conv_2d` decomposition under 0013). The compute kernel already handles the combination; without it no backend supports the patch-embed GEMM and `ggml_backend_sched_split_graph` aborts on its pass-4 assert, killing the app at the first tower encode.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `0015-h20-ubatch-timing.patch`                     | xllama-only, H20 instrumentation. `llama_context::process_ubatch` (`src/llama-context.cpp`) times `build_graph` and `set_inputs` with `ggml_time_us()` only when env `XLLAMA_H20_TIMING` is set (by `init_gpu` from `d3d12-h20-timing.txt`), and emits one `h20-ubatch reused=... build_ms=... set_inputs_ms=... nodes=... tokens=...` line per ubatch, only on a rebuild or a prefill (`n_tokens > 1`). Separates LM graph build/reuse from compute in the H20 profile (design `h20-outside-instrumentation.md` sections 3.2/5.4); with the knob off no clock is read and nothing is logged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `0017-clip-graph-cache-qwen3vl.patch`              | xllama-only, H76. `clip_encode` (`tools/mtmd/clip.cpp`) keeps a one-slot cache of the last built QWEN3VL graph (builder + sched allocation) in `clip_ctx` and reuses it when the shape signature matches: proj_type is QWEN3VL, not audio, image batch with `out_embd`, and flash_attn_type + patch_size + batch count + the first two entries' `nx`/`ny` are equal. Inputs (`inp_raw`, `positions`) are re-uploaded on every call and the output is read back after compute, so a hit skips only build + split + alloc; a miss drops the cached builder before rebuilding (every build overwrites `buf_compute_meta`), and a failed compute invalidates the cache. Gated by env `XLLAMA_CLIP_GRAPH_CACHE`, set by `init_gpu` from `d3d12-clip-graph-cache.txt`; default off. Other projectors keep the rebuild-every-encode path until their builder's branch inputs are audited. Design: `Plano/Agentes/TTFT/heavy/h76-graph-builds.md`.                                                                                                                                                  |
 | `0016-h20-sched-timing.patch`                      | xllama-only, H20 instrumentation. In `ggml/src/ggml-backend.cpp`, `ggml_backend_sched_alloc_graph` times `split_graph` separately from `alloc_splits` and emits one `h20-sched split_ms=... alloc_ms=... changed=... splits=... nodes=...` line per allocation; `changed` is the `backend_ids_changed` computed inside `alloc_splits`, exposed as `last_backend_ids_changed` on the sched rather than recomputed in the caller. `ggml_backend_sched_compute_splits` accumulates the pre-split sync block, the boundary-copy loop and the compute segment, and emits one `h20-compute splits=... sync_ms=... copy_ms=... compute_ms=...` line only when multi-split or on the first compute after a changed allocation. Both lines are gated by env `XLLAMA_H20_TIMING`, set by `init_gpu` from `d3d12-h20-timing.txt`; with the knob off no clock is read and nothing is logged. Design `h20-outside-instrumentation.md` sections 3.3/5.5.                                                                                                                                                  |
 
 Rebased against `d81235049` on 2026-10-12; the `common.cpp` guard was added on 2026-10-14. Patch 0002 was retired because
@@ -142,3 +143,33 @@ with a ternary/`if`, so the knob off reads no clock and logs nothing; the
 the `GGML_LOG_INFO` lines reach `xllama.log`. Reading care: on the synchronous
 D3D12 backend `compute_ms` includes the fence wait, so it approximates the
 graph wall time and must not be summed with the `d3d12-phase` wall.
+
+## 0017-clip-graph-cache-qwen3vl
+
+xllama-only, H76 (design: `Plano/Agentes/TTFT/heavy/h76-graph-builds.md`
+R4). `clip_encode` rebuilt the vision-tower graph and re-allocated it on
+every encode (`ggml_backend_sched_reset` + `build` +
+`ggml_backend_sched_alloc_graph`); for the measured QWEN3VL tower that
+bucket (`tower_outside_ms` minus split+alloc) was about 13 ms per request
+with the split between build and the input uploads unmeasured. The patch
+keeps the last built graph in a one-slot cache on `clip_ctx` (the builder
+owns the `ggml_context` over `buf_compute_meta`, so a miss must destroy
+the cached builder before the next build overwrites that buffer) and
+reuses it, sched allocation included, when the signature matches. The
+signature is proj_type (gated to `PROJECTOR_TYPE_QWEN3VL`, the audited
+builder), `flash_attn_type`, `patch_size`, the batch entry count, and
+`nx`/`ny` of the first two entries (temporal merge reads only the first
+two frames); audio inputs, gen-audio paths (`out_embd == nullptr` or a
+gen process) and empty batches are never eligible. Every call still
+uploads `inp_raw` and the per-call inputs (`positions` for QWEN3VL) and
+reads the output back after compute, so a hit changes only where the
+graph came from, not the data path; a failed compute clears the cache so
+a poisoned sched state is never reused. Gated by env
+`XLLAMA_CLIP_GRAPH_CACHE`, set by `init_gpu` from
+`d3d12-clip-graph-cache.txt` before the first graph; with the knob off
+the path is the pre-patch rebuild. Under the env, one
+`h20-clip-cache hit=... nodes=... nx=... ny=... batch=...` line per
+encode reaches the log through the bridge allowlist substring `h20-`.
+Extending the gate to other projectors requires auditing each builder
+for branch inputs beyond shape (params-dependent builders such as the
+gen-audio ones stay out).

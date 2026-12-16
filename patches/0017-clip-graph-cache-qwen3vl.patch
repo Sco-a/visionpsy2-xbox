@@ -1,0 +1,137 @@
+diff --git a/tools/mtmd/clip.cpp b/tools/mtmd/clip.cpp
+index 50fb6c4..8d93339 100644
+--- a/tools/mtmd/clip.cpp
++++ b/tools/mtmd/clip.cpp
+@@ -10,6 +10,12 @@
+ #include "ggml-backend.h"
+ #include "gguf.h"
+ 
++#ifdef _WIN32
++// xllama: the mmproj weights are immutable, so the D3D12 backend can place
++// them on the DEFAULT heap instead of the CPU-snooped host heap.
++extern "C" ggml_backend_buffer_type_t xllama_clip_weights_buft(ggml_backend_buffer_type_t fallback);
++#endif
++
+ #include <algorithm>
+ #include <cassert>
+ #include <cmath>
+@@ -162,6 +168,29 @@ struct clip_ctx {
+ 
+     int max_nodes = 8192;
+     ggml_backend_sched_ptr sched;
++
++    // xllama H76: one-slot cache of the last built graph and its sched
++    // allocation, reused when the shape signature matches (see clip_encode)
++    struct graph_cache_sig {
++        bool valid = false;
++        int flash_attn_type = 0;
++        int patch_size = 0;
++        int n_batch = 0;
++        int nx[2] = {0, 0};
++        int ny[2] = {0, 0};
++
++        bool matches(const graph_cache_sig & other) const {
++            return valid && other.valid &&
++                   flash_attn_type == other.flash_attn_type &&
++                   patch_size == other.patch_size && n_batch == other.n_batch &&
++                   nx[0] == other.nx[0] && nx[1] == other.nx[1] &&
++                   ny[0] == other.ny[0] && ny[1] == other.ny[1];
++        }
++    };
++    std::unique_ptr<clip_graph> graph_cache_builder;
++    ggml_cgraph * graph_cache_gf = nullptr;
++    graph_cache_sig graph_cache_signature;
++
+     clip_flash_attn_type flash_attn_type = CLIP_FLASH_ATTN_TYPE_AUTO;
+     bool is_allocated = false;
+ 
+@@ -3640,6 +3669,9 @@ struct clip_model_loader {
+ 
+             // alloc memory and offload data
+             ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(ctx_clip.backend);
++#ifdef _WIN32
++            buft = xllama_clip_weights_buft(buft);
++#endif
+             ctx_clip.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_clip.ctx_data.get(), buft));
+             ggml_backend_buffer_set_usage(ctx_clip.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+             // read the weight from file
+@@ -4493,12 +4525,62 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
+         ctx->rng.seed(params->seed == UINT32_MAX ? std::random_device{}() : params->seed);
+     }
+ 
+-    // build the inference graph
+-    ggml_backend_sched_reset(ctx->sched.get());
+-    ggml_cgraph * gf = clip_get_graph_builder(ctx, imgs, params)->build();
+-    if (!ggml_backend_sched_alloc_graph(ctx->sched.get(), gf)) {
+-        LOG_ERR("%s: failed to allocate compute graph\n", __func__);
+-        return false;
++    // xllama H76: reuse the previous qwen3vl graph with its sched allocation
++    // when the shape signature matches; inputs are re-uploaded below on every
++    // call. The qwen3vl topology is fixed by proj_type, flash_attn_type,
++    // patch_size and the batch entry shapes. Gated by env, default off.
++    static const bool graph_cache_on = std::getenv("XLLAMA_CLIP_GRAPH_CACHE") != nullptr;
++
++    const bool cache_eligible = graph_cache_on &&
++                                ctx->model.proj_type == PROJECTOR_TYPE_QWEN3VL &&
++                                !imgs.is_audio && !imgs.entries.empty() &&
++                                params->out_embd != nullptr &&
++                                params->gen_process == CLIP_GEN_PROCESS_GEN_UNKNOWN;
++
++    clip_ctx::graph_cache_sig sig;
++    if (cache_eligible) {
++        sig.valid = true;
++        sig.flash_attn_type = (int) ctx->flash_attn_type;
++        sig.patch_size = ctx->model.hparams.patch_size;
++        sig.n_batch = (int) imgs.entries.size();
++        for (int i = 0; i < 2 && i < (int) imgs.entries.size(); ++i) {
++            sig.nx[i] = imgs.entries[i].nx();
++            sig.ny[i] = imgs.entries[i].ny();
++        }
++    }
++
++    ggml_cgraph * gf = nullptr;
++    bool cache_hit = false;
++    if (cache_eligible && ctx->graph_cache_gf != nullptr &&
++            ctx->graph_cache_signature.matches(sig)) {
++        gf = ctx->graph_cache_gf;
++        cache_hit = true;
++    } else {
++        // any new build overwrites buf_compute_meta: drop the cached graph first
++        ctx->graph_cache_builder.reset();
++        ctx->graph_cache_gf = nullptr;
++        ctx->graph_cache_signature.valid = false;
++
++        ggml_backend_sched_reset(ctx->sched.get());
++        std::unique_ptr<clip_graph> builder = clip_get_graph_builder(ctx, imgs, params);
++        gf = builder->build();
++        if (!ggml_backend_sched_alloc_graph(ctx->sched.get(), gf)) {
++            LOG_ERR("%s: failed to allocate compute graph\n", __func__);
++            return false;
++        }
++        if (cache_eligible) {
++            ctx->graph_cache_builder = std::move(builder);
++            ctx->graph_cache_gf = gf;
++            ctx->graph_cache_signature = sig;
++        }
++    }
++
++    if (graph_cache_on) {
++        LOG_INF("h20-clip-cache hit=%d nodes=%d nx=%d ny=%d batch=%d\n",
++                cache_hit ? 1 : 0, (int) ggml_graph_n_nodes(gf),
++                imgs.entries.empty() ? 0 : imgs.entries[0].nx(),
++                imgs.entries.empty() ? 0 : imgs.entries[0].ny(),
++                (int) imgs.entries.size());
+     }
+ 
+     // set inputs
+@@ -5815,6 +5897,10 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
+ 
+     auto status = ggml_backend_sched_graph_compute(ctx->sched.get(), gf);
+     if (status != GGML_STATUS_SUCCESS) {
++        // do not keep a graph whose sched state may be poisoned by the failure
++        ctx->graph_cache_builder.reset();
++        ctx->graph_cache_gf = nullptr;
++        ctx->graph_cache_signature.valid = false;
+         LOG_ERR("%s: ggml_backend_sched_graph_compute failed with error %d\n", __func__, status);
+         return false;
+     }

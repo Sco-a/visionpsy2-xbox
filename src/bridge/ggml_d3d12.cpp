@@ -2119,6 +2119,12 @@ bool init_gpu(Gpu& g) {
         _putenv_s("XLLAMA_H20_TIMING", "1");
         log_output("[xllama] d3d12: h20_timing=1\n");
     }
+    if (d3d12_flag_enabled(read_local_text("d3d12-clip-graph-cache.txt"))) {
+        // Read once by clip_encode (patch 0017) on the first tower encode;
+        // must be set before the first graph, same as GGML_SCHED_DEBUG.
+        _putenv_s("XLLAMA_CLIP_GRAPH_CACHE", "1");
+        log_output("[xllama] d3d12: clip_graph_cache=1\n");
+    }
     g.device = d3d12c::create_device(&err);
     if (!g.device)
         return false;
