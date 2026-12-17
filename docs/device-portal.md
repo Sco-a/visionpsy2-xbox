@@ -54,7 +54,7 @@ Other wrapped operations: `upload-file` / `upload-dir` / `mkdir-localstate`
 ## REST API: Listing installed packages
 
 ```bash
-curl -sS --basic "${CURL_AUTH[@]}" -k \
+curl -sS --basic "${CURL_AUTH[@]}" \
     "https://$XBOX_IP:11443/api/app/packagemanager/packages" | jq .
 ```
 
@@ -122,11 +122,11 @@ curl "${CURL_AUTH[@]}" \
 PFN=$(./scripts/deploy.sh pfn)
 
 # Read xllama.log
-curl -sS --basic "${CURL_AUTH[@]}" -k \
+curl -sS --basic "${CURL_AUTH[@]}" \
     "https://$XBOX_IP:11443/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=\\LocalState&filename=xllama.log"
 
 # Read bench-result.csv
-curl -sS --basic "${CURL_AUTH[@]}" -k \
+curl -sS --basic "${CURL_AUTH[@]}" \
     "https://$XBOX_IP:11443/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=\\LocalState&filename=bench-result.csv"
 ```
 
@@ -144,7 +144,7 @@ Microsoft reference pages linked below, and both were found the hard way.
 ### `GET /ext/screenshot` — a PNG of what is on the TV
 
 ```bash
-curl -sS --basic "${CURL_AUTH[@]}" -k \
+curl -sS --basic "${CURL_AUTH[@]}" \
     -o frame.png "https://$XBOX_IP:11443/ext/screenshot"
 ```
 
@@ -202,7 +202,7 @@ Consumers in the repo:
 ### `PUT /ext/user` — sign a user in
 
 ```bash
-curl -sS --basic "${CURL_AUTH[@]}" -k -X PUT \
+curl -sS --basic "${CURL_AUTH[@]}" -X PUT \
     -H "X-CSRF-Token: $CSRF_TOKEN" -H 'Content-Type: application/json' \
     -d '{"Users":[{"UserId":"<id>","SignedIn":true}]}' \
     "https://$XBOX_IP:11443/ext/user"
