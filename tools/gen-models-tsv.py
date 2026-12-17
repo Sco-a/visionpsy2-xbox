@@ -11,8 +11,10 @@ Usage: tools/gen-models-tsv.py [console-manifest.json]
 import json
 import subprocess
 import sys
+from pathlib import Path
 
-REPO = 'uwp/models/manifest.json'
+ROOT = Path(__file__).resolve().parent.parent
+REPO = str(ROOT / 'uwp' / 'models' / 'manifest.json')
 CONSOLE = sys.argv[1] if len(sys.argv) > 1 else None
 
 entries = []
@@ -89,7 +91,7 @@ hdr = """# Models the app downloads at runtime. None of them is ever packaged in
 # that only existed in a console snapshot (or were added by hand). If the JSON
 # catalogues do not reproduce an id, stop and let the operator decide.
 try:
-    existing = [l.split('\t')[0] for l in open('models.tsv').read().splitlines()
+    existing = [l.split('\t')[0] for l in (ROOT / 'models.tsv').read_text().splitlines()
                 if l.strip() and not l.startswith('#')]
 except FileNotFoundError:
     existing = []
@@ -103,7 +105,7 @@ extra = [i for i in produced if i not in existing]
 if extra:
     print(f'new rows: {extra}', file=sys.stderr)
 
-with open('models.tsv', 'w') as fh:
+with open(ROOT / 'models.tsv', 'w') as fh:
     fh.write(hdr)
     for r in rows:
         fh.write('\t'.join(str(x) for x in r) + '\n')
