@@ -1,10 +1,19 @@
 # Contributors
 
-People who have shaped xllama. This list is not exhaustive; see `git log` and
-merged pull requests for the full record.
+This repository (`Sco-a/visionpsy2-xbox`) is maintained by **Sco**
+([@Sco-a](https://github.com/Sco-a)). It is an independent project that builds
+on two MIT-licensed upstreams: [xllama](https://github.com/gianlucamazza/xllama)
+by Gianluca Mazza, and the [Pithos](https://github.com/benmaster82/Pithos)
+frontend by benmaster82. The Pithos.X project is a comparison reference, not
+code used here. `NOTICE` carries the licence texts.
+
+## Upstream xllama contributors (inherited code)
+
+The people below shaped the upstream xllama codebase this project builds on.
+This list is not exhaustive; see the upstream repository's history.
 
 - **Gianluca Mazza** ([@gianlucamazza](https://github.com/gianlucamazza)) —
-  creator and maintainer.
+  creator and maintainer of upstream xllama.
 - [@duranlisandro](https://github.com/duranlisandro) —
   [#348](https://github.com/gianlucamazza/xllama/pull/348) streamed
   `POST /v1/chat/completions` as SSE when `stream: true`.
