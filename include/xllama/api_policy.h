@@ -16,9 +16,10 @@ namespace xllama {
 //
 // The key lives ONLY in LocalState\api-key.txt: never in argv (the console
 // echoes arguments into its log), never in a response, never in a log line.
-// No file / empty file = the historical open LAN server. A file with content
-// is fail-closed: /v1, /api, /props and the helpers return 401 without the
-// right credential; /health, the UI and the CORS preflight stay open.
+// No file = the historical open LAN server. A present file is fail-closed: an
+// empty or invalid one denies every caller, a valid one requires the
+// credential on /v1, /api, /props and the helpers (401 without it); /health,
+// the UI and the CORS preflight stay open.
 //
 // These helpers are WinRT-free so host tests can pin the parsing and the
 // constant-time comparison without a socket. uwp/api-server.cpp extracts the
@@ -129,13 +130,13 @@ inline bool constant_time_equals(std::string_view a, std::string_view b) noexcep
 }
 
 struct ApiKeyConfig {
-    bool required = false; // a non-empty api-key.txt exists
+    bool required = false; // a key file is present (if empty, every caller is denied)
     std::string value;     // empty with required=true means "deny every caller"
 };
 
 // |present| is false only when the file could not be opened. A key file that
-// is invalid (too long, embedded whitespace/control bytes) is fail-closed;
-// an absent or present-but-empty file denies (fail-closed) as before.
+// is empty or invalid (too long, embedded whitespace/control bytes) is
+// fail-closed; only an absent file leaves the LAN open.
 inline ApiKeyConfig make_api_key_config(std::string_view raw, bool present) {
     ApiKeyConfig out;
     if (!present)
