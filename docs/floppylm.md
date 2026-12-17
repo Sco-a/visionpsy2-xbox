@@ -97,7 +97,7 @@ These bounds belonged to the draft. They are not a live engine in this tree:
 | **Closed here**                   | Linux checks on #301 are not a merge, not a release, and not Xbox validation in this repository.                                                                                    |
 | **Not a shipped lane**            | Lanes A/B/C in [training-architecture.md (upstream)](https://github.com/gianlucamazza/xllama/blob/main/docs/training-architecture.md) are unchanged. No FloppyLM runtime on `main`. |
 
-Non-goals (same honesty as the training pillar): no pretraining of
+Non-goals (same honesty as the removed training pillar): no pretraining of
 catalogue SLMs on Xbox, no Python/PyTorch inside the package, no quality
 or speed headline before measured evidence in the repository that owns the
 experiment.

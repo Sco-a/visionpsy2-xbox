@@ -54,7 +54,7 @@ The active consolidation program is [Engineering excellence execution — 2026-1
 | Patched-DLL lifecycle (historical, upstream)                                                            | [vendor-lifecycle-plan.md](./vendor-lifecycle-plan.md)                                                                                                                                                                                                    |
 | LAN HTTP protocol                                                                                       | [api-endpoint.md](./api-endpoint.md)                                                                                                                                                                                                                      |
 | Pithos.X reuse wave (MIT attribution, additive API/TV knobs)                                            | [`../NOTICE`](../NOTICE) + [api-endpoint.md](./api-endpoint.md); research/integration plans live outside this repo in `../docs/10-pithos-reuse-and-remaining-work.md` and `../Plano/Agentes/OneS-GPU/40-PITHOS/`                                          |
-| App gamepad UI (demo shell: chat, settings, personalize, images)                                        | [using-the-app.md](./using-the-app.md)                                                                                                                                                                                                                    |
+| App gamepad UI (demo shell: chat, settings, images)                                                     | [using-the-app.md](./using-the-app.md)                                                                                                                                                                                                                    |
 | Version / current product state                                                                         | [`../CHANGELOG.md`](../CHANGELOG.md) + [`../ROADMAP.md`](../ROADMAP.md)                                                                                                                                                                                   |
 | User-facing app release notes                                                                           | [releases/](./releases/) (one file per cut; numbers still link to [benchmarks.md](./benchmarks.md))                                                                                                                                                       |
 | Package identity / install & migration path                                                             | [install-release.md](./install-release.md) (user) + `AGENTS.md` Versioning (dev)                                                                                                                                                                          |
@@ -156,7 +156,7 @@ python3 scripts/generate-benchmark-summary.py --check
 Both gates run in CI on every PR (`build-linux.yml`).
 
 `check-coherence.py` fails closed on drift (default model, routing threshold,
-NuGet pins, API routes, personalize paths, stale download sizes, H9 / Phase 10
+NuGet pins, API routes, stale download sizes, H9 / Phase 10
 evidence, generated decode headlines, broken doc links). Spot matrix below is
 the **2026-07-25** baseline (post perf campaign + identity migration; the
 original 2026-07-24 matrix seeded the script):

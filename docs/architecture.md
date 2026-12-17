@@ -19,9 +19,7 @@ The shared core is platform-agnostic C++17; front-ends are thin:
 - **Core library** (`src/bridge/`, headers in `include/xllama/`) — Linux + UWP.
   No WinRT in the headers.
 - **Host front-ends** — `xllama-cli` (inference), doctest suite.
-- **UWP app** (`uwp/`) — inference UI and headless bench/diffuse/membw/train
-  drivers. The llamacpp/unified variants compile the ggml-opt partial-FT
-  engine (Lane B, gates PASS); it is not part of the chat hot path.
+- **UWP app** (`uwp/`) — inference UI and headless bench/diffuse/membw drivers.
 
 Header modules (`include/xllama/`), all WinRT-free so they are host-testable:
 
@@ -853,7 +851,7 @@ response may carry `tool_calls`. The process does not run the tool
 ([ADR 0004](adr/0004-tool-proposals.md)). The route list and the contract
 live in [api-endpoint.md](api-endpoint.md) (the owner of LAN routes);
 validation is `scripts/validate-api.sh
-spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|train|compat|all`
+spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all`
 (`all` skips `disconnect` and `compat`). Capability
 `privateNetworkClientServer` covers LAN inbound; no public inbound.
 
@@ -1029,25 +1027,25 @@ One doctest binary, `xllama-tests`, built from `tests/test_*.cpp`. CI does not p
 or XAML compositor, giving D3D12-clean hosts for DirectML work. The following
 flags are supported:
 
-| Flag                   | Entry point              | Purpose                                                                |
-| ---------------------- | ------------------------ | ---------------------------------------------------------------------- |
-| `bench.flag`           | `main_loop`              | Model benchmark (tok/s, peak, latency)                                 |
-| `diffuse.flag`         | `run_diffuse`            | Image stub: logs unavailable, writes `unavailable` progress (headless) |
-| `diffuse-inproc.flag`  | `run_diffuse` in-process | Same image stub, in-process entry                                      |
-| `membw.flag`           | `run_membw`              | CPU STREAM bandwidth probe                                             |
-| `diskbw.flag`          | `run_diskbw`             | NVMe sequential + random read probe                                    |
-| `gpubw.flag`           | `run_gpubw`              | GPU STREAM probe (D3D12 compute shader)                                |
-| `gpugemv.flag`         | `run_gpugemv`            | Q4_K GEMV density probe (D3D12 compute shader)                         |
-| `gpustep.flag`         | `run_gpustep(false)`     | GGUF GPU decode probe D1 ([gguf-gpu-decode.md](gguf-gpu-decode.md))    |
-| `gpustep-inproc.flag`  | `run_gpustep(true)`      | D1d: the same probe inside the XAML process                            |
-| `d3d12be.flag`         | `run_d3d12_selftest`     | d3d12 backend selftest vs the CPU (MUL_MAT, GET_ROWS, ADD, ROPE)       |
-| `ramceil.flag`         | `run_ramceil`            | Heap ceiling probe (commit in steps)                                   |
-| `mic.flag`             | `run_mic_probe`          | Microphone / AudioGraph probe                                          |
-| `native-capture.flag`  | capture probe            | GraphicsCapture availability probe (`capture_probe.h`)                 |
-| `logits.flag`          | `run_logits`             | Logit-parity dump (float32 + JSON sidecar)                             |
-| `oprepro.flag`         | `run_oprepro`            | Single-op CPU-vs-DML diagnostic (`repro.onnx`)                         |
-| `api.flag`             | `run_server`             | LAN API server (persistence via `LocalState\api.flag`)                 |
-| `debug-dashboard.flag` | MainPage (persistence)   | Optional debug dashboard panel; default off; does not replace chat     |
+| Flag                   | Entry point              | Purpose                                                                                                                                                               |
+| ---------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bench.flag`           | `main_loop`              | Model benchmark (tok/s, peak, latency)                                                                                                                                |
+| `diffuse.flag`         | `run_diffuse`            | Image stub: logs unavailable, writes `unavailable` progress (headless)                                                                                                |
+| `diffuse-inproc.flag`  | `run_diffuse` in-process | Same image stub, in-process entry                                                                                                                                     |
+| `membw.flag`           | `run_membw`              | CPU STREAM bandwidth probe                                                                                                                                            |
+| `diskbw.flag`          | `run_diskbw`             | NVMe sequential + random read probe                                                                                                                                   |
+| `gpubw.flag`           | `run_gpubw`              | GPU STREAM probe (D3D12 compute shader)                                                                                                                               |
+| `gpugemv.flag`         | `run_gpugemv`            | Q4_K GEMV density probe (D3D12 compute shader)                                                                                                                        |
+| `gpustep.flag`         | `run_gpustep(false)`     | GGUF GPU decode probe D1 ([gguf-gpu-decode.md](gguf-gpu-decode.md))                                                                                                   |
+| `gpustep-inproc.flag`  | `run_gpustep(true)`      | D1d: the same probe inside the XAML process                                                                                                                           |
+| `d3d12be.flag`         | `run_d3d12_selftest`     | d3d12 backend selftest vs the CPU (MUL_MAT, GET_ROWS, ADD, ROPE); the CSV host column is declared by `LocalState\d3d12-selftest-host.txt` (default `xbox-undeclared`) |
+| `ramceil.flag`         | `run_ramceil`            | Heap ceiling probe (commit in steps)                                                                                                                                  |
+| `mic.flag`             | `run_mic_probe`          | Microphone / AudioGraph probe                                                                                                                                         |
+| `native-capture.flag`  | capture probe            | GraphicsCapture availability probe (`capture_probe.h`)                                                                                                                |
+| `logits.flag`          | `run_logits`             | Logit-parity dump (float32 + JSON sidecar)                                                                                                                            |
+| `oprepro.flag`         | `run_oprepro`            | Single-op CPU-vs-DML diagnostic (`repro.onnx`)                                                                                                                        |
+| `api.flag`             | `run_server`             | LAN API server (persistence via `LocalState\api.flag`)                                                                                                                |
+| `debug-dashboard.flag` | MainPage (persistence)   | Optional debug dashboard panel; default off; does not replace chat                                                                                                    |
 
 ## UWP front-end summary
 
