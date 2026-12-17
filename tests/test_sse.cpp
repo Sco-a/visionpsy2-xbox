@@ -201,7 +201,8 @@ TEST_CASE("sse: the response head is an event stream without Content-Length") {
     CHECK(head.find("Content-Type: text/event-stream") != std::string::npos);
     CHECK(head.find("Transfer-Encoding: chunked") != std::string::npos);
     CHECK(head.find("Content-Length") == std::string::npos);
-    CHECK(head.find("Access-Control-Allow-Origin: *") != std::string::npos);
+    // No CORS origin grant: cross-origin browser pages must not read streams.
+    CHECK(head.find("Access-Control-Allow-Origin") == std::string::npos);
     CHECK(head.find("Cache-Control: no-cache") != std::string::npos);
     CHECK(head.size() >= 4);
     CHECK(head.compare(head.size() - 4, 4, "\r\n\r\n") == 0);

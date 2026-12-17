@@ -8,7 +8,7 @@ Release status in [release-readiness.md](release-readiness.md); LAN protocol in
 
 ## Thesis
 
-xllama is a local inference stack that runs on the Xbox One S in
+This project is a local inference stack that runs on the Xbox One S in
 Developer Mode. This fork targets the One S; upstream Series S/X figures
 are historical context. It has four
 parts, described in [architecture.md](architecture.md): the C++ core library,

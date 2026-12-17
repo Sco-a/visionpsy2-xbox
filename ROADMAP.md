@@ -1,4 +1,4 @@
-# xllama Roadmap
+# VisionPsy2 on Xbox Roadmap
 
 ## Current product state
 
@@ -11,7 +11,7 @@ See the [release notes](docs/releases/v1.11.0.md),
 [installation guide](docs/install-release.md), and [changelog](CHANGELOG.md)
 for released and unreleased changes.
 
-xllama targets local inference for games and AI assistants. The app provides
+This project targets local inference for games and AI assistants. The app provides
 a gamepad UI and an opt-in LAN integration surface. The
 [model matrix](docs/model-matrix.md) tracks catalogue status, and the
 [benchmark summary](docs/benchmarks.md) holds measured performance.

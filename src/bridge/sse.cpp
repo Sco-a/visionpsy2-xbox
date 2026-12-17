@@ -170,9 +170,9 @@ SseUtf8Step sse_utf8_step(std::string_view pending, bool finishing) {
 }
 
 std::string sse_response_head() {
+    // No CORS origin grant: cross-origin browser pages must not read streams.
     return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
-           "Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n"
-           "Access-Control-Allow-Origin: *\r\n\r\n";
+           "Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
 }
 
 } // namespace xllama

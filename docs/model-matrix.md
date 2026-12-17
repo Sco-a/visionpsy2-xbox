@@ -1,4 +1,4 @@
-# Model matrix — xllama inventory
+# Model matrix — product inventory
 
 **SSOT for “what have we tested / shipped / rejected” across text models.**
 Performance _numbers_ for comparison rows remain generated in
