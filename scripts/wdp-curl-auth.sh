@@ -81,7 +81,7 @@ wdp_setup_curl_auth() {
 	# Prefer a pinned console certificate over -k. Without XBOX_CACERT, fetch
 	# the self-signed certificate once (trust on first use) and verify from
 	# then on; if that fails, -k keeps today's behaviour.
-	if [[ -z "${XBOX_CACERT:-}" ]] && command -v openssl >/dev/null 2>&1; then
+	if [[ -z "${XBOX_CACERT:-}" ]] && [[ -n "${XBOX_IP:-}" ]] && command -v openssl >/dev/null 2>&1; then
 		local pin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/xllama"
 		local pin="${pin_dir}/console-${XBOX_IP}.pem"
 		if [[ -f "$pin" ]]; then
