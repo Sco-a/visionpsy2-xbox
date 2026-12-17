@@ -152,6 +152,17 @@ bool auth_is_required() {
     return g_api_key.required;
 }
 
+// Routes served without a Bearer credential: the embedded UI, the health
+// probe and the OPTIONS preflight. Everything else is fail-closed when an API
+// key file exists. read_request and handle_connection share this predicate so
+// the early 401 (before the body) can never disagree with the dispatch gate.
+bool route_is_public(const std::string& method, const std::string& path) {
+    if (method == "OPTIONS")
+        return true;
+    return method == "GET" &&
+           (path == "/" || path == "/index.html" || path == "/health" || path == "/v1/health");
+}
+
 // Settings and autopilot can request lifecycle changes from separate worker
 // threads. Serialize bind/close so only one transition owns the listener.
 std::mutex g_control_mtx;
@@ -252,6 +263,14 @@ HttpRequest read_request(StreamSocket const& socket) {
     const std::size_t head_bytes = std::min(head.body_start, data.size());
     req.authorization.assign(
         ::xllama::http_header_value(std::string_view(data.data(), head_bytes), "Authorization"));
+
+    // Bearer gate before the body: a rejected peer must not hold a connection
+    // slot while uploading up to 8 MiB. handle_connection answers the 401; its
+    // dispatch gate stays as defence in depth.
+    if (!route_is_public(req.method, req.path) && !request_authorized(req.authorization)) {
+        req.status = 401;
+        return req;
+    }
 
     const auto body_deadline = clock::now() + ::xllama::kHttpBodyDeadline;
     while (data.size() - head.body_start < head.content_length) {
@@ -3376,6 +3395,10 @@ ChatDispatchResult dispatch_chat(JsonObject const& root, const std::string& body
 void handle_connection(StreamSocket const& socket, uint64_t generation) {
     try {
         const HttpRequest req = read_request(socket);
+        if (req.status == 401) { // rejected from the head, the body was never read
+            write_auth_required(socket);
+            return;
+        }
         if (req.status != 0) {
             write_response(socket, framing_status(req.status), error_json(req.error));
             if (req.pending)
