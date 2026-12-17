@@ -129,7 +129,7 @@ Then start the install.
 
 ### 6. Launch
 
-Launch xllama from Dev Home. What happens on first launch is in [First launch](#first-launch).
+Launch Pithos from Dev Home. What happens on first launch is in [First launch](#first-launch).
 
 A higher version with the same identity installs over the old one and
 **preserves** LocalState. This repository builds the identity `Pithos.Xbox`
@@ -252,8 +252,9 @@ generate images. The Image dialog says so and downloads nothing.
 
 Known issues:
 
-- **No MSIX on the release you opened.** `research-v*` tags are research
-  packages. Select an app tag (`v*`) on the [releases page](https://github.com/Sco-a/visionpsy2-xbox/releases).
+- **No MSIX on the release you opened.** This repository publishes no app
+  packages to GitHub Releases: use the `build-uwp` workflow artifacts
+  (see [Install](#install)).
 - **Browser warns about the Device Portal certificate.** Expected. The
   console presents a self-signed TLS certificate; accept it on first visit
   ([device-portal.md](./device-portal.md)).

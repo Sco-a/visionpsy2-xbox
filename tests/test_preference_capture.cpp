@@ -51,6 +51,20 @@ TEST_CASE("correction requires and escapes a preferred answer") {
     CHECK(line.find("\"preferred_assistant\":\"better \\\"answer\\\"\"") != std::string::npos);
 }
 
+TEST_CASE("append_preference_sample_file refuses past the size cap") {
+    auto path = std::filesystem::temp_directory_path() / "xllama-pref-cap-test.jsonl";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << std::string(xllama::kPreferenceSamplesMaxBytes, 'x');
+    }
+    const auto line =
+        xllama::format_preference_sample_jsonl("like", {{"user", "a"}, {"assistant", "b"}});
+    CHECK_FALSE(xllama::append_preference_sample_file(path.string(), line));
+    std::filesystem::remove(path, ec);
+}
+
 TEST_CASE("append_preference_sample_file writes and appends") {
     auto path = std::filesystem::temp_directory_path() / "xllama-pref-test.jsonl";
     std::error_code ec;

@@ -1,6 +1,6 @@
 # Third-party notices
 
-This file is an attribution list for the packages xllama distributes.
+This file is an attribution list for the packages this project distributes.
 It is **not** legal advice. Verify licence texts against the versions
 actually shipped in each release (`uwp/packages.config`, `vendor/*/SHA256SUMS`,
 submodule pin). Redistributed runtime licence texts also ship in the MSIX
@@ -23,7 +23,7 @@ the additive chat API contract (SSE field names such as `reasoning_content`,
 `return_progress`, numeric `error.code`), the request-level reasoning
 precedence, the TV screen's hierarchy/palette/log-follow behaviour, and the
 idea of one WinRT-free chat dispatcher shared by HTTP and the TV. The TV mark
-design is by the same author; xllama keeps its own name and assets. The full
+design is by the same author; this project keeps its own name and assets. The full
 MIT text is reproduced here because this attribution lives in the repository
 root; no **prebuilt** Pithos binary is shipped. Pithos source adapted into
 `src/bridge/pithos/` (P1/P2) and the bytecode generated from

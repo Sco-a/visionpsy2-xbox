@@ -7,7 +7,7 @@ notes for 1.12 are still pending). Its package uses the
 `Pithos.Xbox` identity. It targets the Xbox One S; upstream Series S/X
 results are historical context in the
 [positioning guide](docs/positioning.md#series-x).
-See the [release notes](docs/releases/v1.11.0.md),
+See the [last release notes](docs/releases/v1.11.0.md) (1.12 notes pending),
 [installation guide](docs/install-release.md), and [changelog](CHANGELOG.md)
 for released and unreleased changes.
 

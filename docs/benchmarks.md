@@ -135,8 +135,8 @@ Notes:
   17.85 — see above). On `long-1k.txt` they retain 35.4 and 17.7 tok/s respectively
   (`phase7-lfm-long.csv`). The deterministic eight-task H9 suite scores 6/8 and
   7/8, versus Gemma-4-E2B 6/8, Llama-3.2-3B 5/8 and LFM2.5-350M 4/8
-  (`phase7-h9.jsonl`). Both pass H1 and are catalogue options; the 350M remains
-  the fast first-launch default.
+  (`phase7-h9.jsonl`). Both pass H1 and are catalogue options; the first-launch default is
+  VisionPsy2-490M (first validated row of `models.tsv`).
 - **Llama-3.2-3B Q3_K_S** (Phase 7 H4, 2026-07-16): dense 3B at **14.2 tok/s** /
   1824 MiB peak (July single-run; the current table is the 2026-10-11 median
   14.12 / 1827 MiB) — similar speed to Gemma-4-E2B Q3 (15.3) with ~900 MiB less RAM.

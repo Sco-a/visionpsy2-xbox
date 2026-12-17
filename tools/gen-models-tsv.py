@@ -60,8 +60,10 @@ for e, ggufs, source in entries:
         status = (declared if declared in ('validated', 'experimental')
                   else ('validated' if source == CONSOLE else 'experimental'))
         desc = (e.get('display') or e['name']).replace('\t', ' ')
-        if idx > 0:
-            desc += ' (mmproj)' if f.get('role') == 'mmproj' else ' (split part)'
+        if idx > 0 and f.get('role') == 'mmproj':
+            desc = f'{e["name"]} vision projector (mmproj)'
+        elif idx > 0:
+            desc += ' (split part)'
         rows.append((fid, f['filename'].rsplit('/', 1)[-1], size, f['sha256'], status, gb,
                      url, desc))
 
