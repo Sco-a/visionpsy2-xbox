@@ -78,8 +78,29 @@ wdp_setup_curl_auth() {
 	chmod 600 "$WDP_CURL_CONFIG"
 	umask "$old_umask"
 
-	# Callers expand this as curl "${CURL_AUTH[@]}". The Device Portal
-	# certificate is self-signed: -k unless the operator pins it via XBOX_CACERT.
+	# Prefer a pinned console certificate over -k. Without XBOX_CACERT, fetch
+	# the self-signed certificate once (trust on first use) and verify from
+	# then on; if that fails, -k keeps today's behaviour.
+	if [[ -z "${XBOX_CACERT:-}" ]] && command -v openssl >/dev/null 2>&1; then
+		local pin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/xllama"
+		local pin="${pin_dir}/console-${XBOX_IP}.pem"
+		if [[ -f "$pin" ]]; then
+			XBOX_CACERT="$pin"
+		else
+			mkdir -p "$pin_dir" && chmod 700 "$pin_dir" 2>/dev/null || true
+			# s_client exits non-zero at EOF, so judge the captured PEM, not the
+			# pipeline status (pipefail is on).
+			timeout 10 openssl s_client -connect "${XBOX_IP}:11443" </dev/null 2>/dev/null |
+				openssl x509 >"$pin" 2>/dev/null || true
+			if [[ -s "$pin" ]]; then
+				chmod 600 "$pin"
+				XBOX_CACERT="$pin"
+			else
+				rm -f "$pin"
+			fi
+		fi
+	fi
+	# Callers expand this as curl "${CURL_AUTH[@]}".
 	local tls=(-k)
 	if [[ -n "${XBOX_CACERT:-}" ]]; then
 		tls=(--cacert "${XBOX_CACERT}")
