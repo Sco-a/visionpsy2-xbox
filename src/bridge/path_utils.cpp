@@ -89,9 +89,9 @@ static bool dir_is_valid_model(const std::wstring& dir_w) {
 
 std::string resolve_model_path(const std::string& filename) {
     // An already-absolute path is fully resolved — pass it through unchanged.
-    // The device-train evaluate stage loads its merged GGUF by an absolute
-    // out_dir path (Q:\...\training\out\...\merged.gguf); prepending the models
-    // directory would double it (LocalState\models\Q:\...) and fail to load.
+    // Callers can hand us an absolute path (for example a model outside the
+    // LocalState models directory); prepending the models directory would
+    // produce an invalid path (LocalState\models\Q:\...) and fail to load.
     // Matches a drive-letter root ("X:\" or "X:/") or a UNC prefix ("\\").
     const bool drive_abs = filename.size() >= 3 &&
                            ((filename[0] >= 'A' && filename[0] <= 'Z') ||

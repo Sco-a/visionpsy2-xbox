@@ -67,7 +67,7 @@ What that covers and what it does not:
 - **Not project measurements.** The device is operator-declared (rows are
   labelled `xbox-series-x-declared`) and there is no device receipt from the
   project. The project owns no Series X. The project's own published figures
-  are Series S figures. The Series X figures in the README were measured by
+  are Xbox One S figures. The Series X figures in the README were measured by
   an independent tester (Joshua Henne / Eidon Labs Inc., discussion #434)
   and are labelled as theirs.
 - **Game designation (their observation).** The tester reported that, after

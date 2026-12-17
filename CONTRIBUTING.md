@@ -51,7 +51,6 @@ Project docs follow a **single source of truth** map — see
 | If you change…                         | Update…                                              |
 | -------------------------------------- | ---------------------------------------------------- |
 | Module boundaries / data flow          | `docs/architecture.md`                               |
-| Training contracts / lanes / Phase 11  | `docs/training-architecture.md` (upstream SSOT)      |
 | User-facing UI steps                   | `docs/using-the-app.md`                              |
 | LAN routes                             | `docs/api-endpoint.md`                               |
 | Benchmarks / CSV schema                | `bench/README.md` + regen summary if needed          |

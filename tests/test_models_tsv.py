@@ -3,11 +3,13 @@
 # Validates the runtime model catalogue (models.tsv), same rules Pithos
 # applies to its own catalogue: exact field count, id/file/sha/url formats,
 # no duplicate ids or file names, and companions (ID.mmproj) after their base.
+import json
 import re
 import unittest
 from pathlib import Path
 
 MODELS = Path(__file__).resolve().parent.parent / 'models.tsv'
+MANIFEST = Path(__file__).resolve().parent.parent / 'uwp' / 'models' / 'manifest.json'
 FIELDS = ['id', 'file', 'bytes', 'sha256', 'status', 'ram_gb', 'url', 'description']
 
 
@@ -50,6 +52,37 @@ class ModelsTsv(unittest.TestCase):
         # The first validated row is also the UI first-launch default
         # (DefaultChatModelId); pinning it here keeps the two in lockstep.
         self.assertEqual(validated[0], 'visionpsy2-490m')
+
+    def test_manifest_and_tsv_agree(self):
+        # The catalogue exists twice (runtime models.tsv and the manifest it is
+        # generated from). A row present in both must agree on bytes, sha256 and
+        # URL base, or one of the two is lying about what gets downloaded.
+        data = json.loads(MANIFEST.read_text(encoding='utf-8'))
+        entries = data['models'] if isinstance(data, dict) else data
+        by_id = {}
+        for e in entries:
+            if e.get('kind') != 'gguf' or not e.get('hf_base_url'):
+                continue
+            ggufs = [f for f in e.get('files', []) if f.get('filename', '').endswith('.gguf')]
+            for idx, f in enumerate(ggufs):
+                if idx == 0:
+                    fid = e['name'].lower()
+                elif f.get('role') == 'mmproj':
+                    fid = e['name'].lower() + '.mmproj'
+                else:
+                    fid = f"{e['name'].lower()}.part{idx + 1}"
+                by_id[fid] = (e, f)
+        checked = 0
+        for row in rows():
+            hit = by_id.get(row[0])
+            if not hit:
+                continue  # console-snapshot-only rows have no manifest source
+            e, f = hit
+            self.assertEqual(int(row[2]), f['approx_bytes'], row[0])
+            self.assertEqual(row[3], f['sha256'], row[0])
+            self.assertTrue(row[6].startswith(e['hf_base_url'].rstrip('/') + '/'), row[0])
+            checked += 1
+        self.assertGreaterEqual(checked, 15)
 
     def test_companions_follow_their_base(self):
         seen = set()

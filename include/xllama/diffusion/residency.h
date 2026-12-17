@@ -12,7 +12,7 @@
 // releasing the session would cost every small model a reload after each
 // image; never releasing fails the large ones. So the decision is the memory:
 // release the resident session first only when the measured headroom does not
-// fit, the same way device training frees it.
+// fit, the same way a training job used to free it.
 #pragma once
 
 #include "xllama/session_hub.h"

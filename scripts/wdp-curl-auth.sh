@@ -6,6 +6,8 @@
 # Usage, after XBOX_USER and XBOX_PASS are in the environment:
 #   source wdp-curl-auth.sh
 #   wdp_setup_curl_auth            # CURL_AUTH=(--basic -K "$WDP_CURL_CONFIG" -k -sS)
+# With the console certificate on disk (XBOX_CACERT=/path/console.pem) curl
+# verifies it (--cacert) instead of -k.
 #   wdp_setup_curl_auth -m 20      # extra curl flags appended
 # The curl -K file lives in a 0700 mktemp directory (file mode 0600) and is
 # removed on EXIT/INT/TERM. Do not set -x around this helper: it turns xtrace
@@ -76,9 +78,14 @@ wdp_setup_curl_auth() {
 	chmod 600 "$WDP_CURL_CONFIG"
 	umask "$old_umask"
 
-	# Callers expand this as curl "${CURL_AUTH[@]}".
+	# Callers expand this as curl "${CURL_AUTH[@]}". The Device Portal
+	# certificate is self-signed: -k unless the operator pins it via XBOX_CACERT.
+	local tls=(-k)
+	if [[ -n "${XBOX_CACERT:-}" ]]; then
+		tls=(--cacert "${XBOX_CACERT}")
+	fi
 	# shellcheck disable=SC2034
-	CURL_AUTH=(--basic -K "${WDP_CURL_CONFIG}" -k -sS "$@")
+	CURL_AUTH=(--basic -K "${WDP_CURL_CONFIG}" "${tls[@]}" -sS "$@")
 
 	_WDP_PREV_EXIT=$(_wdp_trap_body EXIT)
 	_WDP_PREV_INT=$(_wdp_trap_body INT)

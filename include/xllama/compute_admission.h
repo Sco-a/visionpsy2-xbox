@@ -18,9 +18,9 @@ inline constexpr int kComputePreloadWaitAttempts = 150;
 inline constexpr int kComputePreloadWaitSliceMs = 100;
 
 // A single-slot gate for compute work that competes for console resources but
-// does not necessarily use the resident Session (for example, diffusion and
-// device training). Permit destruction may happen on a different thread from
-// acquisition; the shared token keeps the lease alive across async callbacks.
+// does not necessarily use the resident Session (for example, diffusion). Permit destruction may
+// happen on a different thread from acquisition; the shared token keeps the lease alive across
+// async callbacks.
 class ComputeJobAdmission {
     struct State {
         std::atomic<bool> active{false};

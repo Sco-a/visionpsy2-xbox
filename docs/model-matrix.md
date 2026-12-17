@@ -39,15 +39,15 @@ per-arch `can_shift` (2026-07-29), §A2 phase14 (2026-07-27).
 
 ## How to read the columns
 
-| Column              | Meaning                                                                                                  |
-| ------------------- | -------------------------------------------------------------------------------------------------------- |
-| **Catalogue**       | Id in `uwp/models/manifest.json` (`—` = not shipped)                                                     |
-| **Status**          | `shipping` / `catalogue` / `campaign-only` / `host-smoke` / `rejected`                                   |
-| **Console metrics** | Xbox Series S Developer Mode (no project measurements on Series X; see [benchmarks.md](./benchmarks.md)) |
-| **H9**              | Deterministic 8-task suite (`2026-09-30-h9-rescore.jsonl`), temperature 0                                |
-| **Template**        | `chat_format_for` selection                                                                              |
-| **Role**            | Catalogue `role` (`coding` → denser token estimate + coding system default)                              |
-| **n_ctx**           | Session context (0/omit → `kDefaultNCtx` 2048)                                                           |
+| Column              | Meaning                                                                                                               |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **Catalogue**       | Id in `uwp/models/manifest.json` (`—` = not shipped)                                                                  |
+| **Status**          | `shipping` / `catalogue` / `campaign-only` / `host-smoke` / `rejected`                                                |
+| **Console metrics** | Xbox One S Developer Mode (this project); Series S/X rows are upstream history (see [benchmarks.md](./benchmarks.md)) |
+| **H9**              | Deterministic 8-task suite (`2026-09-30-h9-rescore.jsonl`), temperature 0                                             |
+| **Template**        | `chat_format_for` selection                                                                                           |
+| **Role**            | Catalogue `role` (`coding` → denser token estimate + coding system default)                                           |
+| **n_ctx**           | Session context (0/omit → `kDefaultNCtx` 2048)                                                                        |
 
 Host figures are **not comparable** to console tok/s (different CPU, build type,
 and thermal). They only prove _load + generate + template_.
@@ -64,7 +64,7 @@ All rows below are **CPU-bound decode** unless backend says DirectML.
 | Model                 |                  Catalogue |  Params | Quant    | Backend   |   Prefill |    Decode | Peak MiB | H9      | Template          | Role | n_ctx | Evidence                                                               |
 | --------------------- | -------------------------: | ------: | -------- | --------- | --------: | --------: | -------: | ------- | ----------------- | ---- | ----: | ---------------------------------------------------------------------- |
 | LFM2.5-230M           |               `lfm25-230m` |    230M | Q4_0 QAD | llama.cpp | **623.7** | **127.1** |      237 | 1/8     | ChatML            | —    |  2048 | `2026-11-15-remeasure-1563` · floor                                    |
-| LFM2.5-350M           |               `lfm25-350m` |    350M | Q4_0 QAD | llama.cpp | **371.4** |  **97.9** |      311 | 4/8     | ChatML            | —    |  2048 | `2026-11-15-remeasure-1563` · **default chat**                         |
+| LFM2.5-350M           |               `lfm25-350m` |    350M | Q4_0 QAD | llama.cpp | **371.4** |  **97.9** |      311 | 4/8     | ChatML            | —    |  2048 | `2026-11-15-remeasure-1563` · fast chat option                         |
 | Gemma-3-270M          |              `gemma3-270m` |    270M | Q4_K_M   | llama.cpp |     486.1 |      79.9 |      366 | 3/8     | Gemma             | —    |  2048 | `2026-10-11-remeasure-1163` · H9 `2026-09-30-h9-rescore.jsonl`         |
 | SmolLM2-360M          |    `smollm2-360m-cpu-int4` |    360M | int4     | ORT CPU   |     262.4 |      74.8 |      708 | —       | ChatML            | —    |  2048 | `t6-shipped-confirm`                                                   |
 | SmolLM2-360M          |              (same family) |    360M | Q4_K_M   | llama.cpp |     141.5 |      62.9 |      402 | —       | ChatML            | —    |  2048 | `phase35-llamacpp-scaling`                                             |
@@ -244,10 +244,9 @@ Numbers: [benchmarks.md](./benchmarks.md) / `phase5-diffuse.csv`.
 
 ## C. Training / personalize
 
-| Artefact                    | Catalogue                            | Status                          |
-| --------------------------- | ------------------------------------ | ------------------------------- |
-| Personalized adapter/merged | `personalized` (LocalState override) | Phase 11 UI + Lane B gates PASS |
-| Runtime LoRA                | any `kind:gguf` + `lora` field       | Supported (llama.cpp only)      |
+| Artefact     | Catalogue                      | Status                     |
+| ------------ | ------------------------------ | -------------------------- |
+| Runtime LoRA | any `kind:gguf` + `lora` field | Supported (llama.cpp only) |
 
 ---
 
@@ -281,7 +280,7 @@ models.
 | Role                      | Catalogue ids                                 | Product note                                                                                      |
 | ------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Floor (smallest shipping) | `lfm25-230m`                                  | Fastest and lightest chat (127.1 tok/s, 237 MiB, QAD Q4_0); H9 1/8, two tasks below `gemma3-270m` |
-| Default chat (unified)    | `lfm25-350m`                                  | First launch                                                                                      |
+| Default chat              | `visionpsy2-490m`                             | First launch (product model)                                                                      |
 | Balanced / quality chat   | `lfm25-1.2b-instruct`, `lfm2-2.6b`            | H1 tiers                                                                                          |
 | Peer dense chat           | `llama32-3b`, `gemma4-e2b`                    | Advanced / heavy                                                                                  |
 | Coding                    | `qwen25-coder-1.5b` (option), `…-0.5b` (fast) | `role:coding`, `n_ctx` 4096; 3B withdrawn from the catalogue (receipts only)                      |
@@ -289,7 +288,6 @@ models.
 | Reasoning                 | `lfm25-1.2b-thinking`                         | CoT stripped for display                                                                          |
 | ORT routing pair          | `smollm2-360m-cpu-int4` + `…-dml-fp16-v2`     | Auto GPU only on long first turn                                                                  |
 | Image                     | `sd-turbo-fp16`                               | Image dialog                                                                                      |
-| Personalized              | `personalized`                                | After on-device train                                                                             |
 
 ---
 

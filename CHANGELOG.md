@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to xllama are documented here.
+All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
@@ -8,6 +8,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 - **Chat can reply with existing and newly personalized short-context GGUFs (#762).** The console and LAN API fit the reply to the context declared by the trained model. Existing personalizations work without retraining.
+
+## [1.12.1]
+
+Development line installed on the console as 1.12.1.x; this entry summarizes it rather than a curated release. No user-facing release notes were written for it.
+
+- **VisionPsy2-490M is the product and the first-launch default.** The first validated row of `models.tsv` is `visionpsy2-490m` (Q4_K_M main model + Q8_0 vision projector, qvac/VisionPsy2-490M-GGUF), and the app, package description and docs name it.
+- **The training pillar was removed.** No train engine, personalize UI, `/v1/training/status`, CLI/UWP flags or console training harness remain; preference capture and `/v1/preferences` stay.
+- **D3D12 performance work** (TTFT/decode): GET_ROWS F32 from the KV buffer, tower flash-attention and graph cache, async submit ring, clear_data opt-out, per-request knob snapshot, plus the Q4_K/GEMM tile work. Measured figures live in `bench/results/` and `docs/benchmarks.md`.
+- **Package identity is `Pithos.Xbox`**; the Ministral-focused sibling repository builds `Pithos.Xllama`. The D3D12 selftest host column is now a declaration (`d3d12-selftest-host.txt`), not a hardcoded console model.
 
 ## [1.11.0]
 

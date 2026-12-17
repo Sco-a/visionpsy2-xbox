@@ -440,7 +440,7 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             // every numerical CSV row / compare the fresh binary distributions.
             log_output("[autopilot] " + a.op + ": ui-process complete\n");
         } else if (a.op == "rate") {
-            // Preference capture (training hybrid loop): append last user+assistant
+            // Preference capture: append last user+assistant
             // turn to LocalState\training\samples.jsonl with label like|dislike|...
             std::string label = ::xllama::wstring_to_utf8(a.arg);
             if (label.empty())

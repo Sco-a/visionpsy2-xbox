@@ -4,6 +4,7 @@
 // Pure helpers (no WinRT) so host unit tests cover formatting.
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -24,5 +25,9 @@ bool append_preference_sample_file(const std::string& path, const std::string& j
 
 // Default relative path under LocalState.
 inline const char* kPreferenceSamplesRelPath = "training/samples.jsonl";
+
+// Feedback samples are capped so the file cannot grow without bound while the
+// preference surface is enabled: an append that would pass the cap fails.
+inline constexpr std::size_t kPreferenceSamplesMaxBytes = 8u << 20;
 
 } // namespace xllama

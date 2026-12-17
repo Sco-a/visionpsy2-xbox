@@ -19,7 +19,7 @@ activation and Device Portal basics see
 
 These Device Portal steps follow Microsoft's documentation and have not yet
 been walked end to end on a console. If something does not match, please
-[open an issue](https://github.com/Sco-a/xllama/issues).
+[open an issue](https://github.com/Sco-a/visionpsy2-xbox/issues).
 
 This path uses the console's Device Portal in a browser and the
 `xllama-appx` artifact from a successful `build-uwp` workflow run.
@@ -62,12 +62,12 @@ settings**.
 
 ### 3. Download the workflow artifact
 
-On the [build-uwp workflow page](https://github.com/Sco-a/xllama/actions/workflows/build-uwp.yml),
+On the [build-uwp workflow page](https://github.com/Sco-a/visionpsy2-xbox/actions/workflows/build-uwp.yml),
 open the latest successful run on `main` and download its `xllama-appx`
 artifact (Actions UI), or with the GitHub CLI:
 
 ```bash
-gh run download --repo Sco-a/xllama --name xllama-appx --dir ./xllama-build
+gh run download --repo Sco-a/visionpsy2-xbox --name xllama-appx --dir ./xllama-build
 ```
 
 Inside the download, the MSIX sits under
@@ -89,8 +89,8 @@ build attestation. Verify the MSIX against the run's commit
 (`--source-digest` is the run's `headSha`):
 
 ```bash
-gh attestation verify "$msix" --repo Sco-a/xllama \
-  --signer-workflow Sco-a/xllama/.github/workflows/build-uwp.yml \
+gh attestation verify "$msix" --repo Sco-a/visionpsy2-xbox \
+  --signer-workflow Sco-a/visionpsy2-xbox/.github/workflows/build-uwp.yml \
   --source-ref refs/heads/main --source-digest "$source_sha"
 ```
 
@@ -176,8 +176,8 @@ the selected run's exact `headSha` and successful status before downloading:
 ```bash
 # Example: verified 2026-09-28 run; choose the run for your target commit.
 XLLAMA_RUN_ID=36422945110
-gh run view "$XLLAMA_RUN_ID" --repo Sco-a/xllama --json headSha,conclusion
-gh run download "$XLLAMA_RUN_ID" --repo Sco-a/xllama \
+gh run view "$XLLAMA_RUN_ID" --repo Sco-a/visionpsy2-xbox --json headSha,conclusion
+gh run download "$XLLAMA_RUN_ID" --repo Sco-a/visionpsy2-xbox \
   --name xllama-appx --dir "/tmp/xllama-ci-${XLLAMA_RUN_ID}"
 # Locate the one MSIX under AppPackages, then use deploy.sh as in §2.
 ```
@@ -253,7 +253,7 @@ generate images. The Image dialog says so and downloads nothing.
 Known issues:
 
 - **No MSIX on the release you opened.** `research-v*` tags are research
-  packages. Select an app tag (`v*`) on the [releases page](https://github.com/Sco-a/xllama/releases).
+  packages. Select an app tag (`v*`) on the [releases page](https://github.com/Sco-a/visionpsy2-xbox/releases).
 - **Browser warns about the Device Portal certificate.** Expected. The
   console presents a self-signed TLS certificate; accept it on first visit
   ([device-portal.md](./device-portal.md)).

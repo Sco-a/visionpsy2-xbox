@@ -42,7 +42,7 @@ superseding ADR there.
 
 ## Why the draft existed
 
-xllama already has a training pillar:
+Upstream xllama had a training pillar (removed in this repository):
 
 | Lane                    | What it is today                                    | Limit relative to FloppyLM                                                          |
 | ----------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------- |

@@ -284,10 +284,10 @@ void write_response(StreamSocket const& socket, const char* status, const std::s
     out += status;
     out += "\r\nContent-Type: application/json\r\nContent-Length: ";
     out += std::to_string(json.size());
-    // Allow-Origin alone is not enough for browser clients: they send a custom
-    // Authorization header + application/json, which triggers a CORS preflight
-    // (handled separately in handle_connection).
-    out += "\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+    // No CORS headers: browser pages from other origins must not be able to
+    // read this API's responses (the console-served UI is same-origin, and
+    // scripts are not subject to CORS). See docs/api-endpoint.md.
+    out += "\r\nConnection: close\r\n\r\n";
     out += json;
     write_raw(socket, out);
 }
@@ -297,7 +297,7 @@ void write_html(StreamSocket const& socket, const unsigned char* body, std::size
     std::string out = "HTTP/1.1 200 OK\r\n";
     out += "Content-Type: text/html; charset=utf-8\r\nContent-Length: ";
     out += std::to_string(size);
-    out += "\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n";
+    out += "\r\nCache-Control: no-cache\r\n";
     out += "Connection: close\r\n\r\n";
     out.append(reinterpret_cast<const char*>(body), size);
     write_raw(socket, out);
@@ -307,7 +307,7 @@ void write_html(StreamSocket const& socket, const unsigned char* body, std::size
 constexpr const char* kNdjsonResponseHead =
     "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
     "Transfer-Encoding: chunked\r\nConnection: close\r\n"
-    "Access-Control-Allow-Origin: *\r\n\r\n";
+    "\r\n";
 
 class PullJsonStream {
   public:
@@ -966,10 +966,10 @@ class ChatStream {
 
 void write_cors_preflight(StreamSocket const& socket) {
     write_raw(socket, "HTTP/1.1 204 No Content\r\n"
-                      "Access-Control-Allow-Origin: *\r\n"
+                      ""
                       "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
                       "Access-Control-Allow-Headers: Authorization, Content-Type\r\n"
-                      "Access-Control-Allow-Private-Network: true\r\n"
+
                       "Access-Control-Max-Age: 86400\r\n"
                       "Content-Length: 0\r\nConnection: close\r\n\r\n");
 }
@@ -1014,7 +1014,7 @@ void write_auth_required(StreamSocket const& socket) {
                       "Content-Length: " +
                       std::to_string(body.size()) +
                       "\r\nWWW-Authenticate: Bearer\r\n"
-                      "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n" +
+                      "Connection: close\r\n\r\n" +
                       body;
     write_raw(socket, out);
 }
@@ -3383,7 +3383,8 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
             return;
         }
 
-        // CORS preflight for browser clients (Continue.dev webview, web UIs).
+        // OPTIONS preflight: answered without a CORS origin grant, so
+        // cross-origin browser callers are blocked while scripts keep working.
         if (req.method == "OPTIONS") {
             write_cors_preflight(socket);
             return;

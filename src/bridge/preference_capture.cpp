@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "xllama/preference_capture.h"
+
 #include "xllama/json_utils.h"
+#include <filesystem>
+#include <system_error>
 
 #include <chrono>
 #include <cstdio>
@@ -60,6 +63,10 @@ format_preference_sample_jsonl(const std::string& label,
 bool append_preference_sample_file(const std::string& path, const std::string& jsonl_line) {
     if (jsonl_line.empty())
         return false;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (!ec && size + jsonl_line.size() > kPreferenceSamplesMaxBytes)
+        return false; // capped: see kPreferenceSamplesMaxBytes
     std::ofstream out(path, std::ios::app | std::ios::binary);
     if (!out)
         return false;

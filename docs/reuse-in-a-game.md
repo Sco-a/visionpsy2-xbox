@@ -51,7 +51,7 @@ These are not the portable core:
 - LAN API **server** (`api-server.cpp`, WinRT `StreamSocketListener`). Framing
   helpers in the core are not a listener.
 - Model downloader (`model-downloader.cpp`, WinRT `HttpClient`)
-- LocalState knobs (flag files such as `api.flag`, `bench.flag`, `train.flag`,
+- LocalState knobs (flag files such as `api.flag`, `bench.flag`,
   `diffuse.flag`, `gguf_gpu_layers.txt`, `model.txt`)
 - `ApplicationData` paths (`LocalFolder` / LocalState)
 - Chat history, headless flag dispatch in `App.cpp`, catalogue

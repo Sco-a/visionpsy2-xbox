@@ -151,9 +151,9 @@ Notes:
 
 - **LFM2.5-230M** is the fastest chat model and the lightest (237 MiB peak, QAD
   Q4_0 since 2026-09-30, `2026-11-15-remeasure-1563`). **LFM2.5-350M**
-  remains the first-launch default on unified builds: it is slower and heavier
-  but scores 4/8 on the H9 suite against the 230M's 1/8 (corrected scorer,
-  #243), so the default trades throughput for capability deliberately.
+  is slower and heavier but scores 4/8 on the H9 suite against the 230M's 1/8
+  (corrected scorer, #243). The first-launch default is VisionPsy2-490M
+  (first validated row of `models.tsv`), not either LFM.
 - **DML int4** (8.8 tok/s) is ~8× slower than CPU at this scale: no fused low-bit
   GPU GEMM, so decode is memory-bound reading fp16 weights round-tripped through
   VRAM. DML fp16's prefill number (353 tok/s) stands as a raw throughput

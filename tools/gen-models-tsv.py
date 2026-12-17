@@ -83,6 +83,24 @@ hdr = """# Models the app downloads at runtime. None of them is ever packaged in
 #
 # Regenerate with tools/gen-models-tsv.py after editing the catalogue.
 """
+# Regenerating must never silently drop a row: models.tsv also carries entries
+# that only existed in a console snapshot (or were added by hand). If the JSON
+# catalogues do not reproduce an id, stop and let the operator decide.
+try:
+    existing = [l.split('\t')[0] for l in open('models.tsv').read().splitlines()
+                if l.strip() and not l.startswith('#')]
+except FileNotFoundError:
+    existing = []
+produced = [r[0] for r in rows]
+missing = [i for i in existing if i not in produced]
+if missing:
+    print(f'refusing: regeneration would drop {missing}; add them to '
+          f'uwp/models/manifest.json or delete them from models.tsv first', file=sys.stderr)
+    sys.exit(2)
+extra = [i for i in produced if i not in existing]
+if extra:
+    print(f'new rows: {extra}', file=sys.stderr)
+
 with open('models.tsv', 'w') as fh:
     fh.write(hdr)
     for r in rows:

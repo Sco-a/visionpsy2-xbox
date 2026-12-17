@@ -79,7 +79,7 @@ Or upload individual files:
 
 ### File-write status contract
 
-`deploy.sh` and the console, training, API and benchmark harnesses share
+`deploy.sh` and the console, API and benchmark harnesses share
 `scripts/wdp-file-upload.sh`. The synchronous file-write endpoint must return HTTP 200; transport errors,
 redirects and other statuses fail the write. A nonempty
 response must be JSON with the boolean `Success: true`; `Success: false`,

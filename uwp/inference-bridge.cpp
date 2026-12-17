@@ -720,10 +720,17 @@ void run_d3d12_selftest() {
     FILE* fp = _wfopen(utf8_to_wstring(csv).c_str(), L"w");
     if (fp)
         fputs(::xllama::d3d12_selftest_csv_header(), fp);
+    // The OS does not expose the console model, so the host column is an
+    // operator declaration: LocalState\d3d12-selftest-host.txt (e.g.
+    // xbox-one-s), else "xbox-undeclared". Never hardcode a console model.
+    std::string host_label = ::xllama::read_local_text("d3d12-selftest-host.txt");
+    host_label = host_label.substr(0, host_label.find_first_of("\r\n \t"));
+    if (host_label.empty())
+        host_label = "xbox-undeclared";
     int ok = 0;
     for (const auto& r : rows) {
         if (fp)
-            fputs(::xllama::format_d3d12_selftest_row(r, "xbox-series-s").c_str(), fp);
+            fputs(::xllama::format_d3d12_selftest_row(r, host_label.c_str()).c_str(), fp);
         ok += r.ok ? 1 : 0;
         char lb[320];
         snprintf(lb, sizeof(lb),

@@ -5,7 +5,7 @@
 # What it does, in order:
 #   1. installs git/cmake/g++/make/python3 with apt (skipped when the tools are
 #      already on PATH, e.g. a prebuilt image, or with SKIP_APT=1);
-#   2. clones Sco-a/xllama --recursive, checks out BRANCH and prints the
+#   2. clones Sco-a/visionpsy2-xbox --recursive, checks out BRANCH and prints the
 #      superproject and llama.cpp SHAs so a run is reproducible;
 #   3. runs scripts/apply-llama-patches.sh (CMake refuses to configure without it);
 #   4. configures and builds the linux-test CMake preset (Debug + tests);
@@ -18,7 +18,7 @@
 # here. The summary counts how many such opt-in cases exist.
 #
 # Knobs (all optional, read from the environment):
-#   REPO_URL      default https://github.com/Sco-a/xllama.git
+#   REPO_URL      default https://github.com/Sco-a/visionpsy2-xbox.git
 #   BRANCH        default feat/ones-gpu-vision-cols2
 #   WORKDIR       default /work/xllama
 #   BUILD_PRESET  default linux-test (CMakePresets.json)

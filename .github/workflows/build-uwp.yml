@@ -101,7 +101,7 @@ jobs:
 
   attest-unified:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Sco-a/xllama'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Sco-a/visionpsy2-xbox'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

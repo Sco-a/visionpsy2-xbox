@@ -1,5 +1,12 @@
 # Release readiness
 
+> **Inherited upstream dossier (frozen Store path).** This document is the
+> upstream xllama Store submission material. This repository is Developer-Mode
+> sideload only: VisionPsy2-490M on Xbox One S, package identity `Pithos.Xbox`.
+> The Store SKU is not published here; its manifest stays frozen to the
+> upstream identity. Concrete current-state lines were corrected in place and
+> the planning history is kept as upstream context.
+
 > **Single source of truth for the dual-SKU policy, the catalogue licence matrix, and the App vs Game resource gate.**
 > Product code and Developer Mode install docs stay on the
 > research path. Numbers and platform constraints still live in
@@ -23,7 +30,7 @@ Supported on Series S and Series X. The project measures on Series S; the Series
 The package is still test-signed (`CN=xllama-dev`). Privacy URL:
 <https://gianlucamazza.github.io/xllama/privacy.html>.
 
-**Audience:** hobbyist local-LLM users with an Xbox Series S in Developer Mode.
+**Audience:** hobbyist local-LLM users with an Xbox One S in Developer Mode.
 Contributors keep the Developer Mode sideload path.
 
 **Related:** product intent in [positioning.md](positioning.md);
@@ -38,7 +45,7 @@ Contributors keep the Developer Mode sideload path.
 | ------------------ | ------------------------------------------------- | ------------------------------------------------------- |
 | Distribution       | Device Portal sideload + CI / GitHub Release      | Not distributed; CI artifact only (`workflow_dispatch`) |
 | Signing            | `Publisher="CN=xllama-dev"`, self-signed test PFX | Same test identity                                      |
-| Package identity   | `GianlucaMazza.xllama`                            | Same (`GianlucaMazza.xllama`)                           |
+| Package identity   | `Pithos.Xbox` (dev SKU)                           | Store SKU frozen to upstream `GianlucaMazza.xllama`     |
 | LAN API            | Opt-in, unauthenticated                           | **Absent**                                              |
 | USB models         | `removableStorage` + `E:\xllama\models`           | Prefer **absent**                                       |
 | Content / AI       | No age gate, no generative-AI disclaimer          | Age note + first-run disclosure                         |
@@ -87,7 +94,7 @@ App's CPU, so it cannot show the App slowdown: measure App in the UI process
 | **reduced** (`XLLAMA_STORE_SKU`) | Not published; CI artifact for console smoke only | No LAN, no bench/USB research paths; curated catalogue; disclaimers |
 
 Compile-time flag: `XLLAMA_STORE_SKU`. Dev package identity
-(`GianlucaMazza.xllama` / `CN=xllama-dev`) must **not** be broken for existing
+(`Pithos.Xbox` / `CN=xllama-dev`) must **not** be broken for existing
 Developer Mode installs.
 
 ### D3 — Reduced-SKU surface cuts
@@ -226,7 +233,7 @@ allowlist draft** — not legal advice; re-verify before shipping.
 hobbyist path.
 
 **Prerequisites:** Series S in Developer Mode (the project has no Series X), current
-shipping MSIX, default chat model already provisioned (`lfm25-350m`), Device
+shipping MSIX, default chat model already provisioned (`visionpsy2-490m`), Device
 Portal access.
 
 1. Install / upgrade to current unified package (`install-release.md`).

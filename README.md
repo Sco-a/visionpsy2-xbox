@@ -75,19 +75,19 @@ runtime and verifies every file. The first `validated` row is the default
 model, **VisionPsy2-490M** (Q4_K_M main model, ~0.24 GB, plus its
 0.11 GB Q8_0 vision projector, from
 [qvac/VisionPsy2-490M-GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF),
-Apache-2.0). The catalogue also carries smaller GGUF models used by the host
-test suite. Nothing model-sized is ever bundled in the MSIX: a CI gate fails
+Apache-2.0). The catalogue also carries other GGUF models (larger and smaller) used for
+testing and benchmarking. Nothing model-sized is ever bundled in the MSIX: a CI gate fails
 the build if a `.gguf` or `.onnx` entry appears in the package.
 
 See [docs/model-selection.md](docs/model-selection.md) for the catalogue
 rules and [docs/model-matrix.md](docs/model-matrix.md) for measured status.
 
-## Performance (Xbox One S, measured)
+## Performance (measured)
 
 Current measurements live in [docs/benchmarks.md](docs/benchmarks.md), and
 the D3D12 kernel selftest suite is green on the current package (receipt:
-`bench/results/vpsy2-selftest-s11.csv`). Run the suite with
-`./scripts/validate-console.sh selftest` on a deployed package. Do not quote
+`bench/results/vpsy2-selftest-s11.csv`). On a deployed package the suite runs
+headless from `d3d12be.flag` and writes `LocalState\d3d12be-result.csv`. Do not quote
 a number that is not in a receipt: a Linux tok/s figure is not a console
 result.
 

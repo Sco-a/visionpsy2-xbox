@@ -55,7 +55,7 @@ inline void llama_bridge_log(ggml_log_level level, const char* text, void*) noex
 
 // llama_log_set writes process-global llama and ggml state without a lock, so
 // it is set exactly once, before the first model load on any path (session,
-// run_inference, device train), and never swapped afterwards.
+// run_inference), and never swapped afterwards.
 inline void install_llama_log() {
     static std::once_flag once;
     std::call_once(once, [] { llama_log_set(llama_bridge_log, nullptr); });

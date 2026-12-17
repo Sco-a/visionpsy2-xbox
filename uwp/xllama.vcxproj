@@ -3,7 +3,7 @@
 
   <!-- =====================================================================
        Configurations: Debug|x64 and Release|x64 only.
-       Xbox Series S is x64 (Zen 2). No ARM64, no Win32.
+       Xbox consoles are x64. No ARM64, no Win32.
        ===================================================================== -->
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -17,7 +17,7 @@
   </ItemGroup>
 
   <!-- =====================================================================
-       Global properties — UWP app targeting Xbox Series S
+       Global properties — UWP app targeting Xbox consoles
        ===================================================================== -->
   <PropertyGroup Label="Globals">
     <ProjectGuid>{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}</ProjectGuid>

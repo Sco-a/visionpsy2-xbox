@@ -3,8 +3,8 @@
 //
 // Minimal JSON string helpers: escaping and parsing with full \uXXXX decode
 // (including surrogate pairs → UTF-8). Replaces the 7 duplicated json_escape
-// implementations across the tree and adds \u support to the training job
-// parser (previously a correctness gap: \uXXXX was passed through verbatim).
+// implementations across the tree and adds \u support to the JSON parser
+// (previously a correctness gap: \uXXXX was passed through verbatim).
 //
 // Header-only, WinRT-free, host-testable.
 

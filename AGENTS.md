@@ -268,8 +268,6 @@ Load-bearing headers agents usually touch:
 | `withdrawn_models.h`                 | Catalogue ids that must not be downloadable                                                  |
 | `model_write.h`                      | Shared writer ownership before model mutation                                                |
 | `api_policy.h`                       | Classifies a tool proposal (no executor); `response_format`, numeric and `num_ctx` checks    |
-| `training.h` / `device_train.h`      | Job validation and Lane B device train                                                       |
-| `personalize.h`                      | In-app personalize helpers                                                                   |
 | `app_settings.h`                     | settings.json model: parse, format, ranges the dialog uses                                   |
 | `json_utils.h`                       | JSON escape / parse (header-only)                                                            |
 | `local_knob.h`                       | LocalState knob/input files: read, write, strict int parse                                   |
@@ -395,7 +393,7 @@ If you change a contract, update the owning doc in the same PR
 - Console log: `./scripts/deploy.sh get-log` reads `LocalState\xllama.log`.
   Crash dumps: `./scripts/deploy.sh list-dumps`. Portal details:
   [docs/device-portal.md](docs/device-portal.md).
-- Headless flags (`bench.flag`, `train.flag`, `diffuse.flag`, …) replace the
+- Headless flags (`bench.flag`, `diffuse.flag`, …) replace the
   UI process. The registry is in
   [docs/architecture.md](docs/architecture.md). The LAN server does not listen
   while one of those flags is active, because that process exits first.

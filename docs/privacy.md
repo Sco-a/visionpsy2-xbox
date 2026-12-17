@@ -22,8 +22,7 @@ Unless you choose otherwise, the following remain in the app sandbox
 
 - Downloaded model weights and configs
 - Chat history and conversation settings
-- Preference / feedback samples used for optional on-device personalization
-- Optional on-device training outputs (merged GGUF under the personalize flow)
+- Preference / feedback samples (Like/Dislike/Correct), capped at 8 MiB
 - App logs (`xllama.log`) written for debugging
 
 The maintainer does not receive these files automatically.
@@ -38,8 +37,8 @@ Outbound network use is limited to:
    Hugging Face model repositories.
 2. **Nothing else by default.** The optional LAN HTTP API (Developer Mode / research
    SKU only) speaks only on your local network when you turn it on; it is
-   **not** included in the reduced build (not published) and is unauthenticated —
-   use only on a trusted LAN.
+   **not** included in the reduced build (not published) and is unauthenticated
+   unless `LocalState\api-key.txt` is set — use only on a trusted LAN.
 
 Catalogue downloads are staged locally and, when the catalogue supplies an
 integrity pin, verified with SHA-256 before promotion. A local model is not

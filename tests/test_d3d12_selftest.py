@@ -416,7 +416,7 @@ esac
         rows = receipt("off")
         rows[-1]["date"] = "2028-02-29T23:59:59Z"
         self.assertEqual(verify(rows), len(rows))
-        for field, value in (("host", "xbox-series-x"), ("host", "unknown"), ("date", "NaN"),
+        for field, value in (("host", "xbox-360"), ("host", "unknown"), ("date", "NaN"),
                              ("date", "2026-02-29T10:00:00Z"), ("date", "2026-11-27T24:00:00Z"),
                              ("date", "2026-1-7T01:02:03Z"), ("date", "2026-11-27T01:02:03+00:00")):
             with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):

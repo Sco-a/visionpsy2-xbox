@@ -296,12 +296,15 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
     for row in reader:
         if None in row or any(not (row[k] or "").strip() for k in FIELDS):
             raise ValueError(f"line {reader.line_num}: incomplete or overlong row")
-        # The producer (uwp/inference-bridge.cpp) labels every run
-        # xbox-series-s: a fixed platform-family string, not the console model.
-        # The per-device bandwidth profile comes from --device
+        # The producer (uwp/inference-bridge.cpp) writes the operator's
+        # declaration from LocalState\d3d12-selftest-host.txt, or
+        # xbox-undeclared when none was made; older receipts say
+        # xbox-series-s because the label used to be hardcoded. The
+        # per-device bandwidth profile comes from --device
         # (bench/README.md, hardware declaration).
-        if row["host"] != "xbox-series-s":
-            raise ValueError(f"line {reader.line_num}: expected xbox-series-s host")
+        if row["host"] not in ("xbox-one-s", "xbox-one-x", "xbox-series-s",
+                               "xbox-series-x", "xbox-undeclared"):
+            raise ValueError(f"line {reader.line_num}: unexpected host {row['host']!r}")
         try:
             timestamp = datetime.strptime(row["date"], "%Y-%m-%dT%H:%M:%SZ")
         except ValueError as exc:

@@ -86,7 +86,6 @@ struct ManifestEntry {
     std::wstring hf_base_url;
     std::vector<ModelFile> files;
     // Optional GGUF LoRA relative to the model dir (llama.cpp only). Empty = none.
-    // Catalogue publish contract for fine-tuned adapters (training pillar Lane C).
     std::wstring lora;
     // Optional vision projector, relative to the model dir. Empty = look for a
     // files[] entry whose role is "mmproj". Kept separate from the LLM filename

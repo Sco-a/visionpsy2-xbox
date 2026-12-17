@@ -102,6 +102,8 @@ SmolLM2-1.7B: Apache-2.0. Author: HuggingFaceTB. Source: https://huggingface.co/
 
 Qwen3.5-0.8B: Apache-2.0. Author: Qwen (Alibaba Cloud). Source: https://huggingface.co/Qwen/Qwen3.5-0.8B. GGUF quantisation: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF. Redistributed unchanged by xllama; quantized by unsloth.
 
+VisionPsy2-490M: Apache-2.0. Author: qvac. Source: https://huggingface.co/qvac/VisionPsy2-490M-GGUF. Q4_K_M imat main model and Q8_0 vision projector, downloaded at runtime; not bundled with the app.
+
 ## Other
 
 CppWinRT NuGet projections and VCLibs are Microsoft redistributables required
