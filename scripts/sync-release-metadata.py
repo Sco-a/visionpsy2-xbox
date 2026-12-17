@@ -33,10 +33,12 @@ def main() -> int:
     description = str(release["description"])
     keywords = list(release["keywords"])
     creator = {
-        "name": f"{release['author_family']}, {release['author_given']}",
+        "name": str(release.get("author_name") or f"{release['author_family']}, {release['author_given']}"),
         "affiliation": "",
-        "orcid": str(release["author_orcid"]),
     }
+    orcid = str(release.get("author_orcid", "")).strip()
+    if orcid:
+        creator["orcid"] = orcid
 
     citation_path = ROOT / "CITATION.cff"
     citation = citation_path.read_text(encoding="utf-8")

@@ -138,8 +138,7 @@ Upstream research package that describes this codebase's origin (not a release
 DOI of this repository):
 
 <!-- XLLAMA_DOI_START -->
-
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22118437.svg)](https://doi.org/10.5281/zenodo.22118437)
+<!-- DOI badge will be added after the first Zenodo deposit. -->
 <!-- XLLAMA_DOI_END -->
 
 - [VisionPsy2-490M](https://huggingface.co/qvac/VisionPsy2-490M-GGUF)

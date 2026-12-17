@@ -1,26 +1,25 @@
 {
-  "title": "Consumer Game Consoles as Local AI Compute",
-  "description": "Engineering report and reproducibility package for LLM and diffusion inference on Xbox Series S in UWP Dev Mode.",
+  "title": "Pithos.VisionPsy: VisionPsy2-490M inference on Xbox One S",
+  "description": "Developer-Mode inference app for the VisionPsy2-490M vision-language model (Q4_K_M main model + Q8_0 vision projector) on Xbox One S via the D3D12 backend, with the Pithos frontend.",
   "upload_type": "software",
   "license": "MIT",
   "creators": [
     {
-      "name": "Mazza, Gianluca",
-      "affiliation": "",
-      "orcid": "0009-0005-1462-3019"
+      "name": "Sco",
+      "affiliation": ""
     }
   ],
   "keywords": [
     "local AI",
     "Xbox",
-    "LLM inference",
-    "diffusion",
+    "vision-language model",
+    "D3D12",
     "edge AI",
     "reproducibility"
   ],
   "related_identifiers": [
     {
-      "identifier": "https://github.com/gianlucamazza/xllama",
+      "identifier": "https://github.com/Sco-a/visionpsy2-xbox",
       "relation": "isSupplementTo",
       "scheme": "url"
     }
