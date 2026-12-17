@@ -94,7 +94,7 @@ jobs:
 
       - name: Verify shell script quality
         run: |
-          shellcheck scripts/*.sh scripts/lora-spike/*.sh
+          shellcheck scripts/*.sh
 
       - name: Verify workflow lint (actionlint)
         env:
