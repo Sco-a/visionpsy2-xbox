@@ -10,6 +10,23 @@
 
 // F01: the audit sent max_tokens -1, 1.5 and 2147483647 and got 200 for all three.
 
+TEST_CASE("http_host_is_local accepts only names that need no DNS") {
+    using xllama::http_host_is_local;
+    CHECK(http_host_is_local("")); // HTTP/1.0 or a script without Host
+    CHECK(http_host_is_local("192.168.0.102:11434"));
+    CHECK(http_host_is_local("10.0.0.1"));
+    CHECK(http_host_is_local("[::1]:11434"));
+    CHECK(http_host_is_local("[fe80::1]"));
+    CHECK(http_host_is_local("localhost:11434"));
+    CHECK(http_host_is_local("xboxone")); // single-label local name
+    CHECK(http_host_is_local("xboxone.local"));
+    CHECK_FALSE(http_host_is_local("evil.com"));
+    CHECK_FALSE(http_host_is_local("evil.com:11434"));
+    CHECK_FALSE(http_host_is_local("1.2.3.4.evil.com"));
+    CHECK_FALSE(http_host_is_local("[zz]"));
+    CHECK_FALSE(http_host_is_local(":11434"));
+}
+
 TEST_CASE("api key config fails closed on a present but unusable key file") {
     using xllama::api_key_allows;
     using xllama::make_api_key_config;

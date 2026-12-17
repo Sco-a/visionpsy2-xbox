@@ -196,6 +196,7 @@ struct HttpRequest {
     std::string path;
     std::string body;
     std::string authorization; // raw Authorization header value, for the Bearer gate
+    std::string host;          // raw Host header value, checked for DNS names
     // 0 = a complete, exactly framed request. Otherwise the 4xx to answer with
     // (parse_http_head's codes, 400 for a short body, 408 past a deadline).
     int status = 400;
@@ -263,6 +264,14 @@ HttpRequest read_request(StreamSocket const& socket) {
     const std::size_t head_bytes = std::min(head.body_start, data.size());
     req.authorization.assign(
         ::xllama::http_header_value(std::string_view(data.data(), head_bytes), "Authorization"));
+    req.host.assign(::xllama::http_header_value(std::string_view(data.data(), head_bytes), "Host"));
+    // A DNS name in Host could be a rebinding page that is same-origin with
+    // this server: refuse it from the head, before the body is read.
+    if (!::xllama::http_host_is_local(req.host)) {
+        req.status = 403;
+        req.error = "unexpected Host header";
+        return req;
+    }
 
     // Bearer gate before the body: a rejected peer must not hold a connection
     // slot while uploading up to 8 MiB. handle_connection answers the 401; its
@@ -3403,6 +3412,10 @@ ChatDispatchResult dispatch_chat(JsonObject const& root, const std::string& body
 void handle_connection(StreamSocket const& socket, uint64_t generation) {
     try {
         const HttpRequest req = read_request(socket);
+        if (req.status == 403) { // non-local Host name, rejected from the head
+            write_response(socket, "403 Forbidden", error_json(req.error));
+            return;
+        }
         if (req.status == 401) { // rejected from the head, the body was never read
             write_auth_required(socket);
             return;

@@ -55,6 +55,46 @@ inline std::string_view trim_http_space(std::string_view s) noexcept {
 
 // One header value from a complete HTTP head. Duplicated names return empty:
 // a proxy that injected a second Authorization must not widen access.
+// True when the Host header names this machine in a way a browser reaches
+// without DNS: an IP literal, localhost, a single-label name or an mDNS
+// *.local name. An absent Host (HTTP/1.0, scripts) is allowed. Any other name
+// is a DNS name, which a rebinding page can point here while staying
+// same-origin, so it is refused.
+inline bool http_host_is_local(std::string_view host) noexcept {
+    while (!host.empty() && (host.back() == ' ' || host.back() == '\t'))
+        host.remove_suffix(1);
+    while (!host.empty() && (host.front() == ' ' || host.front() == '\t'))
+        host.remove_prefix(1);
+    if (host.empty())
+        return true;
+    if (host.front() == '[') { // [IPv6] or [IPv6]:port
+        const std::size_t close = host.find(']');
+        if (close == std::string_view::npos || close == 1)
+            return false;
+        for (const char ch : host.substr(1, close - 1)) {
+            const bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                            (ch >= 'A' && ch <= 'F') || ch == ':' || ch == '.';
+            if (!ok)
+                return false;
+        }
+        return true;
+    }
+    const std::string_view name = host.substr(0, host.find(':'));
+    if (name.empty())
+        return false;
+    if (name == "localhost")
+        return true;
+    if (name.find('.') == std::string_view::npos)
+        return true; // single-label host name (NetBIOS/mDNS short name)
+    bool digits_only = true;
+    for (const char ch : name)
+        if (!((ch >= '0' && ch <= '9') || ch == '.'))
+            digits_only = false;
+    if (digits_only)
+        return true; // IPv4 literal (no DNS name can be all digits and dots)
+    return name.size() > 6 && name.substr(name.size() - 6) == ".local";
+}
+
 inline std::string_view http_header_value(std::string_view head, std::string_view name) noexcept {
     std::string_view value;
     bool seen = false;
