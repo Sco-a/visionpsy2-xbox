@@ -10,6 +10,18 @@
 
 // F01: the audit sent max_tokens -1, 1.5 and 2147483647 and got 200 for all three.
 
+TEST_CASE("route_is_public keeps only the UI, health and OPTIONS open") {
+    using xllama::route_is_public;
+    CHECK(route_is_public("OPTIONS", "/v1/chat/completions"));
+    CHECK(route_is_public("GET", "/"));
+    CHECK(route_is_public("GET", "/index.html"));
+    CHECK(route_is_public("GET", "/health"));
+    CHECK(route_is_public("GET", "/v1/health"));
+    CHECK_FALSE(route_is_public("GET", "/v1/models"));
+    CHECK_FALSE(route_is_public("POST", "/v1/chat/completions"));
+    CHECK_FALSE(route_is_public("POST", "/health"));
+}
+
 TEST_CASE("http_host_is_local accepts only names that need no DNS") {
     using xllama::http_host_is_local;
     CHECK(http_host_is_local("")); // HTTP/1.0 or a script without Host

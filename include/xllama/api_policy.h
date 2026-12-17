@@ -60,6 +60,18 @@ inline std::string_view trim_http_space(std::string_view s) noexcept {
 // *.local name. An absent Host (HTTP/1.0, scripts) is allowed. Any other name
 // is a DNS name, which a rebinding page can point here while staying
 // same-origin, so it is refused.
+// Routes served without a Bearer credential: the embedded UI, the health
+// probe and the OPTIONS preflight. Everything else is fail-closed when an API
+// key file exists. read_request uses it to answer the 401 before the body;
+// handle_connection dispatches the same three routes early and must be kept in
+// sync with this predicate.
+inline bool route_is_public(std::string_view method, std::string_view path) {
+    if (method == "OPTIONS")
+        return true;
+    return method == "GET" &&
+           (path == "/" || path == "/index.html" || path == "/health" || path == "/v1/health");
+}
+
 inline bool http_host_is_local(std::string_view host) noexcept {
     while (!host.empty() && (host.back() == ' ' || host.back() == '\t'))
         host.remove_suffix(1);
