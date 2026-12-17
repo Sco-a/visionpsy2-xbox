@@ -261,6 +261,9 @@ EXTRA = MINISTRAL | PREFILL | {
     # copy is bit-exact like get_rows_q6_k (tolerance 0 below). Optional like
     # the other rows: receipts without the PSO stay valid.
     ("get_rows_q4_k", 65536, 1024, 6),
+    # GET_ROWS F32 reading rows from the D3D12 KV buffer (H86: the LM
+    # cache_r/cache_s islands). Bit-exact like the other get_rows rows.
+    ("get_rows_kv", 2048, 1024, 6),
 }
 
 

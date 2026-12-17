@@ -197,6 +197,7 @@ struct KnobSnapshot {
     bool async_submit = true;
     int async_ring = 1;
     bool gpu_argmax = false;
+    bool get_rows_kv = true;
     bool valid = false;
 };
 
@@ -276,6 +277,7 @@ void log_knob_snapshot(bool enabled) {
         cur.async_submit = eff.async_submit;
         cur.async_ring = eff.async_ring;
         cur.gpu_argmax = eff.gpu_argmax;
+        cur.get_rows_kv = eff.get_rows_kv;
     } else {
         cur.elem_mask = snap_elem_mask();
         cur.rope_yarn = snap_flag_empty_on("d3d12-rope-yarn.txt");
@@ -292,6 +294,7 @@ void log_knob_snapshot(bool enabled) {
         cur.backend_profile = snap_flag("d3d12-backend-profile.txt");
         cur.async_submit = !snap_exact_zero("d3d12-async-submit.txt");
         cur.gpu_argmax = snap_flag("d3d12-gpu-argmax.txt");
+        cur.get_rows_kv = !snap_exact_zero("d3d12-getrows-kv.txt");
     }
     cur.valid = true;
 
@@ -334,6 +337,7 @@ void log_knob_snapshot(bool enabled) {
         add_diff("async_submit", b01(prev.async_submit), b01(cur.async_submit));
         add_diff("async_ring", std::to_string(prev.async_ring), std::to_string(cur.async_ring));
         add_diff("gpu_argmax", b01(prev.gpu_argmax), b01(cur.gpu_argmax));
+        add_diff("get_rows_kv", b01(prev.get_rows_kv), b01(cur.get_rows_kv));
         if (diff.empty())
             diff = "none";
     }
@@ -371,6 +375,8 @@ void log_knob_snapshot(bool enabled) {
     line += std::to_string(cur.async_ring);
     line += " gpu_argmax=";
     line += b01(cur.gpu_argmax);
+    line += " get_rows_kv=";
+    line += b01(cur.get_rows_kv);
     line += " applied=";
     line += applied ? "1" : "0";
     line += " diff=";

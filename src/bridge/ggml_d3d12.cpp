@@ -1615,6 +1615,10 @@ struct Gpu {
     // froze it); now a backend field so the per-request refresh can flip it.
     // The buffer and PSO are created lazily under mu on first use either way.
     bool gpu_argmax = false;
+    // d3d12-getrows-kv.txt opt-out: GET_ROWS may read rows from the D3D12 KV
+    // buffer (recurrent cache state) instead of only host/Weights heaps.
+    // Tier-S: re-read per request by the knob refresh.
+    bool get_rows_kv = true;
     std::uint8_t* staging_ptr = nullptr;
     std::uint8_t* readback_ptr = nullptr;
     // Collector mirror of slots[cur_slot] q8 activations (CPU-written,
@@ -3451,6 +3455,7 @@ bool init_gpu(Gpu& g) {
     g.profile = d3d12_flag_enabled(read_local_text("d3d12-backend-profile.txt"));
     g.fence_spin = !d3d12_flag_enabled(read_local_text("d3d12-fence-event.txt"));
     g.gpu_argmax = d3d12_flag_enabled(read_local_text("d3d12-gpu-argmax.txt"));
+    g.get_rows_kv = !knob_opt_out("d3d12-getrows-kv.txt");
     log_output(std::string("[xllama] d3d12: backend_profile=") + (g.profile ? "1" : "0") +
                " fence_spin=" + (g.fence_spin ? "1" : "0") +
                " fence_timeout_ms=" + std::to_string(g.fence_timeout_ms) +
@@ -7262,8 +7267,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         // mmproj tensors live in the default host buffer (see the Q8_0/F16
         // vision gate); the F32X kernels bind them as a root SRV.
-        GGML_ASSERT(w->buffer && (w->buffer->buft == &kWeightsBuft ||
-                                  (g.vision && w->buffer->buft == &kHostBuft)));
+        GGML_ASSERT(
+            w->buffer &&
+            (w->buffer->buft == &kWeightsBuft || (g.vision && w->buffer->buft == &kHostBuft) ||
+             (node->op == GGML_OP_GET_ROWS && g.get_rows_kv && w->buffer->buft == &kKvBuft)));
         GGML_ASSERT(x->buffer && ggml_backend_buffer_is_host(x->buffer));
         GGML_ASSERT(node->buffer && is_ours(node->buffer->buft));
         if (ggml_nelements(node) == 0)
@@ -7477,6 +7484,7 @@ bool ggml_d3d12_refresh_knobs_for_request(D3d12RequestKnobs* out) {
     const std::string c_profile = read_local_text("d3d12-backend-profile.txt");
     const std::string c_async = read_local_text("d3d12-async-submit.txt");
     const std::string c_argmax = read_local_text("d3d12-gpu-argmax.txt");
+    const std::string c_grkv = read_local_text("d3d12-getrows-kv.txt");
 
     const auto r_elem = d3d12_refresh_elem_mask(std::string_view(c_elem));
     const auto r_yarn = d3d12_refresh_default_on_flag(std::string_view(c_yarn));
@@ -7493,6 +7501,7 @@ bool ggml_d3d12_refresh_knobs_for_request(D3d12RequestKnobs* out) {
     const auto r_profile = d3d12_refresh_opt_in_flag(std::string_view(c_profile));
     const auto r_async = d3d12_refresh_default_on_flag(std::string_view(c_async));
     const auto r_argmax = d3d12_refresh_opt_in_flag(std::string_view(c_argmax));
+    const auto r_grkv = d3d12_refresh_default_on_flag(std::string_view(c_grkv));
 
     std::lock_guard<std::mutex> lock(g.mu);
     const auto put = [](const char* file, const auto& resolved, auto& field) {
@@ -7522,6 +7531,7 @@ bool ggml_d3d12_refresh_knobs_for_request(D3d12RequestKnobs* out) {
     put("d3d12-dispatch-timing.txt", r_dtiming, g.dispatch_timing);
     put("d3d12-backend-profile.txt", r_profile, g.profile);
     put("d3d12-gpu-argmax.txt", r_argmax, g.gpu_argmax);
+    put("d3d12-getrows-kv.txt", r_grkv, g.get_rows_kv);
     // async_submit mirrors the init failure line: a slot 1 without a command
     // list at boot disables async for the process lifetime.
     if (r_async) {
@@ -7552,6 +7562,7 @@ bool ggml_d3d12_refresh_knobs_for_request(D3d12RequestKnobs* out) {
         out->async_submit = g.async_submit;
         out->async_ring = g.async_ring;
         out->gpu_argmax = g.gpu_argmax;
+        out->get_rows_kv = g.get_rows_kv;
         out->valid = true;
     }
     return true;
@@ -7786,8 +7797,15 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const ggml_tensor* w = op->src[0];
         const ggml_tensor* ids = op->src[1];
         if (w->type == GGML_TYPE_F32) {
-            return gpu().get_rows_f32_ready && w->buffer &&
-                   ggml_backend_buffer_is_host(w->buffer) && ids->buffer &&
+            // The F32 row kernel binds w as a root SRV by VA, so any of our
+            // heaps works; the KV-buffer read (recurrent cache state) is the
+            // one the LM needs and is opt-out (tier-S knob). Ordering is the
+            // submit-time contract: a UAV barrier precedes the dispatch when
+            // an earlier op wrote w in this list, and the ring's boundary
+            // barrier covers the previous list; ids are staged on the CPU.
+            const bool w_host = w->buffer && ggml_backend_buffer_is_host(w->buffer);
+            const bool w_kv = w->buffer && w->buffer->buft == &kKvBuft && gpu().get_rows_kv;
+            return gpu().get_rows_f32_ready && w->buffer && (w_host || w_kv) && ids->buffer &&
                    ggml_backend_buffer_is_host(ids->buffer) && ids->type == GGML_TYPE_I32 &&
                    ids->ne[0] >= 0 && ids->ne[0] <= kD3d12MaxGroups && ids->ne[1] == 1 &&
                    ids->ne[2] == 1 && ids->ne[3] == 1 && op->type == GGML_TYPE_F32 &&
@@ -8762,9 +8780,12 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
 // weight (the VisionPsy2 tied token_embd, H30): the GPU must equal ggml's
 // dequantizer bit for bit, as the host emulation does.
 D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k,
-                                   ggml_type type = GGML_TYPE_Q6_K) {
+                                   ggml_type type = GGML_TYPE_Q6_K,
+                                   ggml_backend_buffer_type_t wbuft = nullptr) {
     D3d12SelftestRow row;
-    row.type = type == GGML_TYPE_Q4_K ? "get_rows_q4_k" : "get_rows_q6_k";
+    row.type = type == GGML_TYPE_Q4_K           ? "get_rows_q4_k"
+               : type == GGML_TYPE_F32 && wbuft ? "get_rows_kv"
+                                                : "get_rows_q6_k";
     row.n = n;
     row.k = k;
     const std::int32_t ids_v[] = {0, 1, n / 2 + 1, n - 1, 7, n / 3};
@@ -8779,7 +8800,8 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k,
     ggml_context* ctx_g = ggml_init(ip);
     ggml_tensor* w = ggml_new_tensor_2d(ctx_w, type, k, n);
     ggml_tensor* ids = ggml_new_tensor_1d(ctx_i, GGML_TYPE_I32, n_ids);
-    ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, &kWeightsBuft);
+    ggml_backend_buffer_t wbuf =
+        ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, wbuft ? wbuft : &kWeightsBuft);
     ggml_backend_buffer_t ibuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_i, &kHostBuft);
     ggml_gallocr_t galloc = nullptr;
     auto cleanup = [&] {
@@ -8804,7 +8826,10 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k,
     for (float& v : wf)
         v = uni(rng);
     std::vector<std::uint8_t> q(ggml_nbytes(w));
-    ggml_quantize_chunk(type, wf.data(), q.data(), 0, n, k, nullptr);
+    if (type == GGML_TYPE_F32)
+        std::memcpy(q.data(), wf.data(), q.size()); // raw F32 rows, no quantize
+    else
+        ggml_quantize_chunk(type, wf.data(), q.data(), 0, n, k, nullptr);
     ggml_backend_tensor_set(w, q.data(), 0, q.size());
     ggml_backend_tensor_set(ids, ids_v, 0, sizeof(ids_v));
 
@@ -12692,6 +12717,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (include("get_rows")) {
         out->push_back(run_get_rows_case(backend, 151936, 2048)); // Coder-3B tied token_embd
         out->push_back(run_get_rows_case(backend, 65536, 1024));  // LFM2.5-350M
+    }
+    if (gpu().get_rows_f32_ready && include("get_rows_kv", 2048, 1024, 6)) {
+        // F32 rows read from the D3D12 KV buffer (recurrent cache state):
+        // the LM cache_r/cache_s GET_ROWS that used to be CPU islands.
+        out->push_back(run_get_rows_case(backend, 2048, 1024, GGML_TYPE_F32, &kKvBuft));
     }
     if (gpu().get_rows_q4k_ready && (include("get_rows") || include("get_rows_q4_k"))) {
         // VisionPsy2 tied token_embd (H30): Q4_K at the real K=1024; n reuses
