@@ -2,7 +2,8 @@
 
 ## Current product state
 
-The current Developer Mode release is **1.11.2.x**. Its package uses the
+The current Developer Mode package is **1.12.1.x** (manifest version; release
+notes for 1.12 are still pending). Its package uses the
 `Pithos.Xbox` identity. It targets the Xbox One S; upstream Series S/X
 results are historical context in the
 [positioning guide](docs/positioning.md#series-x).
@@ -74,8 +75,6 @@ a gamepad UI and an opt-in LAN integration surface. The
    [#646](https://github.com/gianlucamazza/xllama/issues/646). Keep
    [DirectML routing](docs/uwp-constraints.md#5-directml-works-on-gpu-headless-but-loses-to-cpu-on-small-models)
    policy changes tied to the measured workload and the product decision.
-   Widening the on-device training filter also remains blocked on runtime
-   support. See the [training architecture](docs/training-architecture.md).
 
 ## Hardware-aware performance engineering
 

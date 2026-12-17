@@ -49,7 +49,7 @@ class ModelsTsv(unittest.TestCase):
         self.assertTrue(validated, 'no validated model: --download-model has no default')
         # The first validated row is also the UI first-launch default
         # (DefaultChatModelId); pinning it here keeps the two in lockstep.
-        self.assertEqual(validated[0], 'ministral-3-3b-reasoning-2512-q4km')
+        self.assertEqual(validated[0], 'visionpsy2-490m')
 
     def test_companions_follow_their_base(self):
         seen = set()

@@ -97,7 +97,6 @@ Developer Mode installs.
 | LAN OpenAI endpoint                    | Remove (code + capability + Settings)                                                |
 | Headless `bench.flag` / operator flags | Remove or strip                                                                      |
 | USB model path + `removableStorage`    | Remove                                                                               |
-| On-device training (Lane B)            | Allowed behind advanced UI if privacy-local; optional v1 cut                         |
 | In-app model download                  | Keep (`internetClient` + licence matrix)                                             |
 | Stable Diffusion                       | Removed in this fork; the images endpoint answers `501` and text-only is the product |
 | Patched ORT/GenAI in-package           | Removed with the ORT lane; no vendor patch lifecycle remains in this fork            |

@@ -30,18 +30,15 @@ intentional deployment.
 
 ## Run-scoped log evidence
 
-The UI and training harnesses share `scripts/console-run-log.sh`. Each attempt
+The console harnesses share `scripts/console-run-log.sh`. Each attempt
 invalidates the preceding run's snapshot, including attempts that fail to stop
 the app. Stops use the checked, package-encoding helper in `deploy.sh`. Before
 launch they snapshot `xllama.log` after stopping the app. The harnesses **never
 delete this log**: a delayed unlink can race the new process (#347). Only a
 successful download or HTTP 404 establishes the baseline. Verdicts read only
 new bytes beginning at one complete, exact `App::App()` entry for UI gates.
-The device-training gate explicitly selects the exact `train.flag detected ->
-headless device training (Lane B)` entry, because headless dispatch precedes
-the XAML constructor. Neither mode accepts the other mode as a fallback. An old partial
-line may precede that append boundary; historical bytes never complete a new
-marker or enter the extracted output.
+An old partial line may precede that append boundary; historical bytes never
+complete a new marker or enter the extracted output.
 
 A missing or ambiguous new launch, failed download, or truncated/replaced
 baseline fails closed. WDP file sizes, timestamps and successful DELETEs are
@@ -200,9 +197,9 @@ n_ctx` — rather than the answer's length, which keeps the verdict independent
   5), matched by package family from the installed PFN (or
   `XLLAMA_PACKAGE_FAMILY`); it is not a peak;
 - **API** — separate LAN gate (`scripts/validate-api.sh`):
-  `spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|train|compat|all` (chat, context budget,
+  `spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all` (chat, context budget,
   client-side tool proposals per [ADR 0004](adr/0004-tool-proposals.md),
-  embeddings, pull, #118 preference/training-status probes). `admission` waits
+  embeddings, pull, #118 preference probe). `admission` waits
   for the first SSE data chunk of a long streamed reply, then requires 503 on
   a concurrent chat. `disconnect` measures cancellation of a closed stream and
   `compat` checks the native Ollama routes; `all` runs neither. Not wired into
@@ -272,11 +269,9 @@ Run an individual gate while debugging:
 ./scripts/validate-console.sh thinkdone
 ./scripts/validate-console.sh genroom
 ./scripts/validate-console.sh taesd
-./scripts/validate-api.sh all          # spike + discovery + chat + stream + admission + embed + budget + tools + framing + prefs + train + pull
+./scripts/validate-api.sh all          # spike + discovery + chat + stream + admission + embed + budget + tools + framing + prefs + pull
 ./scripts/validate-api.sh disconnect   # closed stream releases the session (not in all)
 ./scripts/validate-api.sh compat       # native Ollama routes, num_ctx, keep_alive (not in all)
-./scripts/validate-console-training.sh rate   # preference UI path
-./scripts/validate-console-training.sh rate-stale   # negative control (F04)
 ```
 
 ### Ollama residency with the console app
@@ -300,15 +295,7 @@ app's side needs the pad, on the same build
    turn did not reload the model (`xllama.log` has no new load), and after the
    minute the model is still resident.
 
-Training gates count only what the current run created: new chat ids for
-`serve`, exactly one new `like` carrying the run id for `rate`, and a fresh
-`result.json` for `device-train`. Each chat gate pins its starting settings
-(system prompt, greedy sampling) and restores `settings.json` afterwards; a
-failed upload (the portal answers a full disk with 500) stops the gate. `serve`
-removes the model and manifest override it uploaded and puts back any
-LocalState `manifest.json` the user had, on success and failure alike. The
-`serve-stale` and `rate-stale` modes make the current run fail while history
-holds successes, and pass only when the gate reports that failure. Set
+Set
 `XLLAMA_EXPECTED_PFN` to refuse a different installed package before any
 upload.
 
@@ -538,8 +525,7 @@ a fork do not satisfy it.
    ./scripts/validate-api.sh all
    ```
 
-   Follow the affected training gates above if training is in the candidate's
-   scope. Test default chat, model switching, CPU and supported GPU routing,
+   Test default chat, model switching, CPU and supported GPU routing,
    load/reload, generated output, cancellation and GUI/API compute overlap.
    A failed or unavailable gate is FAIL/BLOCKED, never a successful partial suite.
 

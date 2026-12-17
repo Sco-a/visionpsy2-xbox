@@ -378,7 +378,6 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             int idle_streak = 0;
             auto flags_idle = [this]() {
                 return !m_is_running.load() && !m_diffuse_running.load() &&
-                       !m_train_running.load() &&
                        !::xllama::session_hub().preloading.load(std::memory_order_acquire);
             };
             while (std::chrono::steady_clock::now() < deadline) {
@@ -464,39 +463,6 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             if (!saved)
                 throw std::runtime_error("action " + std::to_string(i) + " rate: " + rate_err);
             log_output("[autopilot] rate label=" + label + " appended preference sample\n");
-        } else if (a.op == "start_train") {
-            // Phase 11 (#116): in-process personalize; non-blocking start, then wait.
-            if (!not_running() || m_train_running.load())
-                throw std::runtime_error("action " + std::to_string(i) + " start_train: busy");
-            ApDispatchSync([this]() { StartPersonalizeTrain(); });
-            if (!m_train_running.load()) {
-                // StartPersonalizeTrain failed preflight synchronously on UI thread.
-                const std::string done = ::xllama::read_local_text("training\\result.done");
-                throw std::runtime_error("action " + std::to_string(i) +
-                                         " start_train: did not start (preflight)");
-            }
-            auto t = a.timeout.count() > 0 ? a.timeout : std::chrono::seconds{7200};
-            if (!ApWaitAtomic(m_train_running, false, t)) {
-                m_train_abort.store(true);
-                ApWaitAtomic(m_train_running, false, kGrace);
-                throw std::runtime_error("action " + std::to_string(i) + " start_train: timeout");
-            }
-            const std::string done = ::xllama::read_local_text("training\\result.done");
-            if (::xllama::parse_train_result_done(done) != "ok")
-                throw std::runtime_error("action " + std::to_string(i) +
-                                         " start_train: result.done=" + done);
-        } else if (a.op == "train_status") {
-            const std::string done = ::xllama::read_local_text("training\\result.done");
-            const std::string prog = ::xllama::read_local_text("training\\progress.json");
-            const std::string state = m_train_running.load()
-                                          ? "running"
-                                          : (::xllama::parse_train_result_done(done).empty()
-                                                 ? "idle"
-                                                 : ::xllama::parse_train_result_done(done));
-            ::xllama::write_local_text("autopilot-train-status.txt",
-                                       "state=" + state + "\nresult_done=" + done +
-                                           "\nprogress=" + prog + "\n");
-            log_output("[autopilot] train_status state=" + state + "\n");
         } else if (a.op == "mark") {
             if (!not_running())
                 throw std::runtime_error("action " + std::to_string(i) + " mark: busy");

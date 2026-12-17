@@ -31,6 +31,12 @@ closed (no consumer); then §A1 `lfm25-230m` shipped as the floor tier and
 `gemma3-270m`'s H9 measured (2026-08-10), §A3 H2 MoE FAIL (2026-07-30), §D
 per-arch `can_shift` (2026-07-29), §A2 phase14 (2026-07-27).
 
+## Product model (this repository)
+
+| Catalogue id      | Status     | n_ctx | Role | Notes                                                                                                                                                                                                                                                                      |
+| ----------------- | ---------- | ----- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `visionpsy2-490m` | `shipping` | 4096  | chat | VisionPsy2-490M Q4_K_M + Q8_0 mmproj (Apache-2.0, [qvac/VisionPsy2-490M-GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF)). First validated row of `models.tsv`, so it is the first-launch default. Kernel selftest receipt: `bench/results/vpsy2-selftest-s11.csv`. |
+
 ## How to read the columns
 
 | Column              | Meaning                                                                                                  |

@@ -103,7 +103,6 @@ void MainPageController::RefreshDebugDashboard() {
     in.live_tokens = m_live_tokens;
     in.gui_generating = m_is_running.load();
     in.gui_diffusing = m_diffuse_running.load();
-    in.gui_training = m_train_running.load();
 
     const auto snap = ::xllama::compose_debug_dashboard(in);
     m_debugDashboardText.Text(::xllama::utf8_to_wstring(::xllama::format_debug_dashboard(snap)));

@@ -56,8 +56,6 @@ add_executable(xllama-tests
     test_model_write.cpp
     test_logit_parity.cpp
     test_tensor_capture.cpp
-    test_training.cpp
-    test_device_train.cpp
     test_json_utils.cpp
     test_app_settings.cpp
     test_model_sampling.cpp
@@ -66,7 +64,6 @@ add_executable(xllama-tests
     test_context_shift.cpp
     test_memory_admission.cpp
     test_granite_hybrid_snapshot.cpp
-    test_personalize.cpp
     test_api_config.cpp
     test_api_activity.cpp
     test_api_discovery.cpp

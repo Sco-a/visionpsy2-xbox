@@ -37,7 +37,7 @@
 #             2 = tests failed; 3 = clone/patch/setup failed.
 set -uo pipefail
 
-REPO_URL="${REPO_URL:-https://github.com/Sco-a/xllama.git}"
+REPO_URL="${REPO_URL:-https://github.com/Sco-a/visionpsy2-xbox.git}"
 BRANCH="${BRANCH:-feat/ones-gpu-vision-cols2}"
 WORKDIR="${WORKDIR:-/work/xllama}"
 BUILD_PRESET="${BUILD_PRESET:-linux-test}"

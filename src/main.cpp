@@ -6,9 +6,6 @@
 #include "xllama/inference.h"
 #include "xllama/platform.h"
 #include "xllama/session.h"
-#ifdef XLLAMA_DEVICE_TRAIN
-    #include "xllama/device_train.h"
-#endif
 #ifdef XLLAMA_BUILD_PROBES
     #include "xllama/diskbw.h"
     #include "xllama/gpubw.h"
@@ -16,10 +13,6 @@
     #include "xllama/gpustep.h"
     #include "xllama/membw.h"
     #include "xllama/ramceil.h"
-#endif
-#include "xllama/training.h"
-#ifdef XLLAMA_DEVICE_TRAIN
-    #include "xllama/device_train.h"
 #endif
 
 #include <cmath>
@@ -34,20 +27,6 @@ int main(int argc, char** argv) {
     params.echo_stdout = true; // interactive CLI streams pieces as they decode
     if (!xllama::parse_cli_args(argc, argv, params))
         return 1;
-
-    // --training-capabilities: RE-backed matrix (no model).
-    if (params.run_training_capabilities) {
-        const xllama::TrainingCapabilityInfo* caps = nullptr;
-        const size_t n = xllama::training_capabilities(&caps);
-        std::printf("xllama training capabilities (see docs/training-architecture.md)\n");
-        std::printf("%-32s %-10s %-12s %s\n", "name", "available", "status", "reason");
-        for (size_t i = 0; i < n; ++i) {
-            const auto& c = caps[i];
-            std::printf("%-32s %-10s %-12s %s\n", c.name, c.available ? "yes" : "no", c.status,
-                        c.reason);
-        }
-        return 0;
-    }
 
     // --embed: embedding smoke test (load model, embed inputs, report metrics).
     if (params.run_embed) {
@@ -129,72 +108,6 @@ int main(int argc, char** argv) {
         } else {
             return 1;
         }
-    }
-
-    // --validate-train-job: training pillar — parse + validate job JSON only.
-    if (params.run_validate_train_job) {
-        xllama::TrainingJob job;
-        std::string err;
-        if (!xllama::load_training_job_file(params.train_job_path, job, &err)) {
-            std::fprintf(stderr, "validate-train-job FAIL: %s\n", err.c_str());
-            return 1;
-        }
-        std::printf("validate-train-job PASS: %s\n",
-                    xllama::format_training_job_summary(job).c_str());
-        return 0;
-    }
-
-    // --train-job: partial_ft runs in-process (Lane B engine); lora_peft
-    // shells out to the host exploration runner (PEFT + merge + eval).
-    if (params.run_train_job) {
-        xllama::TrainingJob job;
-        std::string err;
-        if (!xllama::load_training_job_file(params.train_job_path, job, &err)) {
-            std::fprintf(stderr, "train-job validate FAIL: %s\n", err.c_str());
-            return 1;
-        }
-#ifdef XLLAMA_DEVICE_TRAIN
-        if (job.method == xllama::TrainMethod::PartialFt) {
-            std::fprintf(stderr, "train-job: %s\n",
-                         xllama::format_training_job_summary(job).c_str());
-            xllama::DeviceTrainCallbacks cb;
-            cb.on_status = [](const std::string& line) {
-                std::fprintf(stderr, "train-job: %s\n", line.c_str());
-            };
-            const xllama::TrainingResult r = xllama::run_device_train_job(job, cb);
-            if (!r.success) {
-                std::fprintf(stderr, "train-job FAIL: %s\n", r.error_msg.c_str());
-                return 1;
-            }
-            std::printf("train-job PASS: merged=%s last_loss=%.4f wall=%.1fs peak_ws=%zuMB\n",
-                        r.merged_gguf_path.c_str(), r.last_loss, r.wall_seconds, r.peak_ws_mb);
-            return 0;
-        }
-#endif
-        const char* runner = std::getenv("XLLAMA_TRAIN_RUNNER");
-        if (!runner || runner[0] == '\0') {
-            std::fprintf(stderr, "train-job: no host runner available (training/host/run_job.sh "
-                                 "was removed with\nthe training tree); set XLLAMA_TRAIN_RUNNER "
-                                 "to a runner script.\n");
-            return 1;
-        }
-        // Quote the job path for the shell: it arrives via argv.
-        std::string quoted;
-        for (char c : params.train_job_path) {
-            if (c == '\'')
-                quoted += "'\\''";
-            else
-                quoted += c;
-        }
-        std::string cmd = std::string(runner) + " '" + quoted + "'";
-        std::fprintf(stderr, "train-job: %s\n", xllama::format_training_job_summary(job).c_str());
-        std::fprintf(stderr, "train-job: exec %s\n", cmd.c_str());
-        const int rc = std::system(cmd.c_str());
-        if (rc != 0) {
-            std::fprintf(stderr, "train-job FAIL: runner exit %d\n", rc);
-            return rc == -1 ? 1 : (rc >> 8);
-        }
-        return 0;
     }
 
 #ifdef XLLAMA_BUILD_PROBES

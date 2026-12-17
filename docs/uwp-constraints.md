@@ -962,43 +962,8 @@ structure predicts neither materially beats 8.8 tok/s); see `ROADMAP.md`
 the historical Phase 3.5 / Phase 5 evidence in `CHANGELOG.md` and
 `bench/results/`.
 
-## 13. Training and adapters (RE inventory)
+## 13. Training and adapters
 
-> Cross-link: full training pillar SSOT is
-> [`training-architecture.md`](training-architecture.md). This section records
-> **platform facts** only (what the Xbox UWP stack can and cannot do).
-
-**NuGet pins are inference-only.** `uwp/packages.config` ships
-`Microsoft.ML.OnnxRuntime.DirectML` 1.24.4 and
-`Microsoft.ML.OnnxRuntimeGenAI.DirectML` 0.14.1 — not an ORT **Training**
-package. Those pins provide no ORT train loop. The llamacpp/unified variants
-instead link the separate ggml-opt partial-FT engine (Lane B, gates PASS); it
-does not turn ORT GenAI into a training runtime.
-
-**ORT GenAI adapters ≠ training.** `strings` on the pinned
-`onnxruntime-genai.dll` exposes `OgaCreateAdapters` / `OgaLoadAdapter` /
-`OgaSetActiveAdapter` (inference-time adapter load) and the diagnostic
-`No adapter is available for DML`. GenAI does not expose a gradient/train API
-on this pin. DML adapter load is blocked; CPU-only adapter load is unproven in
-xllama.
-
-**llama.cpp** provides `llama_adapter_lora_*` for **runtime LoRA load** (forward)
-and a separate WIP `llama-finetune` example that cites multi-ten-GB class memory
-for small FP32 models — not a practical Series S path.
-
-**Memory.** GPU budget remains **3801 MB** (§5/§7). Host PEFT on SmolLM2-360M
-(r=8) trains ~1.64 M params — adapter state is PEFT-sized (tens of MB), so the
-binding constraint for ORT ODT is **missing software**, not only VRAM for
-LoRA-class adapters. Full fine-tune of catalogue models remains out of budget;
-the ggml-opt Lane B experiment limits training to a supported last-block subset.
-
-**AppContainer.** A train engine must be **app-local, signed, linked at build
-time** (§3); Lane B follows that rule. No Python PEFT inside the sandbox.
-Writable artefacts only under LocalState (§2).
-
-**Architecture gate.** `training_device_supported(Device)` is compile-time true
-only when `XLLAMA_DEVICE_TRAIN` is present (llamacpp/unified builds). The
-`DeviceGgmlPartialFt` capability is **available** (host + console marker gates
-PASS 2026-07-20: peak working set 1195 MiB, marker reproduced on the Series S);
-ORT-only builds reject device jobs and still emit a failing
-`training/result.done` marker instead of hanging the harness.
+The training pillar was removed from this product; the app has no train engine.
+Runtime LoRA adapter load remains an inference feature. Historical platform
+notes stay in git history and in the upstream xllama repository.

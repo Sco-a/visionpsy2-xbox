@@ -13,15 +13,10 @@ START = re.compile(
 )
 
 
-TRAIN_START = re.compile(
-    rb"(?m)^\[xllama\] train\.flag detected -> headless device training \(Lane B\)\r?\n"
-)
-
-
 D3D12_START = re.compile(
     rb"(?m)^\[xllama\] d3d12be\.flag detected -> headless d3d12 backend selftest\r?\n"
 )
-LAUNCH_MARKERS = {"app": START, "train": TRAIN_START, "d3d12": D3D12_START}
+LAUNCH_MARKERS = {"app": START, "d3d12": D3D12_START}
 
 
 def scope_log(before: bytes, after: bytes, mode: str = "app") -> bytes:

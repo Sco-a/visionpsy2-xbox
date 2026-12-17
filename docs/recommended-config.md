@@ -1,6 +1,7 @@
 # Recommended configurations (Xbox One S, this fork)
 
-Fork settings for the Xbox One S: Ministral 3 3B is the default model and
+Fork settings for the Xbox One S: VisionPsy2-490M is the default model
+(Q4_K_M main LM, ~0.24 GB, plus a ~0.11 GB Q8_0 vision projector) and
 inference is llama.cpp only (no ORT/DirectML package). Upstream Series
 S measurements quoted below are historical where they conflict with this.
 Every workload verdict is **measured** unless marked "host-only" or
@@ -35,7 +36,8 @@ GGUF prefill ~62%). On Linux, `XLLAMA_NATIVE_OPT=ON` opts into host-tuned
 
 ## Chat models
 
-The decode figures below are rough guidance; the authoritative, disambiguated
+The decode figures below are upstream xllama Series S measurements, historical
+in this fork and not VisionPsy2-490M numbers; the authoritative, disambiguated
 tables are in [benchmarks.md](benchmarks.md) (the perf SSOT).
 
 | Use case                     | Catalogue `name`           | Backend                   | Measured decode                                                                                                                                                                                                                                                                                                                |
@@ -117,17 +119,18 @@ Defaults live in code (`DefaultChatModelId` = first validated `models.tsv`
 row); `bench/configs/settings-modern.json` is an upstream Series S config
 and does not apply to this fork.
 
-| Key                    | Recommended                          | Notes                                                         |
-| ---------------------- | ------------------------------------ | ------------------------------------------------------------- |
-| `model`                | `ministral-3-3b-reasoning-2512-q4km` | First-launch default (first validated `models.tsv` row)       |
-| `kv_reuse`             | `true`                               | GGUF turn-2 prefill reuse (upstream GGUF measured)            |
-| `routing`              | `0` (CPU)                            | No DML text asset in this fork; chat always runs the CPU GGUF |
-| `gpu_model`            | `(unused)`                           | No DirectML asset ships or downloads in this fork             |
-| `sampling.temperature` | `0.8`                                | UI default                                                    |
-| `sampling.n_predict`   | `512`                                | UI default                                                    |
+| Key                    | Recommended       | Notes                                                         |
+| ---------------------- | ----------------- | ------------------------------------------------------------- |
+| `model`                | `visionpsy2-490m` | First-launch default (first validated `models.tsv` row)       |
+| `kv_reuse`             | `true`            | GGUF turn-2 prefill reuse (upstream GGUF measured)            |
+| `routing`              | `0` (CPU)         | No DML text asset in this fork; chat always runs the CPU GGUF |
+| `gpu_model`            | `(unused)`        | No DirectML asset ships or downloads in this fork             |
+| `sampling.temperature` | `0.8`             | UI default                                                    |
+| `sampling.n_predict`   | `512`             | UI default                                                    |
 
 Factory defaults are in code: `DefaultChatModelId()` returns the first
-validated `models.tsv` row (`ministral-3-3b-reasoning-2512-q4km`). The
+validated `models.tsv` row (`visionpsy2-490m`, Q4_K_M ~0.24 GB plus its
+~0.11 GB vision projector). The
 upstream `settings-modern.json` defaults (`lfm25-350m`, ORT assets) do
 not apply to this fork.
 
@@ -191,14 +194,15 @@ ctest --test-dir build/linux-test --output-on-failure
 | GPU pool ~768 MB                    | **3801 MB** (Game designation)                            |
 | Developer Mode disk ~2.5 GB cap     | Raised to **90 GB** (Dev Home)                            |
 | Diffusion needs headless (887A0036) | Conflict is **ORT GenAI** only; plain ORT DML in-proc OK  |
-| MSIX bundles model                  | **~19 MB** MSIX; catalogue download                       |
+| MSIX bundles model                  | **~5 MB** MSIX (no model inside); catalogue download      |
 | `intra_op_num_threads: 8`           | Collapses BOTH decode (~10 tok/s) and prefill (~87) — §5f |
 
 ## Validation checklist
 
 1. Deploy the default **`xllama-appx`** CI artifact (unified, llama.cpp only; version is `Major.Minor.Build` from `uwp/AppxManifest.xml` with the **Revision** auto-stamped from the CI run number — see `CHANGELOG.md`).
-   ⚠️ **Coming from ≤1.4.x**: 1.5.0.0 changed the package identity
-   (`VenereLabs.xllama` → `GianlucaMazza.xllama`) — it installs as a NEW app,
+   ⚠️ **Coming from an upstream xllama build**: the package identity differs
+   (`Pithos.Xbox` here; upstream xllama used `GianlucaMazza.xllama`, and older
+   releases `VenereLabs.xllama`) — it installs as a NEW app,
    LocalState does not carry over, and the old app should be uninstalled
    (see [install-release.md](./install-release.md)). Launch the new app once
    before provisioning (LocalState does not exist until first launch —

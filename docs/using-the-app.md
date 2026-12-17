@@ -10,7 +10,8 @@ inference stack (games and assistants), not this chat surface — see
 ## First launch — model download
 
 The MSIX ships no model (~5 MB). On first launch the app downloads the default
-chat model (**Ministral 3B Reasoning 2512 Q4_K_M**, ~2.15 GB) from the runtime
+chat model (**VisionPsy2-490M Q4_K_M**, ~0.24 GB plus a ~0.11 GB vision
+projector) from the runtime
 catalogue (`models.tsv`) with a progress bar, writes it to
 `LocalState\models\`, and opens
 the chat.
@@ -68,8 +69,9 @@ once; the choice is stored with the conversation and appended to
 The catalogue is not one model in several sizes. Three kinds behave differently
 in ways you will notice, and the picker does not explain them:
 
-- **Chat** (the default, Ministral 3B Reasoning 2512 Q4_K_M, ~2.15 GB) — an
-  8192-token context. This is what a first launch gives you. Other catalogue
+- **Chat** (the default, VisionPsy2-490M Q4_K_M, ~0.24 GB plus its vision
+  projector) — a 4096-token context. This is what a first launch gives you.
+  Other catalogue
   models (coding tiers, embeddings, smaller GGUFs) are in `models.tsv`.
 - **Coding** (`qwen25-coder-1.5b`, with `qwen25-coder-0.5b` as the fast tier)
   — the same UI, but the session opens a **4096-token** context, because the
@@ -122,21 +124,9 @@ chat`. On a coding session that ceiling is 4096 tokens, roughly 13 KB of dense
   (`models.tsv` at the repository root; see
   [model-selection.md](./model-selection.md)). Selecting an entry with a
   download URL fetches it on the spot; entries without one expect USB or
-  Device Portal provisioning. After a successful on-device personalize train
-  (below), a **Personalized (from your feedback)** entry (`personalized`)
-  appears — a GGUF merged from your preference samples.
+  Device Portal provisioning.
   The read-only **Runtime LoRA** line shows the selected entry's adapter and
   scale, or `none`; adapter configuration remains part of the catalogue manifest.
-- **Personalize** — status line shows how many **usable** preference samples
-  are in `LocalState\training\samples.jsonl` (Like/Correct count; Dislike is
-  stored but not used for training) and which base GGUF will be used. The
-  secondary dialog button **Train on my feedback** runs an in-process last-block
-  partial fine-tune (Lane B), shows epoch/loss on the status bar, then switches
-  the model picker to `personalized` when done. Requires a base GGUF:
-  `LocalState\training\base-f16.gguf` (operator upload, same as the device-train
-  harness) or a provisioned SmolLM2 GGUF in the catalogue. Cancel requests a
-  cooperative abort between epochs. Details:
-  [training-architecture.md §11](./training-architecture.md).
 - **Sampling** — Temperature, Top-p, Top-k, Repetition penalty, Max new tokens.
   Each of the first four shows the value a reply uses and where it comes from:
   _default_, _model's value_ (the selected model's catalogue entry), or _your

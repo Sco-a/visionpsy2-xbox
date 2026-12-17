@@ -1,8 +1,8 @@
 # LAN HTTP endpoint (OpenAI and Ollama)
 
 **Status:** v1 — spike + chat (streaming via SSE on request), native Ollama text
-generation (NDJSON) + UI parity surface (#118: preferences, training status,
-images). Opt-in, **default OFF**. Developer Mode / LAN research only.
+generation (NDJSON) + UI parity surface (#118: preferences, images).
+Opt-in, **default OFF**. Developer Mode / LAN research only.
 Not for public inbound.
 
 xllama can expose its inference core (`xllama::Session`) as an HTTP endpoint on the local
@@ -48,7 +48,7 @@ branch on through `/health`:
 A failed native Ollama stream ends with an error line and no `done:true`
 (`chat_terminal_frames`, `include/xllama/sse.h`, #677, #678).
 
-[v1.7.0.0 API contract](https://github.com/gianlucamazza/xllama/blob/v1.7.0.0/docs/api-endpoint.md) ·
+[v1.7.0.0 API contract (upstream xllama)](https://github.com/gianlucamazza/xllama/blob/v1.7.0.0/docs/api-endpoint.md) ·
 [v1.8.0 release notes](releases/v1.8.0.md) ·
 [v1.11.0 release notes](releases/v1.11.0.md)
 
@@ -204,7 +204,6 @@ failed` line with the cause. `malformed request body` (400) means only that a
 | `POST`    | `/api/embeddings`        | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                          |
 | `POST`    | `/v1/embeddings`         | OpenAI embeddings shape; `encoding_format` accepts `float` or `base64`.                                                                                                      |
 | `POST`    | `/v1/preferences`        | Append a preference sample (`label` + `messages[]`) to `training/samples.jsonl` — same contract as the UI rate op (#118).                                                    |
-| `GET`     | `/v1/training/status`    | `result.done` / `progress.json` / last personalized `result.json` + usable sample count (#118).                                                                              |
 | `POST`    | `/v1/images/generations` | Image generation: not available in this build. The body is validated, then the endpoint answers `501`.                                                                       |
 | `OPTIONS` | _any_                    | CORS preflight (`204` + `Allow-Methods/Headers`) for browser clients.                                                                                                        |
 
@@ -227,7 +226,6 @@ to branch on (`include/xllama/api_discovery.h`):
     "vision": true,
     "pull": true,
     "preferences": true,
-    "training_status": true,
     "reasoning_content": true,
     "reasoning_tokens": true,
     "cached_tokens": true,
@@ -516,7 +514,7 @@ changes it on a model with `reasoning_control: false` is 400 with
 `code: "reasoning_control_unsupported"` and `param` naming the field: a model
 that always reasons (its template has no off switch) cannot be turned off, and
 a model without a thinking path cannot be turned on. All of this is checked
-before compute admission. The Ministral 3 Reasoning is thinking-only: `"none"`
+before compute admission. The catalogue's Ministral 3 Reasoning is thinking-only: `"none"`
 is 400, while `"low"`, `"medium"`, `"high"` and a token count cap its thinking.
 
 The effective value is what both paths render: plain chat takes the
@@ -1059,20 +1057,6 @@ curl -s http://<ip-xbox>:11434/v1/preferences \
 `label` ∈ `like|dislike|correction|implicit`. For `correction`, optional
 `preferred_assistant` string. Invalid label or empty messages → `400`.
 
-### Training status (`GET /v1/training/status`)
-
-Read-only snapshot of on-device train progress (headless or in-app):
-
-```bash
-curl -s http://<ip-xbox>:11434/v1/training/status
-# → {"state":"idle"|"running"|"ok"|"fail","usable_samples":N, ...}
-```
-
-Optional fields: `result_done`, `progress` (object from
-`training/progress.json`), `result` (parsed
-`training/out/personalized/result.json` when present). Does **not** start a
-job — use Settings / autopilot `start_train` for that.
-
 ### Images (`POST /v1/images/generations`)
 
 Not available in this build: there is no diffusion backend and no
@@ -1092,7 +1076,7 @@ inline would hide the permit from every later LAN request until the current
 reply ends. Compute requests first acquire the process-wide RAII permit in
 [ADR 0008](adr/0008-process-compute-admission.md), then acquire
 `session_hub().mtx` with `try_lock`: a request arriving while another request,
-GUI turn, image generation, or device training is active gets **HTTP 503**
+GUI turn or image generation is active gets **HTTP 503**
 `{"error":{"message":"busy"}}` for OpenAI-compatible routes and
 `{"error":"busy"}` for native Ollama generation and embedding routes. The slot covers the
 whole process, including a streamed `/v1/chat/completions` reply (the permit
@@ -1132,10 +1116,10 @@ curl -sS -o /tmp/xllama-gui-busy.json -w '%{http_code}\n' \
 
 ## Validation
 
-See `scripts/validate-api.sh` (`spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|train|compat|all`; `all` runs every mode except `disconnect` and `compat`). Run it **from another host on the LAN**,
+See `scripts/validate-api.sh` (`spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all`; `all` runs every mode except `disconnect` and `compat`). Run it **from another host on the LAN**,
 not from a client on the console itself — cross-device inbound needs no loopback exemption,
 but a same-host localhost client would (`CheckNetIsolation`). Spike gate first (`GET /` → 200
-proves the bind survives the Series S firewall/PLM), then chat / prefs / train as needed. `discovery` checks the `/health` and `/v1/models` fields and, when `/health` reports `capabilities.catalog`, the `/api/catalog` shape: every entry's fields, `sampling` with a `source` per field on chat entries, and each `installed` id present in `/v1/models`. `tools` checks the tool-proposal contract:
+proves the bind survives the Series S firewall/PLM), then chat / prefs as needed. `discovery` checks the `/health` and `/v1/models` fields and, when `/health` reports `capabilities.catalog`, the `/api/catalog` shape: every entry's fields, `sampling` with a `source` per field on chat entries, and each `installed` id present in `/v1/models`. `tools` checks the tool-proposal contract:
 a named `tool_choice` returns a `get_weather` call with JSON arguments, a `tool`
 result is answered, `tools` + `functions` is `400`, `tool_choice: "none"`
 stays plain chat, and an oversized `tools` array is `400` with the

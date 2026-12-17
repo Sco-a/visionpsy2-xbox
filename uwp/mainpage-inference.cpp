@@ -197,7 +197,7 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     bool base_is_gguf = false;
     {
         // Cached: this runs on the UI thread on every turn, and the manifest
-        // JSON only changes on a personalized-model publish (which invalidates).
+        // JSON only changes on a catalogue mutation (which invalidates).
         const auto& manifest = CachedManifest();
         const auto* e = ::xllama::FindManifestEntry(manifest, m_model_filename);
         base_is_gguf = e && e->kind == L"gguf";
@@ -726,18 +726,12 @@ void MainPageController::OnCancelClick(IInspectable const&, RoutedEventArgs cons
     // Which job this targets is policy, and it lives in cancel_policy.h where
     // the host tests can reach it — the combination that shipped broken (image
     // running, generic flag also set) is not reproducible from this file.
-    // m_is_running is the generic flag: SetRunning() is called by all three
-    // jobs, so it is passed last and the specific flags decide.
-    switch (::xllama::cancel_target(m_diffuse_running.load(), m_train_running.load(),
-                                    m_is_running.load())) {
+    // m_is_running is the generic flag: SetRunning() is called by both jobs,
+    // so it is passed last and the specific flags decide.
+    switch (::xllama::cancel_target(m_diffuse_running.load(), m_is_running.load())) {
     case ::xllama::CancelTarget::Image:
         ::xllama::write_local_text("diffuse-cancel.flag", "cancel");
         SetStatus(L"Cancelling image...");
-        m_cancelButton.IsEnabled(false);
-        return;
-    case ::xllama::CancelTarget::Training:
-        m_train_abort.store(true);
-        SetStatus(L"Cancelling training (between epochs)...");
         m_cancelButton.IsEnabled(false);
         return;
     case ::xllama::CancelTarget::Text:

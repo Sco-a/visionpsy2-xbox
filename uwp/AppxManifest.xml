@@ -24,7 +24,7 @@
 
   <Properties>
     <DisplayName>Pithos</DisplayName>
-    <PublisherDisplayName>Gianluca Mazza</PublisherDisplayName>
+    <PublisherDisplayName>Pithos</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -49,7 +49,7 @@
     <Application Id="xllama" Executable="xllama.exe" EntryPoint="xllama.App">
       <uap:VisualElements
         DisplayName="Pithos"
-        Description="Ministral 3 inference on Xbox One with the Pithos frontend"
+        Description="VisionPsy2-490M inference on Xbox One with the Pithos frontend"
         BackgroundColor="#0E1116"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

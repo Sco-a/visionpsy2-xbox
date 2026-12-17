@@ -899,7 +899,8 @@ std::wstring url_file_name(const std::string& url) {
 // models.tsv rows as manifest entries: one GGUF per row, ID.mmproj rows
 // attached to their base model as a vision projector under mmproj/. The
 // catalogue carries download data only, so the session defaults (D3D12 layers,
-// context, sampling) for the Ministral models this fork targets live here.
+// context, sampling) for the product model and the other catalogue models live
+// here.
 // A projector already shipped inside the MSIX is referenced, not scheduled for
 // download: resolve_mmproj_path falls back to InstalledPath and the LocalState
 // budget must not pay twice for the same file.
@@ -918,7 +919,10 @@ std::vector<ManifestEntry> entries_from_catalog(const ModelCatalog& cat,
             e.display = utf8_to_wstring(row.description.empty() ? row.id : row.description);
             e.kind = L"gguf";
             e.hf_base_url = url_base(row.url);
-            if (row.id.rfind("ministral-", 0) == 0) {
+            if (row.id == "visionpsy2-490m") {
+                e.gpu_layers = 99;
+                e.n_ctx = 4096;
+            } else if (row.id.rfind("ministral-", 0) == 0) {
                 e.gpu_layers = 99;
                 e.n_ctx = 2048;
                 e.sampling.temperature = 0.15f;
@@ -1085,7 +1089,7 @@ SessionParams CatalogueSessionParams(const std::string& model) {
 
 std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_local_override) {
     // 1. Bundled catalogue (base). models.tsv is the catalogue of this fork
-    // (Pithos frontend, Ministral on Xbox One); manifest.json stays as the
+    // (Pithos frontend, VisionPsy2 on Xbox One); manifest.json stays as the
     // legacy fallback for builds that do not ship the TSV.
     auto pkg = winrt::Windows::ApplicationModel::Package::Current();
     const std::wstring installed_path(pkg.InstalledPath().c_str());
@@ -1162,23 +1166,20 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     // (the old SmolLM2 ONNX entry named a backend this fork does not build).
     log_output("[manifest] WARNING: no catalogue found, using built-in fallback\n");
     ManifestEntry e;
-    e.name = L"ministral-3-3b-reasoning-2512-q4km";
-    e.display = L"Ministral 3 3B Reasoning 2512 (Q4_K_M GGUF D3D12)";
+    e.name = L"visionpsy2-490m";
+    e.display = L"VisionPsy2 490M Q4_K_M (GGUF D3D12)";
     e.kind = L"gguf";
-    e.hf_base_url =
-        L"https://huggingface.co/unsloth/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main";
+    e.hf_base_url = L"https://huggingface.co/qvac/VisionPsy2-490M-GGUF/resolve/main";
     e.gpu_layers = 99;
-    e.n_ctx = 2048;
-    e.sampling.temperature = 0.15f;
-    e.sampling.top_p = 0.95f;
-    e.mmproj = L"mmproj\\mmproj-Q8_0.gguf";
+    e.n_ctx = 4096;
+    e.mmproj = L"mmproj\\VisionPsy2-490M-q8.gguf";
     e.files = {
-        {L"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", L"", 2'146'496'256,
-         L"a2648395d533b6d1408667d00e0b778f3823f3f3179ba371f89355f2e957e42e", L""},
-        {L"mmproj\\mmproj-Q8_0.gguf",
-         L"https://huggingface.co/ggml-org/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main/"
-         L"mmproj-Ministral-3-3B-Reasoning-2512-Q8_0.gguf",
-         448'285'088, L"f0e34ffcc888dfe1d05d6615426d6a5674b27d2e55a4043a1ec3964febaae0f7",
+        {L"VisionPsy2-490M-q4_k_m-imat.gguf", L"", 244'321'248,
+         L"4a4e4740e1867d54acaa0d1a2eb189c08e30e1a63a29ee93cd4e0da9116595be", L""},
+        {L"mmproj\\VisionPsy2-490M-q8.gguf",
+         L"https://huggingface.co/qvac/VisionPsy2-490M-GGUF/resolve/main/"
+         L"mmproj-VisionPsy2-490M-q8.gguf",
+         113'564'288, L"fc5ef34ef2f6d5f87aa6876f678db20d1c49c2eaa3cd59a9e860309a4870a622",
          L"mmproj"},
     };
     return {e};

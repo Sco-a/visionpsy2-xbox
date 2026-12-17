@@ -512,46 +512,6 @@ TOPS ≈ 2 × parameters × prefill tok/s, against the int8 dot-product peak
 - This compares efficiency; it is not a ranking or a first-of-its-kind claim
   ([positioning.md](positioning.md)).
 
-## On-device training (Lane B) — host + console, gates PASS
-
-First measured numbers for the in-process ggml-opt partial-FT engine
-(`partial_ft`, docs/training-architecture.md §10). Raw:
-`bench/results/phase10-devtrain.csv`. Workload: SmolLM2-360M f16 base, last-block
-filter (5 tensors upcast, **9.22 M trainable params**), `n_ctx_train` 256,
-6 windows/epoch (1 536 train tokens/epoch), AdamW, f32 KV cache, CPU only.
-
-| Stage                                       | Measured (host, i7-1165G7 4c/8t) |
-| ------------------------------------------- | -------------------------------: |
-| prepare (selective f32 upcast, 720 MB GGUF) |                             66 s |
-| train epoch (fwd+bwd, 1 536 tok)            |                        ~24.8 min |
-| train throughput                            |                   **~1.0 tok/s** |
-| peak working set (VmHWM)                    |                    **1 082 MiB** |
-| loss epoch 1 → 2                            |                    1.542 → 1.063 |
-
-Interpretation:
-
-- **Memory is not the constraint**: 1 082 MiB peak vs the 3 GB spike ceiling
-  (§13) — consistent with base f16 (~700 MB) + f32 subset/grads/AdamW
-  (~150 MB) + activations/compute (~230 MB). `n_ctx_train` is the pressure
-  knob if larger filters land.
-- **Time is**: fwd+bwd is much slower than decode-only inference. Note the host
-  epoch time above (~24.8 min) was the **thermally throttled** run
-  (`background.slice`, 1 core); the **Series S console is far faster** —
-  measured **~44–55 s/epoch** (8× Zen 2, not throttled). The earlier
-  "expect tens of minutes on console" guess was wrong: the console beats the
-  capped laptop by ~30×.
-- **Console gate (2026-07-20, MSIX 1.4.0.595): PASS.** 8 epochs, wall **446 s**
-  total (prepare + train + export + merge + evaluate), peak working set
-  **1195 MiB** (< 3 GB ceiling), marker `XLLAMA-LORA-OK.` reproduced. Recipe:
-  LR **2e-4**, short marker target, evaluate at the **epoch-8 convergence
-  point** — the last-block FT has no LR decay, so the marker flickers OFF past
-  epoch 8 (more epochs is not safer). Raw:
-  `bench/results/phase10-console-devtrain-result.json`.
-
-Reproduce (host): `./build/linux-test/bin/xllama-cli --train-job
-training/jobs/smollm2-360m-marker-partialft.json`. Console:
-`./scripts/validate-console-training.sh device-train`.
-
 ## Reproducing
 
 ### Latest Series S capture (2026-08-26)

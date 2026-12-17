@@ -5,7 +5,7 @@
 > quality score, or a tok/s number.
 >
 > Product training lanes A/B/C stay in
-> [training-architecture.md](training-architecture.md). Module map:
+> [training-architecture.md (upstream)](https://github.com/gianlucamazza/xllama/blob/main/docs/training-architecture.md). Module map:
 > [architecture.md](architecture.md). Checklist:
 > [`../ROADMAP.md`](../ROADMAP.md) (FloppyLM experimentation).
 
@@ -88,14 +88,14 @@ scientific-quality claim, and they are not on `main`.
 
 These bounds belonged to the draft. They are not a live engine in this tree:
 
-| Limit                             | Meaning                                                                                                           |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **≤16M parameters**               | Tiny GPT class. Not a 350M–3B catalogue model and not Lane B on those sizes.                                      |
-| **CPU only**                      | The rejected draft was a shared host + UWP CPU graph. No GPU / DirectML FloppyLM training here.                   |
-| **8-hour cumulative wall budget** | Experimental compute budget across the campaign, not a per-run SLA and not a speed claim.                         |
-| **No Python in the MSIX**         | Host preparation may use an independent reference; a console path must not require Python/PyTorch.                |
-| **Closed here**                   | Linux checks on #301 are not a merge, not a release, and not Xbox validation in this repository.                  |
-| **Not a shipped lane**            | Lanes A/B/C in [training-architecture.md](training-architecture.md) are unchanged. No FloppyLM runtime on `main`. |
+| Limit                             | Meaning                                                                                                                                                                             |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **≤16M parameters**               | Tiny GPT class. Not a 350M–3B catalogue model and not Lane B on those sizes.                                                                                                        |
+| **CPU only**                      | The rejected draft was a shared host + UWP CPU graph. No GPU / DirectML FloppyLM training here.                                                                                     |
+| **8-hour cumulative wall budget** | Experimental compute budget across the campaign, not a per-run SLA and not a speed claim.                                                                                           |
+| **No Python in the MSIX**         | Host preparation may use an independent reference; a console path must not require Python/PyTorch.                                                                                  |
+| **Closed here**                   | Linux checks on #301 are not a merge, not a release, and not Xbox validation in this repository.                                                                                    |
+| **Not a shipped lane**            | Lanes A/B/C in [training-architecture.md (upstream)](https://github.com/gianlucamazza/xllama/blob/main/docs/training-architecture.md) are unchanged. No FloppyLM runtime on `main`. |
 
 Non-goals (same honesty as the training pillar): no pretraining of
 catalogue SLMs on Xbox, no Python/PyTorch inside the package, no quality
@@ -118,7 +118,7 @@ A/B/C. It does not keep a FloppyLM engine.
 | This repository (`main`) | This page and the ROADMAP checklist. No FloppyLM runtime.                                                                                                                       |
 
 For accepted-on-`main` training contracts, stay on
-[training-architecture.md](training-architecture.md).
+[training-architecture.md (upstream)](https://github.com/gianlucamazza/xllama/blob/main/docs/training-architecture.md).
 
 ## Peer context (historical orientation only)
 
@@ -139,7 +139,7 @@ them here is orientation only.
 
 - Closed draft, history only: [PR #301](https://github.com/gianlucamazza/xllama/pull/301)
 - Boundary: [floppylm ADR 0012](https://github.com/gianlucamazza/floppylm/blob/main/docs/adr/0012-repo-boundaries.md)
-- Training pillar (shipped lanes A/B/C): [training-architecture.md](training-architecture.md)
+- Training pillar (shipped lanes A/B/C): [training-architecture.md (upstream)](https://github.com/gianlucamazza/xllama/blob/main/docs/training-architecture.md)
 - Training ops: `../training/README.md` (upstream)
 - Platform ceilings: [uwp-constraints.md](uwp-constraints.md) §13
 - Product intent: [positioning.md](positioning.md)

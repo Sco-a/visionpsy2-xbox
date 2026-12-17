@@ -53,8 +53,6 @@
          #ifdef XLLAMA_USE_ORT, so re-enabling is a one-line change. -->
     <XllamaOrtDefine></XllamaOrtDefine>
     <XllamaLlamaDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_USE_LLAMA=1;</XllamaLlamaDefine>
-    <!-- Lane B in-process training rides on the llama.cpp backend (ggml-opt). -->
-    <XllamaDeviceTrainDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_DEVICE_TRAIN=1;</XllamaDeviceTrainDefine>
     <!-- libmtmd lives in llama-common-uwp.vcxproj, built only for these two
          backends. The ort lane leaves the macro absent: vision_session.cpp
          then compiles its stub implementation. -->
@@ -137,7 +135,6 @@
         XLLAMA_UWP=1;
         $(XllamaOrtDefine)
         $(XllamaLlamaDefine)
-        $(XllamaDeviceTrainDefine)
         $(XllamaMtmdDefine)
         $(XllamaPithosDefine)
         $(XllamaStoreSkuDefine)
@@ -406,11 +403,8 @@
     <ClCompile Include="..\src\bridge\tool_request.cpp" />
     <ClCompile Include="..\src\bridge\tool_template.cpp" />
     <ClCompile Include="..\src\bridge\tool_transcript.cpp" />
-    <ClCompile Include="..\src\bridge\training.cpp" />
-    <ClCompile Include="..\src\bridge\device_train.cpp" />
     <ClCompile Include="..\src\bridge\preference_capture.cpp" />
     <ClCompile Include="..\src\bridge\capture_probe.cpp" />
-    <ClCompile Include="..\src\bridge\personalize.cpp" />
     <ClCompile Include="..\src\bridge\autopilot.cpp" />
     <!-- cli.cpp uses POSIX getopt — Linux only, excluded from UWP target -->
     <!-- Stub when XLLAMA_USE_MTMD is absent (ort), real mtmd path for llamacpp/unified. -->
@@ -434,7 +428,6 @@
     <ClCompile Include="mainpage-image.cpp" />
     <ClCompile Include="mainpage-inference.cpp" />
     <ClCompile Include="mainpage-model.cpp" />
-    <ClCompile Include="mainpage-personalize.cpp" />
     <ClCompile Include="mainpage-settings.cpp" />
     <!-- C2 TV view, behind LocalState\pithos-tv.flag (default off). Both files
          landed and the request (50-CODE/c2-vcxproj-request.md) asks for plain

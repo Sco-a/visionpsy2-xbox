@@ -1,6 +1,6 @@
 # xllama core library
 
-The xllama core is a C++ library for running large language models and diffusion models on Xbox Series S consoles, Linux, and Windows. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester. It provides a unified C++ interface for inference, training, and preference capture across backends.
+The xllama core is a C++ library for running large language models and diffusion models on Xbox Series S consoles, Linux, and Windows. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester. It provides a unified C++ interface for inference and preference capture across backends.
 
 ## Architecture
 
@@ -14,12 +14,12 @@ The xllama core is a C++ library for running large language models and diffusion
 │       │              │                               │
 │       │          KvStore / PromptFit                │
 │       │                                              │
-│  ┌────┴────┬────────┴───────┬────────┬────────┐    │
-│  │Inference│   Training     │Personal│Pref.   │    │
-│  │  Params │     Job        │  ize   │ Capture│    │
-│  └────┬────┴────────┬───────┴────────┴────────┘    │
-│       │             │                               │
-│  InferenceResult  DeviceTrainProgress               │
+│  ┌────┴────┬────────────────┐                       │
+│  │Inference│   Pref.        │                       │
+│  │  Params │   Capture      │                       │
+│  └────┬────┴────────────────┘                       │
+│       │                                             │
+│  InferenceResult                                    │
 └─────────────────────────────────────────────────────┘
 ```
 
@@ -72,7 +72,6 @@ Linux CMake consumers link the `xllama` target. Its usage requirements include C
 | Option                | Default | Description                                                                 |
 | --------------------- | ------- | --------------------------------------------------------------------------- |
 | `XLLAMA_BUILD_PROBES` | `ON`    | Build benchmarking probes (membw, diskbw, gpubw, gpugemv, gpustep, ramceil) |
-| `XLLAMA_DEVICE_TRAIN` | `OFF`   | Enable on-device training engine                                            |
 
 ### Build Presets
 
@@ -106,7 +105,6 @@ Key test files:
 
 - `tests/test_routing_policy.cpp` — routing policy, token estimation, KV reuse gates
 - `tests/test_sampling.cpp` — sampling config agreement between surfaces
-- `tests/test_personalize.cpp` — personalization helpers
 - `tests/test_speculative.cpp` — prompt-lookup speculative decoding
 
 ## Model Support

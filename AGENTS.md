@@ -1,13 +1,13 @@
 # AGENTS.md
 
-Agent guide for xllama. Human overview is [README.md](README.md). Facts have
+Agent guide for VisionPsy2 on Xbox. Human overview is [README.md](README.md). Facts have
 one home — [docs/README.md](docs/README.md) — so link those documents instead
 of copying tables, tok/s figures, or constraint numbers into a second place.
 
 ## Project overview
 
 This fork serves the Pithos chat frontend (imported in `uwp/web/`) on top of
-part of the xllama D3D12 backend, adapted for Ministral 3 on the Xbox One S
+part of the xllama D3D12 backend, adapted for VisionPsy2-490M on the Xbox One S
 (Developer Mode), with a Linux host CLI for tests.
 The shared core is C++17 under
 `include/xllama/` (WinRT-free, host-testable) and `src/bridge/`. Two front
@@ -173,9 +173,7 @@ source ~/.config/xllama/xbox-env
 # gates: routing|settings|gguf|longchat|kvsnap|coderpaste|thinkcut|thinkdone|genroom|taesd|store|cleanup|all
 # (all excludes store, a separate SKU; cleanup removes the gates' temporary chats)
 ./scripts/validate-console.sh <gate|all>
-# modes: serve|rate|serve-stale|rate-stale|lora-rt|device-train|all
-./scripts/validate-console-training.sh <mode>
-./scripts/validate-api.sh <spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|train|compat|all>
+./scripts/validate-api.sh <spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all>
 ```
 
 ## Code style
@@ -320,7 +318,8 @@ source ~/.config/xllama/xbox-env
 
 No model ships in the MSIX (CI fails the build if a model file appears in
 the package). First launch downloads the default chat model from
-`models.tsv` (Ministral 3B Reasoning Q4_K_M, about 2.15 GB).
+`models.tsv` (VisionPsy2-490M Q4_K_M, about 0.24 GB, plus its 0.11 GB vision
+projector).
 Platform limits live in [docs/uwp-constraints.md](docs/uwp-constraints.md).
 
 ## Versioning

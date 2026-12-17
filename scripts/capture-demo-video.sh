@@ -180,12 +180,6 @@ echo "==> script: ${DEMO_SCRIPT}"
 missing=()
 while IFS= read -r model; do
 	[[ -z "$model" ]] && continue
-	# `personalized` is produced by the script's start_train action, not a
-	# catalogue GGUF. Its output is validated by autopilot-done and the marker
-	# sequence after training completes.
-	if [[ "$model" == personalized ]]; then
-		continue
-	fi
 	model_file=$(jq -r --arg m "$model" \
 		'.models[] | select(.name == $m) | .files[] | select(.filename | endswith(".gguf") or endswith("model.onnx")) | .filename' \
 		"${REPO_ROOT}/uwp/models/manifest.json" | head -n1)
@@ -205,16 +199,6 @@ while IFS= read -r model; do
 	[[ "$code" == "200" || "$code" == "206" ]] || missing+=("$model")
 done < <(jq -r '[.actions[] | select(.op == "set_model") | .name] | unique[]' "$DEMO_SCRIPT")
 
-if jq -e '[.actions[] | select(.op == "start_train")] | length > 0' "$DEMO_SCRIPT" >/dev/null; then
-	TRAINING_EP="${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=%5CLocalState%5Ctraining"
-	training_code=$(curl "${CURL_AUTH[@]}" --connect-timeout 5 --max-time 20 --range 0-0 -o /dev/null -w "%{http_code}" \
-		"${TRAINING_EP}&filename=base-f16.gguf" 2>/dev/null || echo "000")
-	if [[ "$training_code" != "200" && "$training_code" != "206" ]]; then
-		echo "Error: showcase training requires LocalState/training/base-f16.gguf" >&2
-		echo "  Provision the F16 base model before running this showcase." >&2
-		exit 1
-	fi
-fi
 if jq -e '[.actions[] | select(.op == "generate_image")] | length > 0' "$DEMO_SCRIPT" >/dev/null; then
 	DIFFUSION_EP="${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=%5CLocalState%5Cmodels%5Csd-turbo-fp16%5Cunet"
 	diffusion_code=$(curl "${CURL_AUTH[@]}" --connect-timeout 5 --max-time 20 --range 0-0 -o /dev/null -w "%{http_code}" \

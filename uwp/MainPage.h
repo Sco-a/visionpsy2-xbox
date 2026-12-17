@@ -148,11 +148,6 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void StartApiPanel();
     void RefreshApiPanel();
     #endif
-    // Phase 11 (#116): in-app personalization — train on samples.jsonl, publish
-    // merged.gguf as catalogue entry "personalized".
-    void StartPersonalizeTrain();
-    bool PublishPersonalizedModel(const std::string& merged_gguf_path, std::string* err = nullptr);
-    std::string ResolvePersonalizeBase() const; // LocalState-relative path or empty
     // Image generation UX: currently reports unavailable (no diffusion
     // backend in this fork); kept as the entry point for a future backend.
     winrt::fire_and_forget ShowImageDialog();
@@ -246,8 +241,8 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
 
     // Model-catalogue cache: LoadModelManifest re-reads and parses JSON from
     // disk, and StartInference needed it on the UI thread for every turn.
-    // Invalidated on catalogue mutation (personalized-model publish); slow
-    // paths that mutate keep calling LoadModelManifest directly.
+    // Invalidated on catalogue mutation; slow paths that mutate keep calling
+    // LoadModelManifest directly.
     const std::vector<::xllama::ManifestEntry>& CachedManifest() const;
     void InvalidateManifestCache() {
         m_manifest_cached = false;
@@ -303,7 +298,6 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     std::atomic<bool> m_abort{false};
     std::atomic<bool> m_is_running{false};
     std::atomic<bool> m_diffuse_running{false};
-    std::atomic<bool> m_train_running{false};
     // A ContentDialog is on screen. XAML allows exactly one, and opening a
     // second throws inside a fire_and_forget — whose unhandled_exception()
     // calls std::terminate(). That is a silent process death with no
@@ -311,7 +305,6 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // autopilot checks this and refuses with a readable error instead.
     std::atomic<bool> m_pane_open{false};
     winrt::Windows::UI::Xaml::Controls::ContentDialog m_ap_dialog{nullptr};
-    std::atomic<bool> m_train_abort{false};
     // Set once EnsureModelAsync lands a usable chat model (any source); the
     // autopilot driver gates its first action on this.
     std::atomic<bool> m_model_ready{false};

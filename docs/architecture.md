@@ -1,6 +1,7 @@
 # Architecture
 
-Current component and data-flow map for xllama. This is the **SSOT for how the
+Current component and data-flow map for this repository (a fork of xllama;
+product VisionPsy2-490M, package `Pithos.Xbox`). This is the **SSOT for how the
 system is put together** (module boundaries, backend dispatch, provisioning). It
 complements the frozen [technical-report.md](technical-report.md) (a v1.0 narrative
 snapshot), the perf SSOT [benchmarks.md](benchmarks.md), and the AppContainer
@@ -148,7 +149,9 @@ rules and kernel emulation also build on Linux).
 
 ## Inference backends and runtime dispatch
 
-Two text backends, selected by build variant **and** per model at runtime:
+Upstream had two text backends, selected by build variant **and** per model at
+runtime. This fork ships llama.cpp only (`XLLAMA_USE_ORT` is never defined), so
+the ORT GenAI lane below is upstream history:
 
 - **ORT GenAI / DirectML** (`XLLAMA_USE_ORT`) — `OrtSession` in `src/bridge/session.cpp`.
   Runs ONNX GenAI models (`kind: "ort-genai"`); CPU int4 decode + DirectML fp16
@@ -179,16 +182,16 @@ Two text backends, selected by build variant **and** per model at runtime:
   - Design, gates and per-model verdict:
     [gguf-gpu-decode.md](gguf-gpu-decode.md).
 
-`build-uwp.ps1 -Backend ort|llamacpp|unified` picks the variant. `ort` and
-`llamacpp` compile a single backend; CI builds `llamacpp` (bench lane) and the
-shipping **`unified`** build, which links both and dispatches **per model at runtime**:
-`Backend::Auto` (`session.h`) resolves via `model_uses_llama_backend()` — a `.gguf`
-suffix / on-disk GGUF layout routes to llama.cpp, everything else to ORT GenAI
-(`session.cpp`, `inference.cpp`). So llama.cpp is both the host A/B benchmarking
-lane and a **shipping** text backend for the GGUF catalogue entries (LFM2.5,
-Qwen3.5, Gemma).
+`build-uwp.ps1 -Backend llamacpp|unified` picks the variant; both link
+llama.cpp only in this fork. CI builds `llamacpp` (bench lane) and the shipping
+**`unified`** build. `Backend::Auto` (`session.h`) stays the default, but `Session::backend_for`
+returns `Backend::LlamaCpp` in this fork (`session.cpp`), and
+`model_uses_llama_backend()` (`path_utils.h`) still classifies a `.gguf` suffix
+/ on-disk GGUF layout for the UWP callers. So llama.cpp is both the host A/B
+benchmarking lane and the **shipping** text backend for the GGUF catalogue
+entries (LFM2.5, Qwen3.5, Gemma).
 
-Both backends **stream**: `GenerateParams::on_token` (a
+The backends **stream**: `GenerateParams::on_token` (a
 `std::function<void(std::string_view)>` — the view is only valid inside the
 call, copy before returning) fires per detokenized piece
 inside the decode loop. The UI worker does not dispatch per token — it appends
@@ -879,53 +882,15 @@ changed the package identity itself** (`VenereLabs.xllama` →
 update: it installs as a new app and LocalState does not carry over (see
 `install-release.md`); this fork's identity is `Pithos.Xbox`. First-launch
 chat default
-on all builds is **`ministral-3-3b-reasoning-2512-q4km`** (`DefaultChatModelId()` in
-`MainPage.cpp`, first `validated` row of `models.tsv`).
+on all builds is **`visionpsy2-490m`** (`DefaultChatModelId()` in
+`MainPage.cpp`, first `validated` row of `models.tsv`: VisionPsy2-490M Q4_K_M
+main LM ~0.24 GB plus a ~0.11 GB Q8_0 vision projector).
 
-## Training pillar (exploration)
+## Training (removed)
 
-First-class subsystem for **learning adapters and producing loadable weights**.
-**SSOT (RE inventory, capability matrix, hybrid loop):**
-[training-architecture.md](training-architecture.md). Platform facts:
-[uwp-constraints.md](uwp-constraints.md) §13.
-
-```
-┌─────────────────────────┐     artefacts      ┌──────────────────────────┐
-│ TrainingJob (A or B)    │ ─────────────────► │ Inference Session        │
-│ host PEFT / partial FT  │                    │ Lane C serve             │
-└─────────────────────────┘                    └──────────────────────────┘
- Lane B = last-block ggml-opt partial FT; host + console gates PASS (available)
-```
-
-### Contracts (C++)
-
-- `TrainingJob` / capability table — `training_params.h` / `training.h`
-- `training_capabilities()` / `xllama-cli --training-capabilities` (RE matrix)
-- `validate_training_job` accepts `device=device` only when the bounded Lane B
-  engine is compiled (`XLLAMA_DEVICE_TRAIN`)
-- CLI: `--validate-train-job`; `--train-job` dispatches host PEFT or the
-  in-process partial-FT engine by method
-
-### Capability headline (see SSOT for full RE)
-
-| Lane                    | Status today                                                               |
-| ----------------------- | -------------------------------------------------------------------------- |
-| **A Host PEFT + merge** | **Available** (marker job PASS)                                            |
-| **B Device partial FT** | **Available** in llamacpp/unified builds; host + console marker gates PASS |
-| **C Serve merged GGUF** | **Available**; runtime LoRA via `SessionParams.lora_path` / CLI `--lora`   |
-
-### Personalization status (Phases 8–11)
-
-| Phase   | What shipped (headline only)                                   |
-| ------- | -------------------------------------------------------------- |
-| **8–9** | Host PEFT, runtime LoRA, preference UI, operator pull loop     |
-| **10**  | Lane B on-device `partial_ft` available (marker gates PASS)    |
-| **11**  | In-app train + publish `personalized`; LAN prefs/status/images |
-
-**Do not expand the Phase 11 flow here** — code map, preflight, and diagram live
-in [training-architecture.md §11](training-architecture.md). Pad steps:
-[using-the-app.md](using-the-app.md). Headless harness remains `train.flag` /
-`validate-console-training.sh device-train`.
+The training pillar (host PEFT, device partial FT, in-app personalization) was
+removed from this product; only inference remains. Historical material stays in
+git history and in the upstream xllama repository.
 
 FloppyLM is not an xllama training lane and not a rewrite of A/B/C.
 [PR #301](https://github.com/gianlucamazza/xllama/pull/301) closed without
@@ -981,7 +946,7 @@ host Release smoke (quality + peak)
 ```
 
 - **Do not** invent a second performance table in README or model-selection.
-- **Do not** catalogue on host-only evidence for Series S claims.
+- **Do not** catalogue on host-only evidence for console claims.
 - **Do not** special-case Settings when a catalogue field already owns the
   policy (`n_ctx`, `role`).
 - **Do not** let a heuristic decide product behaviour. A chars-per-token estimate
@@ -1098,7 +1063,6 @@ flags are supported:
 | `native-capture.flag`  | capture probe            | GraphicsCapture availability probe (`capture_probe.h`)                 |
 | `logits.flag`          | `run_logits`             | Logit-parity dump (float32 + JSON sidecar)                             |
 | `oprepro.flag`         | `run_oprepro`            | Single-op CPU-vs-DML diagnostic (`repro.onnx`)                         |
-| `train.flag`           | `run_train`              | On-device training (Lane B partial FT)                                 |
 | `api.flag`             | `run_server`             | LAN API server (persistence via `LocalState\api.flag`)                 |
 | `debug-dashboard.flag` | MainPage (persistence)   | Optional debug dashboard panel; default off; does not replace chat     |
 
@@ -1297,9 +1261,8 @@ Agent-oriented layout, including load-bearing headers:
 - Design decisions (why Xbox, dual backend, session owner) → [design-decisions.md](design-decisions.md)
 - Model catalogue / selection → [model-selection.md](model-selection.md) + `uwp/models/manifest.json`
 - Inventory / ship status → [model-matrix.md](model-matrix.md)
-- App UI (incl. personalize) → [using-the-app.md](using-the-app.md)
+- App UI → [using-the-app.md](using-the-app.md)
 - LAN protocol → [api-endpoint.md](api-endpoint.md)
 - v1.0 narrative snapshot → [technical-report.md](technical-report.md)
-- **Training SSOT** → [training-architecture.md](training-architecture.md)
 - FloppyLM (not an engine in this repo) → [floppylm.md](floppylm.md)
 - Upstream PRs and closed issues → [upstream.md](upstream.md)

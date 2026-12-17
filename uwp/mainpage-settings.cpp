@@ -331,31 +331,11 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
             }
         });
 
-    // --- Phase 11 personalize (#116) ---
-    const std::string samples_path =
-        ::xllama::wstring_to_utf8(local_wpath(L"training\\samples.jsonl"));
-    const int sample_n = ::xllama::count_usable_preference_samples(samples_path);
-    const std::string base_hint = ResolvePersonalizeBase();
-    winrt::Windows::UI::Xaml::Controls::TextBlock personalizeStatus;
-    personalizeStatus.TextWrapping(TextWrapping::Wrap);
-    personalizeStatus.Opacity(0.85);
-    {
-        std::wstring line =
-            L"Personalize: " + std::to_wstring(sample_n) + L" usable preference sample(s)";
-        if (base_hint.empty())
-            line += L". Base GGUF missing — place training\\base-f16.gguf (or pick a "
-                    L"SmolLM2 GGUF) before training.";
-        else
-            line += L". Base: " + ::xllama::utf8_to_wstring(base_hint);
-        personalizeStatus.Text(line);
-    }
-
     winrt::Windows::UI::Xaml::Controls::StackPanel panel;
     panel.Orientation(Orientation::Vertical);
     panel.Spacing(12);
     panel.Children().Append(modelBox);
     panel.Children().Append(loraStatus);
-    panel.Children().Append(personalizeStatus);
     panel.Children().Append(sysPromptBox);
     panel.Children().Append(tempSlider);
     panel.Children().Append(topPSlider);
@@ -389,18 +369,11 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     dlg.Title(winrt::box_value(L"Settings"));
     dlg.Content(sv);
     dlg.PrimaryButtonText(L"Save");
-    dlg.SecondaryButtonText(L"Train on my feedback");
     dlg.CloseButtonText(L"Cancel");
-    dlg.IsSecondaryButtonEnabled(sample_n > 0 && !base_hint.empty() && !m_train_running.load());
     dlg.XamlRoot(m_root.XamlRoot());
     ApTrackDialog(dlg);
 
     auto result = co_await dlg.ShowAsync();
-    if (result == winrt::Windows::UI::Xaml::Controls::ContentDialogResult::Secondary) {
-        // In-process train (#116); does not require Save of other settings.
-        self->StartPersonalizeTrain();
-        co_return;
-    }
     if (result != winrt::Windows::UI::Xaml::Controls::ContentDialogResult::Primary)
         co_return;
 

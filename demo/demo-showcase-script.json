@@ -1,8 +1,7 @@
 {
   "_comment": [
-    "Full product showcase: local chat, feedback, on-device personalization,",
-    "coding, and in-app diffusion. This is intentionally separate from the",
-    "short technical demo and requires a real training base model on the console.",
+    "Full product showcase: local chat, feedback, coding, and in-app diffusion.",
+    "This is intentionally separate from the short technical demo.",
     "The capture may be edited only at the named markers; prompts and results",
     "must remain visible in the published walkthrough."
   ],
@@ -24,29 +23,6 @@
     { "op": "mark", "label": "chat-ready", "timeout_s": 120 },
     { "op": "rate", "name": "like" },
     { "op": "mark", "label": "feedback-saved", "timeout_s": 120 },
-    {
-      "op": "show_pane",
-      "name": "settings",
-      "label": "personalize-ready",
-      "timeout_s": 120
-    },
-    { "op": "mark", "label": "training-started", "timeout_s": 120 },
-    { "op": "start_train", "timeout_s": 1800 },
-    { "op": "mark", "label": "training-done", "timeout_s": 120 },
-    {
-      "op": "show_pane",
-      "name": "settings",
-      "label": "personalized-ready",
-      "timeout_s": 120
-    },
-    { "op": "set_model", "name": "personalized" },
-    { "op": "new_chat" },
-    {
-      "op": "send",
-      "text": "Give one concise practical tip for keeping private data off cloud services.",
-      "timeout_s": 300
-    },
-    { "op": "mark", "label": "personalized-response", "timeout_s": 120 },
     { "op": "set_model", "name": "qwen25-coder-1.5b" },
     { "op": "new_chat" },
     {

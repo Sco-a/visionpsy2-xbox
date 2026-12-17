@@ -87,15 +87,6 @@ static void print_help(const char* prog) {
                  "                       Graph tensor names, e.g. 'l_out-*,result_output'.\n"
                  "                       ';matmul_inputs=l_out-0' adds the first layer's\n"
                  "                       weight MUL_MATs and their operands (ADR 0010)\n"
-                 "      --validate-train-job <job.json>\n"
-                 "                       Parse/validate a training job manifest and exit\n"
-                 "                       (training pillar; no model load)\n"
-                 "      --train-job <job.json>\n"
-                 "                       Run lora_peft via the host runner, or partial_ft\n"
-                 "                       in-process when the Lane B engine is compiled\n"
-                 "      --training-capabilities\n"
-                 "                       Print the training-pillar capability matrix\n"
-                 "                       (available/experimental/designed/research/rejected)\n"
                  "      --embed          Run embedding smoke test: load model, embed one or\n"
                  "                       more inputs, print width/L2-norm/tokens/peak-RSS.\n"
                  "                       Requires -m <model.gguf>. Pass inputs via -p <text>\n"
@@ -206,9 +197,6 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
         {"membw", no_argument, nullptr, 6},
         {"greedy", no_argument, nullptr, 7},
         {"dump-logits", required_argument, nullptr, 8},
-        {"validate-train-job", required_argument, nullptr, 9},
-        {"train-job", required_argument, nullptr, 10},
-        {"training-capabilities", no_argument, nullptr, 11},
         {"lora", required_argument, nullptr, 12},
         {"lora-scale", required_argument, nullptr, 13},
         {"top-p", required_argument, nullptr, 14},
@@ -288,17 +276,6 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
             break;
         case 8:
             out.dump_logits_path = optarg;
-            break;
-        case 9:
-            out.run_validate_train_job = true;
-            out.train_job_path = optarg;
-            break;
-        case 10:
-            out.run_train_job = true;
-            out.train_job_path = optarg;
-            break;
-        case 11:
-            out.run_training_capabilities = true;
             break;
         case 12:
             out.lora_path = optarg;
@@ -393,7 +370,7 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
         }
     }
 
-    // --membw / --gpubw / --gpugemv / --gpustep / --diskbw / --ramceil / train-job / --embed:
+    // --membw / --gpubw / --gpugemv / --gpustep / --diskbw / --ramceil / --embed:
     // model/prompt not required.
     if (out.run_membw)
         return true;
@@ -407,15 +384,6 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
         return true;
     if (out.run_ramceil)
         return true;
-    if (out.run_training_capabilities)
-        return true;
-    if (out.run_validate_train_job || out.run_train_job) {
-        if (out.train_job_path.empty()) {
-            std::fprintf(stderr, "Error: train job path is required.\n");
-            return false;
-        }
-        return true;
-    }
     if (out.run_embed) {
         if (out.model_path.empty()) {
             std::fprintf(stderr, "Error: --embed requires -m <model.gguf>.\n");

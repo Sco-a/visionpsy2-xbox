@@ -68,18 +68,6 @@ class ScopeTests(unittest.TestCase):
         data = b"[xllama] App::App()\n\xff\x00\n"
         self.assertEqual(MODULE.scope_log(b"", data), data)
 
-    def test_headless_training_requires_explicit_mode(self):
-        headless = b"[xllama] train.flag detected -> headless device training (Lane B)\r\n"
-        data = headless + b"[xllama] headless train: starting\n"
-        self.assertEqual(MODULE.scope_log(OLD, OLD + data, "train"), data)
-        with self.assertRaises(ValueError):
-            MODULE.scope_log(OLD, OLD + data)
-        for after in (OLD, OLD + NEW, OLD + data + data, OLD + data + NEW, OLD + NEW + data, data):
-            with self.subTest(after=after), self.assertRaises(ValueError):
-                MODULE.scope_log(OLD, after, "train")
-        with self.assertRaises(ValueError):
-            MODULE.scope_log(OLD, OLD + data, "unknown")
-
     def test_cli_failure_clears_previous_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
             before, after, out = (Path(tmp) / name for name in ("before", "after", "out"))
@@ -92,64 +80,9 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual(out.read_bytes(), b"")
 
 
-def extract_fn(text, name):
-    start = text.index(name + "() {")
-    return text[start:text.index("\n}\n", start) + 3]
-
-
-class AutopilotSettingsRestoreTests(unittest.TestCase):
-    def test_post_run_stop_failure_retains_saved_settings_and_fails(self):
-        """A failed post-run stop must not let EXIT delete the saved settings."""
-        text = (ROOT / "scripts/validate-console-training.sh").read_text()
-        script = extract_fn(text, "training_exit") + extract_fn(text, "run_autopilot")
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            saved = work / "settings-saved.json"
-            env = dict(os.environ, TMPDIR_LOCAL=tmp, SCRIPT_DIR=str(ROOT / "scripts"))
-            setup = r'''
-set -euo pipefail
-BASE_URL=https://example.invalid
-CURL_AUTH=()
-PFN=test-package
-PRESERVE_TMPDIR=0
-SETTINGS_SAVED="$TMPDIR_LOCAL/settings-saved.json"
-curl() { echo "unexpected portal call: $*" >&2; return 1; }
-reset_run_log() { :; }
-snapshot_run_log() { :; }
-delete_file() { :; }
-upload_file() { :; }
-restart_app() { :; }
-wait_autopilot_done() { echo ok; }
-fetch_file() {
-    if [[ "$1" == settings.json ]]; then
-        printf '{"sampling":{"temperature":0}}\n' >"$2"
-        return
-    fi
-    : >"$2"
-}
-stops=0
-stop_app() {
-    stops=$((stops + 1))
-    ((stops >= 2)) && return 1
-    return 0
-}
-trap 'training_exit "$?"' EXIT
-'''
-            result = subprocess.run(
-                ["bash", "-c", setup + script + '\nrun_autopilot 1 <<<"{}"; exit "$?"'],
-                env=env, capture_output=True, timeout=15)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotEqual(result.returncode, 99)
-            self.assertTrue(saved.is_file(), result.stderr.decode())
-            self.assertIn(b'"sampling"', saved.read_bytes())
-            combined = result.stdout + result.stderr
-            self.assertIn(str(saved).encode(), combined)
-            self.assertTrue(work.exists())
-
-
 class StopAppTests(unittest.TestCase):
     def test_failed_stop_cannot_leave_last_runs_snapshot_usable(self):
-        for name in ("validate-console.sh", "validate-console-training.sh"):
+        for name in ("validate-console.sh",):
             with self.subTest(harness=name), tempfile.TemporaryDirectory() as tmp:
                 text = (ROOT / "scripts" / name).read_text()
                 start = text.index("run_autopilot() {")
@@ -173,7 +106,7 @@ fetch_file() { : >"$2"; }
                 self.assertEqual(result.stdout, b"")
 
     def test_harnesses_use_verified_stop_and_propagate_failure(self):
-        for name in ("validate-console.sh", "validate-console-training.sh"):
+        for name in ("validate-console.sh",):
             with self.subTest(harness=name), tempfile.TemporaryDirectory() as tmp:
                 text = (ROOT / "scripts" / name).read_text()
                 start = text.index("stop_app() {")

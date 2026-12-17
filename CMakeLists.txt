@@ -48,7 +48,7 @@ set(LLAMA_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES  ON  CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER    OFF CACHE BOOL "" FORCE)
 # Host tooling (LoRA merge, quantize, …). Subdirectory mode defaults these OFF
-# (LLAMA_STANDALONE=OFF); force ON so scripts/lora-spike can build llama-export-lora.
+# (LLAMA_STANDALONE=OFF); force ON so the tools still build.
 set(LLAMA_BUILD_COMMON    ON  CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS     ON  CACHE BOOL "" FORCE)
 
@@ -116,10 +116,7 @@ add_library(xllama STATIC
     src/bridge/tool_template.cpp
     src/bridge/vision_session.cpp
     src/bridge/cli.cpp
-    src/bridge/training.cpp
-    src/bridge/device_train.cpp
     src/bridge/preference_capture.cpp
-    src/bridge/personalize.cpp
     src/bridge/autopilot.cpp
     src/bridge/capture_probe.cpp
     src/bridge/d3d12_compute.cpp
@@ -158,7 +155,6 @@ target_link_libraries(xllama PRIVATE llama-common PUBLIC llama)
 target_compile_definitions(xllama PUBLIC
     XLLAMA_LINUX=1
     XLLAMA_USE_LLAMA=1
-    XLLAMA_DEVICE_TRAIN=1
 )
 
 # ------------------------------------------------------------------

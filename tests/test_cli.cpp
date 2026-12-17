@@ -80,7 +80,7 @@ TEST_CASE("CLI parsing: --prompt-lookup defaults off and opts in") {
 
 namespace {
 bool parse_option(const char* option, const char* value, xllama::InferenceParams& params) {
-    const char* argv[] = {"xllama-cli", "--training-capabilities", option, value, nullptr};
+    const char* argv[] = {"xllama-cli", "--membw", option, value, nullptr};
     return xllama::parse_cli_args(4, const_cast<char**>(argv), params);
 }
 } // namespace

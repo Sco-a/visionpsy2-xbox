@@ -56,7 +56,9 @@ for e, ggufs, source in entries:
             print(f'skip {fid}: no content-length', file=sys.stderr)
             continue
         gb = max(1, (size + (1 << 30) - 1) >> 30) + 1
-        status = 'validated' if source == CONSOLE else 'experimental'
+        declared = e.get('status')
+        status = (declared if declared in ('validated', 'experimental')
+                  else ('validated' if source == CONSOLE else 'experimental'))
         desc = (e.get('display') or e['name']).replace('\t', ' ')
         if idx > 0:
             desc += ' (mmproj)' if f.get('role') == 'mmproj' else ' (split part)'

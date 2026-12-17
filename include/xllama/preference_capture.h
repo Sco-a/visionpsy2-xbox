@@ -1,6 +1,6 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
-// Preference capture — LocalState training samples for host retrain (hybrid loop).
+// Preference capture — LocalState feedback samples as JSONL.
 // Pure helpers (no WinRT) so host unit tests cover formatting.
 #pragma once
 

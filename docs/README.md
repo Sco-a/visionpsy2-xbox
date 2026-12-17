@@ -1,6 +1,7 @@
 # docs/
 
-Technical notes and design decisions for xllama.
+Technical notes and design decisions for this repository (VisionPsy2 on Xbox,
+package `Pithos.Xbox`).
 
 ## Documentation principles
 
@@ -28,7 +29,6 @@ The active consolidation program is [Engineering excellence execution — 2026-1
 | Reuse of inference code in a game (core vs UWP split, caveats a studio owns)                            | [reuse-in-a-game.md](./reuse-in-a-game.md)                                                                                                                                                                                                                |
 | System structure (modules, backends, KV, routing, provisioning, LAN, training surface)                  | [architecture.md](./architecture.md)                                                                                                                                                                                                                      |
 | Public C++ header API reference (no tok/s, no catalogue status)                                         | [sdk/](./sdk/) (numbers stay in [benchmarks.md](./benchmarks.md) / [model-matrix.md](./model-matrix.md))                                                                                                                                                  |
-| Training pillar (RE, capability matrix, lanes A/B/C, hybrid loop, Phase 11 in-app arc)                  | [training-architecture.md](./training-architecture.md)                                                                                                                                                                                                    |
 | FloppyLM (not an xllama engine; closed here 2026-10-01)                                                 | [floppylm.md](./floppylm.md)                                                                                                                                                                                                                              |
 | Community forks (what was taken, what was not, and why)                                                 | [community-forks.md](./community-forks.md)                                                                                                                                                                                                                |
 | Console API/writer/KV validation outcomes                                                               | [`../bench/results/2026-09-28-console-api-validation.json`](../bench/results/2026-09-28-console-api-validation.json), linked from model inventory/runbooks                                                                                                |
@@ -91,7 +91,6 @@ path checklist for discovery — descriptions are not repeated.
 [architecture.md](./architecture.md) ·
 [design-decisions.md](./design-decisions.md) ·
 [upstream.md](./upstream.md) ·
-[training-architecture.md](./training-architecture.md) ·
 [floppylm.md](./floppylm.md) (not an xllama engine; closed here 2026-10-01) ·
 [using-the-app.md](./using-the-app.md) · [api-endpoint.md](./api-endpoint.md) ·
 [model-selection.md](./model-selection.md) ·
@@ -135,7 +134,7 @@ path checklist for discovery — descriptions are not repeated.
 | Kind of content                       | Allowed outside SSOT                                                                                                                              | Forbidden                                                                                                                                                     |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Product intent (console + reuse)      | One-liners that link [positioning.md](./positioning.md) and [reuse-in-a-game.md](./reuse-in-a-game.md)                                            | Claiming Microsoft affiliation / a game-runtime kit; inventing tok/s                                                                                          |
-| Role / status one-liners              | Yes (e.g. README “default chat is LFM2.5-350M”)                                                                                                   | Second full catalogue or perf table                                                                                                                           |
+| Role / status one-liners              | Yes (e.g. README “default chat is VisionPsy2-490M”)                                                                                               | Second full catalogue or perf table                                                                                                                           |
 | Exact tok/s, peak RAM, speedups       | [benchmarks.md](./benchmarks.md) (generated) + raw `bench/results/`; README may quote a short Series S headline table that links here             | A second full perf table, or README / UI figures without a link to benchmarks.md                                                                              |
 | Download / catalogue size             | Sum of `bytes` in `models.tsv`                                                                                                                    | Invented MB that drift from the catalogue                                                                                                                     |
 | Hardware ceilings (GPU budget, etc.)  | [uwp-constraints.md](./uwp-constraints.md)                                                                                                        | Parallel ceilings elsewhere                                                                                                                                   |
@@ -164,15 +163,14 @@ original 2026-07-24 matrix seeded the script):
 
 Spot-checked against code + evidence:
 
-| Fact                                                | SSOT                                                      | Status                                                                                                 |
-| --------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Default chat `ministral-3-3b-reasoning-2512-q4km`   | `MainPage.cpp` `DefaultChatModelId`                       | OK                                                                                                     |
-| `token_threshold` 1550                              | `routing_policy.h`                                        | OK                                                                                                     |
-| GPU allowlist `-v2` only                            | `dml_text_model_ok`                                       | OK                                                                                                     |
-| NuGet CppWinRT 2.0.240405.15 (no ORT/DML packages)  | `packages.config`                                         | OK                                                                                                     |
-| Decode table (97.9 / 40.0 / 17.9 / 74.8 / 41.2 / …) | `generate-benchmark-summary.py --check`                   | OK as the upstream Series S record; this fork's One S figures live in `one-s-ministral-performance.md` |
-| Package identity `Pithos.Xbox` (1.11.2.0)           | `uwp/AppxManifest.xml`; migration in `install-release.md` | OK (identity changed at 1.5.0.0; no in-place update across it)                                         |
-| One resident Session (GUI+API)                      | `include/xllama/session_hub.h`                            | OK (PR #161/#164)                                                                                      |
-| H9 6/8 · 7/8 · 4/8 · 5/8                            | `2026-09-30-h9-rescore.jsonl` (#243 scorer)               | OK                                                                                                     |
-| Lane B peak_ws 1195 MiB, wall 446 s                 | `phase10-console-devtrain-result.json`                    | OK                                                                                                     |
-| Catalogue download sizes                            | `models.tsv` `bytes`                                      | Docs corrected to match (was 218/697/1.46 stale)                                                       |
+| Fact                                                | SSOT                                                      | Status                                                                                   |
+| --------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Default chat `visionpsy2-490m`                      | `MainPage.cpp` `DefaultChatModelId`                       | OK                                                                                       |
+| `token_threshold` 1550                              | `routing_policy.h`                                        | OK                                                                                       |
+| GPU allowlist `-v2` only                            | `dml_text_model_ok`                                       | OK                                                                                       |
+| NuGet CppWinRT 2.0.240405.15 (no ORT/DML packages)  | `packages.config`                                         | OK                                                                                       |
+| Decode table (97.9 / 40.0 / 17.9 / 74.8 / 41.2 / …) | `generate-benchmark-summary.py --check`                   | OK as the upstream Series S record; One S Ministral receipts are history, not VisionPsy2 |
+| Package identity `Pithos.Xbox` (1.12.1.0)           | `uwp/AppxManifest.xml`; migration in `install-release.md` | OK (identity changed at 1.5.0.0; no in-place update across it)                           |
+| One resident Session (GUI+API)                      | `include/xllama/session_hub.h`                            | OK (PR #161/#164)                                                                        |
+| H9 6/8 · 7/8 · 4/8 · 5/8                            | `2026-09-30-h9-rescore.jsonl` (#243 scorer)               | OK                                                                                       |
+| Catalogue download sizes                            | `models.tsv` `bytes`                                      | Docs corrected to match (was 218/697/1.46 stale)                                         |

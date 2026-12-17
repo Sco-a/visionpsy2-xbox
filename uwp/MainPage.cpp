@@ -7,13 +7,13 @@
 
 namespace xllama {
 
-// First-launch / empty-settings default: the Ministral 3 3B Reasoning
-// Q4_K_M, the first `validated` row of models.tsv and the model this fork
-// is built around. It must agree with ModelCatalog::default_entry() and
-// with the catalogue order, or first launch downloads a different model
-// than the one the API/UI present as default.
+// First-launch / empty-settings default: VisionPsy2-490M, the first
+// `validated` row of models.tsv and the model this repository is built
+// around. It must agree with ModelCatalog::default_entry() and with the
+// catalogue order, or first launch downloads a different model than the
+// one the API/UI present as default.
 std::wstring DefaultChatModelId() {
-    return L"ministral-3-3b-reasoning-2512-q4km";
+    return L"visionpsy2-490m";
 }
 
 // ---------------------------------------------------------------------------
@@ -400,8 +400,8 @@ void MainPageController::Init() {
     // Do not "simplify" this by only handling the running case — that reinstates
     // the accidental exit.
     // Cancelling goes through OnCancelClick and must keep going through it:
-    // SetRunning() is called by inference, image generation AND on-device
-    // training, so m_is_running says "a job is running", not "text is running".
+    // SetRunning() is called by inference and image generation, so
+    // m_is_running says "a job is running", not "text is running".
     // Aborting inline here would set m_abort — which only the text loop reads —
     // and disable the Cancel button while an image or an epoch kept going.
     auto nav = winrt::Windows::UI::Core::SystemNavigationManager::GetForCurrentView();

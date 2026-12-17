@@ -13,11 +13,16 @@ their upstream licences apply (see each model's source card). xllama doesn't
 sell models or apps. Design limits for what the catalogue may contain are in
 [CONTRIBUTING.md](../CONTRIBUTING.md#model-catalogue-design-limits).
 
-Operational criteria for choosing or evaluating a model for the xllama UWP build
-(Xbox Series S Developer Mode; no project measurements on Series X). Covers both backends — ONNX Runtime GenAI (CPU/DirectML)
-and llama.cpp (GGUF, CPU).
+Operational criteria for choosing or evaluating a model for the Pithos.Xbox UWP
+build (Xbox One S Developer Mode). This fork ships llama.cpp only; the ONNX
+Runtime GenAI (CPU/DirectML) sections below are upstream xllama history, kept as
+the record of the sandbox limits they measured.
 
 ## Hard limits (must pass)
+
+Upstream ORT GenAI-era limits: this fork ships no ORT/DirectML runtime, so the
+shipping GGUF path is the catalogue (`models.tsv`) and the validation ladder
+further down. The rows below stay as the measured sandbox record.
 
 | Constraint                              | Limit                                                                       | Source                       |
 | --------------------------------------- | --------------------------------------------------------------------------- | ---------------------------- |
@@ -326,7 +331,7 @@ the catalogue status only.
 | ---------------- | --------- | ---------------- | -------------------------------------------------------------------------- |
 | Qwen3.5-0.8B     | llama.cpp | ~533 MB          | ✅ `qwen35-0.8b` — optional modern GGUF                                    |
 | LFM2.5-230M      | llama.cpp | ~149 MB          | ✅ `lfm25-230m` — floor; QAD Q4_0, 127.1 tok/s, 237 MiB, H9 1/8            |
-| LFM2.5-350M      | llama.cpp | ~219 MB          | ✅ `lfm25-350m` — default chat; QAD Q4_0, 97.9 tok/s, 311 MiB, H9 4/8      |
+| LFM2.5-350M      | llama.cpp | ~219 MB          | ✅ `lfm25-350m` — fast chat option; QAD Q4_0, 97.9 tok/s, 311 MiB, H9 4/8  |
 | LFM2.5-1.2B      | llama.cpp | ~696 MB          | ✅ `lfm25-1.2b-instruct` — balanced; QAD Q4_0, 40.0 tok/s, 783 MiB, H9 6/8 |
 | LFM2-2.6B        | llama.cpp | ~1.56 GB         | ✅ `lfm2-2.6b` — quality; 17.9 tok/s, H9 7/8                               |
 | Phi-4-mini       | llama.cpp | ~2.49 GB         | ✅ `phi4-mini` — T3 PASS: H9 6/8, 11.2 tok/s, 2765 MiB (#268)              |

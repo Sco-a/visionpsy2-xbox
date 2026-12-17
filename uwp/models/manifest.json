@@ -2,6 +2,31 @@
   "_comment": "Model catalogue for xllama. Bundled at InstalledPath\\models\\manifest.json; a LocalState\\manifest.json (uploadable via Device Portal, no reinstall) is merged per entry: same-name entries replace the bundled one, new names are appended, unmentioned bundled entries stay. Entries without hf_base_url are USB/Device-Portal-provisioned only. approx_bytes drives the download progress bar; files[].sha256 is the lowercase SHA-256 integrity pin checked before promotion. kind: 'ort-genai' (default, chat picker, ORT backend), 'diffusion' (image dialog), or 'gguf' (chat picker, llama.cpp backend — CPU-only, KV-reuse enabled via a persistent llama_context, routing disabled). role: '' (general chat, default) or 'coding' (denser token estimate, coding system prompt on LAN API) or 'embedding' (hidden from chat picker, llama.cpp, not a chat model — LAN API only). files[].filename is the local path under models\\<name> (subdirs allowed); files[].remote is the flat asset name in the release (defaults to filename). files[].role marks a pin as weight/data (counts for installed-model verification) or licence/notice/sidecar (fetched independently; adding or changing it must not invalidate matching weights). files[].role is not the entry-level role (coding / embedding). Omitted files[].role uses the documented filename default in model_file_plan.h. C5 additive capability declarations: optional `reasoning_control` (bool) and `reasoning` object with `default` (level), `levels` (requestable levels), `switch` (template has both paths) and `budget_capable` (a thinking-token cap can be enforced). Absent means no declaration: clients ignore the keys and the legacy reasoning_control_unsupported 400 still applies. TAESD VAE (optional, Image dialog toggle): models-v1 asset sd-turbo-fp16_taesd_vae_decoder_model.onnx plus sd-turbo-fp16_taesd_LICENSE (MIT) — export via diffusion/export_taesd.py.",
   "models": [
     {
+      "_comment": "VisionPsy2-490M (qvac/VisionPsy2-490M-GGUF, Apache-2.0): Qwen3.5-pruned VLM, Q4_K_M imat LM + Q8_0 mmproj. The product model of this repo: first validated row, so it is the first-launch default.",
+      "name": "visionpsy2-490m",
+      "display": "VisionPsy2 490M Q4_K_M (GGUF \u00b7 D3D12)",
+      "status": "validated",
+      "kind": "gguf",
+      "gpu_layers": 99,
+      "n_ctx": 4096,
+      "mmproj": "mmproj/VisionPsy2-490M-q8.gguf",
+      "hf_base_url": "https://huggingface.co/qvac/VisionPsy2-490M-GGUF/resolve/main",
+      "files": [
+        {
+          "filename": "VisionPsy2-490M-q4_k_m-imat.gguf",
+          "approx_bytes": 244321248,
+          "sha256": "4a4e4740e1867d54acaa0d1a2eb189c08e30e1a63a29ee93cd4e0da9116595be"
+        },
+        {
+          "filename": "mmproj/VisionPsy2-490M-q8.gguf",
+          "remote": "mmproj-VisionPsy2-490M-q8.gguf",
+          "approx_bytes": 113564288,
+          "sha256": "fc5ef34ef2f6d5f87aa6876f678db20d1c49c2eaa3cd59a9e860309a4870a622",
+          "role": "mmproj"
+        }
+      ]
+    },
+    {
       "name": "smollm2-360m-cpu-int4",
       "display": "SmolLM2 360M (CPU int4)",
       "hf_base_url": "https://github.com/gianlucamazza/xllama/releases/download/models-v1",

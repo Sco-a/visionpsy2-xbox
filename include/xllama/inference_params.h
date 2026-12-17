@@ -144,15 +144,6 @@ struct InferenceParams {
     /// Probe heap ceiling and exit (no model load).
     bool run_ramceil = false;
 
-    /// Validate a TrainingJob JSON and exit (no model).
-    bool run_validate_train_job = false;
-
-    /// Shell out to the host training runner (from a TrainingJob JSON).
-    bool run_train_job = false;
-
-    /// Print training capability matrix and exit.
-    bool run_training_capabilities = false;
-
     /// Run embedding smoke test and exit (load model, embed inputs, report metrics).
     bool run_embed = false;
 
@@ -161,9 +152,6 @@ struct InferenceParams {
 
     /// Requested embedding dimensions for --embed mode (0 = native).
     int embed_dimensions = 0;
-
-    /// Path to TrainingJob JSON (for --train-job / --validate-train-job).
-    std::string train_job_path;
 
     /// UI callback: status changes (e.g. "loading model"). Called from inference thread.
     std::function<void(const std::string&)> on_status;

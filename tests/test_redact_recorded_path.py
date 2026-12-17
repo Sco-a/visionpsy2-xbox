@@ -6,7 +6,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -23,12 +22,10 @@ SPEC.loader.exec_module(MODULE)
 
 CONSOLE_Q = (
     r"Q:\Users\SomeUser\AppData\Local\Packages\Publisher.App_suffix"
-    r"\LocalState\training/out/device-marker/merged.gguf"
+    r"\LocalState\models\smollm2-360m\model.gguf"
 )
 CONSOLE_Q_ESC = CONSOLE_Q.replace("\\", "\\\\")
-EXPECTED_MERGED = "<console-app-data>/training/out/device-marker/merged.gguf"
-PHASE10 = ROOT / "bench/results/phase10-console-devtrain-result.json"
-DEVICE = ROOT / "docs/audit/excellence/evidence/device-training-result.json"
+EXPECTED_MERGED = "<console-app-data>/models/smollm2-360m/model.gguf"
 F01_UBSAN = ROOT / "docs/audit/excellence/evidence/f01-ubsan-ctest.log"
 
 
@@ -73,8 +70,8 @@ class RedactPathTests(unittest.TestCase):
 
     def test_relative_and_empty_unchanged(self):
         self.assertEqual(
-            MODULE.redact_recorded_path("training/out/device-marker/merged.gguf"),
-            "training/out/device-marker/merged.gguf",
+            MODULE.redact_recorded_path("models/smollm2-360m/model.gguf"),
+            "models/smollm2-360m/model.gguf",
         )
         self.assertEqual(MODULE.redact_recorded_path(""), "")
 
@@ -151,31 +148,12 @@ class RedactPathTests(unittest.TestCase):
             self.assertEqual(data["merged_gguf"], EXPECTED_MERGED)
             self.assertEqual(data["peak_ws_mb"], 1195)
 
-    def test_committed_receipts_have_no_absolute_profile_paths(self):
-        win_users = re.compile(r"[A-Za-z]:\\Users\\|[A-Za-z]:/Users/")
-        for path in (PHASE10, DEVICE):
-            text = path.read_text(encoding="utf-8")
-            data = json.loads(text)
-            self.assertTrue(data["success"])
-            self.assertIsInstance(data["peak_ws_mb"], int)
-            self.assertNotRegex(text, win_users)
-            merged = data["merged_gguf"]
-            self.assertTrue(
-                merged.startswith("<console-app-data>/")
-                or not _looks_absolute_drive(merged),
-                msg=f"{path} merged_gguf still looks absolute: {merged}",
-            )
-
     def test_f01_ubsan_log_has_no_host_home_user(self):
         text = F01_UBSAN.read_text(encoding="utf-8")
         self.assertNotRegex(text, r"/home/[A-Za-z]")
         self.assertNotRegex(text, r"/Users/[A-Za-z]")
         self.assertIn("<home>/Workspace/tooling/xllama-f01/tests/test_decode_loop.cpp:20:", text)
         self.assertIn("XLLAMA_TEST_MODEL not set — skipping ignore_eog", text)
-
-
-def _looks_absolute_drive(value: str) -> bool:
-    return len(value) >= 2 and value[0].isalpha() and value[1] == ":"
 
 
 if __name__ == "__main__":

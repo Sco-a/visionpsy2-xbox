@@ -1,5 +1,11 @@
 # Xbox One S performance receipts — Ministral 3B Reasoning 2512 Q4_K_M
 
+This is historical context, not the current product measurement: these
+receipts are for Ministral 3B Reasoning 2512 with the Pithos fork bring-up.
+The default model is now VisionPsy2-490M (Q4_K_M main LM plus a Q8_0 vision
+projector), and its current numbers live in `docs/benchmarks.md`. No number
+here is a VisionPsy2-490M result.
+
 Operator-declared measurements taken on the project Xbox One S (Developer
 Mode, "Game" designation) during the Pithos fork bring-up, via the LAN API
 on the installed `Pithos.Xbox` package. These are session receipts, not

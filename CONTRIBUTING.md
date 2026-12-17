@@ -1,6 +1,8 @@
-# Contributing to xllama
+# Contributing to VisionPsy2 on Xbox
 
-Thanks for helping. This is a fork targeting **Xbox One S consoles
+Thanks for helping. This repository (`Sco-a/visionpsy2-xbox`) builds the
+VisionPsy2-490M product: the Pithos frontend on the D3D12 backend, targeting
+**Xbox One S consoles
 (Developer Mode)**. Most constraints come from the UWP/AppContainer sandbox, so read
 [`AGENTS.md`](AGENTS.md) (conventions + repo map) and
 [`docs/uwp-constraints.md`](docs/uwp-constraints.md) first.

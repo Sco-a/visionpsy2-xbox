@@ -45,10 +45,9 @@ AutopilotAction send(const wchar_t* text) {
 
 TEST_CASE("autopilot: the op table matches what the driver implements") {
     for (const char* name :
-         {"send",        "new_chat",       "load_chat",    "set_model",   "set_api",
-          "set_routing", "set_sampling",   "set_kv_reuse", "set_taesd",   "set_system_prompt",
-          "wait_idle",   "generate_image", "mark",         "show_pane",   "rate",
-          "start_train", "train_status",   "gpu_selftest", "dump_logits", "quit"})
+         {"send", "new_chat", "load_chat", "set_model", "set_api", "set_routing", "set_sampling",
+          "set_kv_reuse", "set_taesd", "set_system_prompt", "wait_idle", "generate_image", "mark",
+          "show_pane", "rate", "gpu_selftest", "dump_logits", "quit"})
         CHECK(autopilot_op_known(name));
 
     CHECK_FALSE(autopilot_op_known("sned"));  // typo

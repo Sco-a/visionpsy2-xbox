@@ -15,6 +15,8 @@
 # - ID.mmproj is the projector of model ID and comes along with it.
 #
 # Regenerate with tools/gen-models-tsv.py after editing the catalogue.
+visionpsy2-490m	VisionPsy2-490M-q4_k_m-imat.gguf	244321248	4a4e4740e1867d54acaa0d1a2eb189c08e30e1a63a29ee93cd4e0da9116595be	validated	2	https://huggingface.co/qvac/VisionPsy2-490M-GGUF/resolve/main/VisionPsy2-490M-q4_k_m-imat.gguf	VisionPsy2 490M Q4_K_M (GGUF · D3D12)
+visionpsy2-490m.mmproj	VisionPsy2-490M-q8.gguf	113564288	fc5ef34ef2f6d5f87aa6876f678db20d1c49c2eaa3cd59a9e860309a4870a622	validated	2	https://huggingface.co/qvac/VisionPsy2-490M-GGUF/resolve/main/mmproj-VisionPsy2-490M-q8.gguf	VisionPsy2 490M Q4_K_M (GGUF · D3D12) (mmproj)
 ministral-3-3b-reasoning-2512-q4km	Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf	2146496256	a2648395d533b6d1408667d00e0b778f3823f3f3179ba371f89355f2e957e42e	validated	3	https://huggingface.co/unsloth/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main/Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf	Ministral 3 3B Reasoning 2512 (Q4_K_M · GGUF · D3D12)
 ministral-3-3b-reasoning-2512-q4km.mmproj	mmproj-Q8_0.gguf	448285088	f0e34ffcc888dfe1d05d6615426d6a5674b27d2e55a4043a1ec3964febaae0f7	validated	2	https://huggingface.co/ggml-org/Ministral-3-3B-Reasoning-2512-GGUF/resolve/main/mmproj-Ministral-3-3B-Reasoning-2512-Q8_0.gguf	Ministral 3 3B Reasoning 2512 (Q4_K_M · GGUF · D3D12) (mmproj)
 qwen35-0.8b	Qwen3.5-0.8B-Q4_K_M.gguf	532517120	bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517	experimental	2	https://github.com/gianlucamazza/xllama/releases/download/models-v1/Qwen3.5-0.8B-Q4_K_M.gguf	Qwen3.5 0.8B (GGUF · CPU)

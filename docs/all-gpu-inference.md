@@ -6,6 +6,11 @@ keeps only the I/O and sampling around the model: image decode/resize,
 tokenization, the sampler and logits readback, the HTTP API and the session
 orchestration. **All model compute is on the GPU.**
 
+These receipts are from the bench models (SmolVLM-256M vision, LFM2.5-1.2B text),
+not from the shipping default. The product model is VisionPsy2-490M (Q4_K_M main
+LM plus a Q8_0 vision projector); its current numbers live in
+[benchmarks.md](./benchmarks.md), and this page claims none for it.
+
 This page is the authoritative home for that split and for the measured
 numbers. The LAN contract is [api-endpoint.md](./api-endpoint.md); the GGUF
 decode design is [gguf-gpu-decode.md](./gguf-gpu-decode.md); console gates are

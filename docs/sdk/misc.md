@@ -23,16 +23,15 @@ ToolBudgetError tool_prompt_too_long(int n_tokens, int n_tokens_without_tools, i
 
 ```cpp
 enum class CancelTarget {
-    None,     // nothing is running
-    Image,    // diffuse-cancel.flag
-    Training, // the training abort flag
-    Text,     // the inference abort flag
+    None,  // nothing is running
+    Image, // diffuse-cancel.flag
+    Text,  // the inference abort flag
 };
 
-CancelTarget cancel_target(bool image_running, bool training_running, bool text_running);
+CancelTarget cancel_target(bool image_running, bool text_running);
 ```
 
-Precedence: image > training > text.
+Precedence: image > text.
 
 ## JSON Utilities
 
@@ -50,29 +49,6 @@ inline constexpr int kSpecNgramDefault = 2;
 std::vector<int32_t> prompt_lookup_draft(const std::vector<int32_t>& history,
                                          int n_gram = kSpecNgramDefault,
                                          int k_max = kSpecDraftKDefault);
-```
-
-## Personalization (Phase 11)
-
-```cpp
-struct PersonalizeSpec {
-    std::string base_model;
-    std::string dataset_path = "training/samples.jsonl";
-    std::string out_dir = "training/out/personalized";
-    std::string name = "personalized";
-    int last_block = -1;
-    int epochs = 8;
-    float learning_rate = 2e-4f;
-    int n_ctx_train = 256;
-    std::string eval_prompt;
-    std::string eval_expect_contains;
-};
-
-bool build_personalize_job(const PersonalizeSpec& spec, TrainingJob& out,
-                           std::string* err = nullptr);
-std::vector<std::string> last_block_param_filter(int last_block);
-int guess_last_block_from_model_id(const std::string& model_id);
-int count_usable_preference_samples(const std::string& samples_path);
 ```
 
 ## Preference Capture

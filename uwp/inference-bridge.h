@@ -5,10 +5,8 @@
 
 #include <cstddef>
 
-#include "xllama/device_train.h"
 #include "xllama/inference.h"
 #include "xllama/inference_params.h"
-#include "xllama/training_params.h"
 
 namespace xllama::bridge {
 
@@ -106,22 +104,5 @@ std::size_t run_diffuse();
 // scripts/validate-logit-parity.sh pulls the dump and diffs it against the
 // llama.cpp golden via scripts/compare-logits.py.
 void run_logits();
-
-// Lane B on-device training (ggml-opt partial FT). Triggered by
-// LocalFolder\train.flag; reads the job from LocalState\training\job.json
-// (paths inside the job are resolved relative to LocalState), runs
-// prepare → train → export → evaluate in-process on the CPU, and writes
-// <out_dir>\result.json plus a training\result.done marker. See
-// docs/training-architecture.md Lane B and scripts/validate-console-training.sh
-// device-train.
-void run_train();
-
-// Shared runner used by headless train.flag and the in-app personalize path
-// (#116). Localizes relative job paths to LocalState, writes
-// training/progress.json on each progress tick, and returns the engine result.
-// Does NOT exit the process — safe to call while XAML is up.
-// XLLAMA_DEVICE_TRAIN builds only; otherwise returns success=false.
-xllama::TrainingResult run_train_job_localized(const xllama::TrainingJob& job,
-                                               const xllama::DeviceTrainCallbacks& cb = {});
 
 } // namespace xllama::bridge

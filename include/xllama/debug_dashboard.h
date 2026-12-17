@@ -79,7 +79,6 @@ struct DebugDashboardInputs {
 
     bool gui_generating = false;
     bool gui_diffusing = false;
-    bool gui_training = false;
 
     // No queue exists on current main; leave unset so the snapshot says so.
     std::optional<uint64_t> queue_depth;
@@ -134,7 +133,7 @@ inline DebugAdmissionState admission_state(const DebugDashboardInputs& in) {
     if (in.preloading)
         return DebugAdmissionState::Preloading;
     const bool api_busy = in.activity_available && in.activity.in_flight.has_value();
-    if (api_busy || in.gui_generating || in.gui_diffusing || in.gui_training)
+    if (api_busy || in.gui_generating || in.gui_diffusing)
         return DebugAdmissionState::Busy;
     return DebugAdmissionState::Idle;
 }

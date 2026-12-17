@@ -1,5 +1,11 @@
 # Community forks
 
+This page inventories public forks of the upstream
+[xllama](https://github.com/gianlucamazza/xllama) project; its issue and PR
+links point at upstream. This repository is
+[`Sco-a/visionpsy2-xbox`](https://github.com/Sco-a/visionpsy2-xbox)
+(VisionPsy2-490M, package `Pithos.Xbox`).
+
 What the public forks of xllama contain, what was taken, and why the rest was
 not. Reviewed on 2026-10-14 against `main` (llama.cpp `d812350`). Each verdict
 names its evidence and what would reopen it. Two independent agent reviews
@@ -319,7 +325,7 @@ These are the fork's numbers, not upstream measurements:
   MSVC package ([crossbuild-console.md](crossbuild-console.md)).
 
 **Not taken: the port.** The verdict is the one given for
-[bjoern2088](#bjoern2088-xbox-one-x). The product targets Series S, and the
+[bjoern2088](#bjoern2088-xbox-one-x). Upstream targets Series S, and the
 scalar dot and the `cs_5_1` shaders would replace kernels that the Series S
 numbers depend on. The fork does supply what that review said was missing, a
 result from an Xbox One. Reopen as a separate build lane if Xbox One becomes a

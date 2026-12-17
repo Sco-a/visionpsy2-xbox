@@ -39,7 +39,6 @@
     #include "xllama/local_knob.h"
     #include "xllama/model_provision.h"
     #include "xllama/path_utils.h"
-    #include "xllama/personalize.h"
     #include "xllama/platform.h"
     #include "xllama/preference_capture.h"
     #include "xllama/prompt_budget.h"
@@ -2825,7 +2824,7 @@ std::string handle_embedding_locked(const std::string& body, const char*& status
 }
 
 // ---------------------------------------------------------------------------
-// #118 — preferences / training status / images
+// #118 — preferences / images
 // ---------------------------------------------------------------------------
 
 std::string base64_encode(const std::string& in) {
@@ -2857,19 +2856,6 @@ std::string base64_encode(const std::string& in) {
             out.push_back('=');
         }
     }
-    return out;
-}
-
-std::string read_file_bytes(const std::string& path) {
-    FILE* f = _wfopen(::xllama::utf8_to_wstring(path).c_str(), L"rb");
-    if (!f)
-        return {};
-    std::string out;
-    char buf[4096];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
-        out.append(buf, n);
-    fclose(f);
     return out;
 }
 
@@ -2918,45 +2904,6 @@ std::string handle_preferences(const std::string& body, const char*& status) {
     ok.Insert(L"path", JsonValue::CreateStringValue(L"training/samples.jsonl"));
     status = "200 OK";
     return winrt::to_string(ok.Stringify());
-}
-
-// GET /v1/training/status — result.done + progress.json + optional result.json.
-std::string handle_training_status() {
-    const std::string done_raw = ::xllama::read_local_text("training/result.done");
-    const std::string done = ::xllama::parse_train_result_done(done_raw);
-    const std::string progress = ::xllama::read_local_text("training/progress.json");
-    const std::string result_path =
-        ::xllama::resolve_local_path("training/out/personalized/result.json");
-    const std::string result_body = read_file_bytes(result_path);
-
-    std::string state = "idle";
-    if (!progress.empty() && done.empty())
-        state = "running";
-    else if (done == "ok")
-        state = "ok";
-    else if (done == "fail")
-        state = "fail";
-
-    JsonObject root;
-    root.Insert(L"state", JsonValue::CreateStringValue(winrt::to_hstring(state)));
-    if (!done.empty())
-        root.Insert(L"result_done", JsonValue::CreateStringValue(winrt::to_hstring(done)));
-    if (!progress.empty()) {
-        JsonObject prog{nullptr};
-        if (JsonObject::TryParse(winrt::to_hstring(progress), prog) && prog)
-            root.Insert(L"progress", prog);
-        else
-            root.Insert(L"progress_raw", JsonValue::CreateStringValue(winrt::to_hstring(progress)));
-    }
-    if (!result_body.empty()) {
-        JsonObject res{nullptr};
-        if (JsonObject::TryParse(winrt::to_hstring(result_body), res) && res)
-            root.Insert(L"result", res);
-    }
-    const int samples = ::xllama::count_usable_preference_samples(
-        ::xllama::resolve_local_path(::xllama::kPreferenceSamplesRelPath));
-    root.Insert(L"usable_samples", JsonValue::CreateNumberValue(samples));
-    return winrt::to_string(root.Stringify());
 }
 
 // POST /v1/images/generations — image generation is not part of this fork
@@ -3635,12 +3582,6 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
                 json = error_json(failure.message);
             }
             write_response(socket, status, json);
-            return;
-        }
-
-        // #118: training status (read-only files).
-        if (req.method == "GET" && req.path == "/v1/training/status") {
-            write_response(socket, "200 OK", handle_training_status());
             return;
         }
 

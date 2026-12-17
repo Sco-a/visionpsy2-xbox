@@ -132,11 +132,13 @@ Then start the install.
 Launch xllama from Dev Home. What happens on first launch is in [First launch](#first-launch).
 
 A higher version with the same identity installs over the old one and
-**preserves** LocalState. This fork of the Pithos frontend uses the identity
-`Pithos.Xbox`; the xllama releases it grew from used `GianlucaMazza.xllama`.
-The two are different apps for Windows, so moving between them starts with an
-empty LocalState (models must be downloaded or provisioned again). Device
-Portal refuses a same-version install with different contents. After install,
+**preserves** LocalState. This repository builds the identity `Pithos.Xbox`
+(the VisionPsy2 product); the Ministral-focused build of the same codebase
+uses `Pithos.Xllama`, and the xllama releases it grew from used
+`GianlucaMazza.xllama`. Each identity is a different app for Windows, so
+moving between them starts with an empty LocalState (models must be
+downloaded or provisioned again). Device Portal refuses a same-version
+install with different contents. After install,
 check **App type** in Dev Home (tile → View details): the measured figures
 assume the **Game** designation (`uwp-constraints.md §5`).
 
@@ -236,15 +238,15 @@ Notes:
 
 ## First launch
 
-Launch xllama from Dev Home (or `./scripts/deploy.sh start-app`). The app
+Launch Pithos from Dev Home (or `./scripts/deploy.sh start-app`). The app
 downloads the default chat model with a progress bar, then opens the chat.
 On all builds that default is
-**Ministral 3B Reasoning 2512 Q4_K_M** (~2.15 GB catalogue download). See
+**VisionPsy2-490M Q4_K_M** (~0.24 GB, plus a ~0.11 GB vision projector). See
 [using-the-app.md](./using-the-app.md) from here.
 
-For image generation: not available in this build (no diffusion backend,
-no image model in `models.tsv`); the Image dialog says so and downloads
-nothing.
+For image generation: not available in this build (no diffusion backend);
+the product accepts image input through the vision projector, it does not
+generate images. The Image dialog says so and downloads nothing.
 
 ## Troubleshooting
 

@@ -210,7 +210,7 @@ void PithosTvView::Build(bool show_stop_server) {
     name.Inlines().Append(suffix);
     title.Children().Append(name);
     title.Children().Append(
-        MakeText(L"Ministral 3 on Xbox One \u00b7 chat and local API", 13, kMuted));
+        MakeText(L"VisionPsy2 on Xbox One \u00b7 chat and local API", 13, kMuted));
     m_loadingBar = ProgressBar();
     m_loadingBar.IsIndeterminate(true);
     m_loadingBar.Visibility(Visibility::Collapsed);

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-xllama moves fast and only the latest tagged release receives security fixes.
+The VisionPsy2 Xbox app moves fast and only the latest release receives security fixes.
 
 | Version        | Supported |
 | -------------- | --------- |
@@ -12,7 +12,7 @@ xllama moves fast and only the latest tagged release receives security fixes.
 ## Reporting a vulnerability
 
 Use GitHub's **private vulnerability reporting**:
-<https://github.com/Sco-a/xllama/security/advisories/new>
+<https://github.com/Sco-a/visionpsy2-xbox/security/advisories/new>
 
 Please do not open public issues for suspected vulnerabilities.
 
