@@ -135,7 +135,7 @@ struct ApiKeyConfig {
 
 // |present| is false only when the file could not be opened. A key file that
 // is invalid (too long, embedded whitespace/control bytes) is fail-closed;
-// an absent or empty file keeps the server open as before.
+// an absent or present-but-empty file denies (fail-closed) as before.
 inline ApiKeyConfig make_api_key_config(std::string_view raw, bool present) {
     ApiKeyConfig out;
     if (!present)
