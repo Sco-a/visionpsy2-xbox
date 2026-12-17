@@ -1276,8 +1276,16 @@ CatalogueSessionPolicy catalogue_session_policy(const std::string& model) {
 // may name one) are left to the session loader. The caller holds hub.mtx, so
 // this must not call current_model_id() (it try_locks the same mutex).
 bool model_servable_locked(const std::string& model) {
-    if (model.find_first_of("\\/:") != std::string::npos)
-        return true;
+    if (model.find_first_of("\\/:") != std::string::npos) {
+        // A raw path is servable only when the operator configured it in
+        // LocalState\model.txt: a LAN client must not turn an arbitrary path
+        // into a load-and-probe oracle (200/404/500 reveals existence).
+        std::string configured = ::xllama::read_local_text("model.txt");
+        while (!configured.empty() && (configured.back() == '\n' || configured.back() == '\r' ||
+                                       configured.back() == ' ' || configured.back() == '\t'))
+            configured.pop_back();
+        return !configured.empty() && model == configured;
+    }
     if (::xllama::session_hub().model == model)
         return true;
     // A bundled GGUF has no LocalState copy: resolve_model_path returns the
