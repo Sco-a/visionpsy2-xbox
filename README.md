@@ -132,6 +132,21 @@ Issues and pull requests belong to this repository. Never commit
 credentials, certificates or `.env` files. Console credentials live only in
 `~/.config/xllama/xbox-env`. See [SECURITY.md](SECURITY.md) for reporting.
 
+## Citation
+
+If you use this project, cite it. GitHub also shows **Cite this repository**
+from [CITATION.cff](CITATION.cff).
+
+```bibtex
+@software{sco_pithos_visionpsy_2026,
+  author = {Sco},
+  title  = {{Pithos.VisionPsy}: VisionPsy2-490M inference on Xbox One S},
+  year   = {2026},
+  url    = {https://github.com/Sco-a/visionpsy2-xbox},
+  note   = {Independent project built on xllama (Gianluca Mazza) and the Pithos frontend (benmaster82)}
+}
+```
+
 ## Acknowledgements and licence
 
 Upstream research package that describes this codebase's origin (not a release
