@@ -10,6 +10,19 @@
 
 // F01: the audit sent max_tokens -1, 1.5 and 2147483647 and got 200 for all three.
 
+TEST_CASE("api key config fails closed on a present but unusable key file") {
+    using xllama::api_key_allows;
+    using xllama::make_api_key_config;
+    CHECK_FALSE(make_api_key_config("", false).required); // no file: open LAN
+    CHECK(make_api_key_config("", true).required);        // empty file: deny
+    CHECK_FALSE(api_key_allows(make_api_key_config("", true), ""));
+    CHECK(make_api_key_config("secret", true).required);
+    CHECK(api_key_allows(make_api_key_config("secret", true), "Bearer secret"));
+    CHECK(api_key_allows(make_api_key_config("  secret \n", true), "Bearer secret"));
+    CHECK_FALSE(api_key_allows(make_api_key_config("secret", true), "Bearer other"));
+    CHECK_FALSE(api_key_allows(make_api_key_config("secret", true), ""));
+}
+
 TEST_CASE("validate_max_tokens: whole numbers from 1 to n_ctx - 1") {
     using xllama::validate_max_tokens;
     CHECK(validate_max_tokens("max_tokens", 1, 2048).value == 1);

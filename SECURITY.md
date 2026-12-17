@@ -42,8 +42,9 @@ The LAN endpoint is opt-in and default OFF, binds to the local network only,
 and requires the app in the foreground (UWP PLM). It carries no authentication
 by default; setting `LocalState\api-key.txt` requires `Authorization: Bearer`
 on the API routes. It is a single-operator research tool, not a multi-user
-service, and it sends no CORS origin grant, so browser pages from other origins
-cannot read its responses.
+service, and it sends no CORS origin grant, so ordinary cross-origin browser pages
+cannot read its responses. (A DNS-rebinding page would count as same-origin;
+the API is opt-in and meant for a trusted LAN.)
 Reports demonstrating impact beyond "anyone on the LAN can call a documented
 endpoint" are especially valuable.
 

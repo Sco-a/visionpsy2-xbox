@@ -145,8 +145,12 @@ inline ApiKeyConfig make_api_key_config(std::string_view raw, bool present) {
         return out;
     }
     const std::string_view key = trim_http_space(raw);
-    if (key.empty())
+    if (key.empty()) {
+        // Present but empty: fail closed. An operator who created the file
+        // must not silently keep an open LAN.
+        out.required = true;
         return out;
+    }
     out.required = true;
     if (key.size() > kMaxApiKeyChars)
         return out;
