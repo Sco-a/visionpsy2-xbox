@@ -355,8 +355,9 @@ ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
             f.reasoning_open_tag = "[THINK]";
             f.reasoning_close_tag = "[/THINK]";
             f.preserved_tokens = {"[THINK]", "[/THINK]"};
-            // The official SYSTEM_PROMPT.txt asks the model to emit the
-            // opener itself; the generation prompt ends at [/INST].
+            // The default system asks for the angle block; the square tags stay
+            // preserved because the weights were trained with them and the
+            // splitter accepts both families.
             if (!thinking)
                 f.gen_suffix = "[THINK][/THINK]\n\n";
             f.strip_thinking_content = true;

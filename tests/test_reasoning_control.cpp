@@ -250,16 +250,19 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
 
 TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     const std::string id = "ministral-3-3b-reasoning-2512-q4km";
-    // One system message: the custom text plus the official SYSTEM_PROMPT.txt.
+    // One system message: the Sarah default asking for the angle think block.
     CHECK(std::string(kDefaultSystemPrompt) == "Você é a Sarah, uma assistente de IA criada pelo "
                                                "Alison. Responda em português brasileiro.");
     // C++17: std::string::ends_with is C++20.
     const std::string mistral_system = kMistralReasoningSystem;
-    const std::string mistral_tail = "[/THINK]Here, provide a self-contained response.";
+    const std::string mistral_tail = "Aqui, dê a resposta final ao usuário.";
     const bool mistral_tail_ok = mistral_system.size() >= mistral_tail.size() &&
                                  mistral_system.compare(mistral_system.size() - mistral_tail.size(),
                                                         mistral_tail.size(), mistral_tail) == 0;
     CHECK(mistral_tail_ok);
+    // The default system asks for the literal angle tags, not [THINK].
+    CHECK(mistral_system.find("<think>") != std::string::npos);
+    CHECK(mistral_system.find("</think>") != std::string::npos);
     CHECK(default_system_for(id, false) == kMistralReasoningSystem);
     CHECK(default_system_for(id, true) == kMistralReasoningSystem);
     CHECK(default_system_for("ministral-3-3b-instruct-2512-q4km", false) == kDefaultSystemPrompt);
@@ -283,6 +286,11 @@ TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
     split = on.split_output("[THINK]ainda planejando");
     CHECK(split.reasoning == "ainda planejando");
     CHECK(split.content.empty());
+    // A reply in the angle form the current default system asks for splits
+    // the same way.
+    split = on.split_output("<think>plano</think>resposta");
+    CHECK(split.reasoning == "plano");
+    CHECK(split.content == "resposta");
 
     // The 3B is thinking-only: the API refuses to turn it off, but a level
     // survives as a thinking-token budget.
