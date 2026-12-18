@@ -51,6 +51,11 @@
 #                    via bench_prompt_lookup.txt=1. Host column tagged -plookup.
 #                    Off (file deleted) when the flag is absent so a prior on
 #                    run cannot leak into the next.
+#   --draft-model M  Draft-model speculative decoding (greedy only): M is a
+#                    catalogue model id (or .gguf path) already on the console,
+#                    uploaded as draft-model.txt; --draft-k K (1..8, default 4)
+#                    goes to draft-k.txt. Host column tagged -draftK. Absent =
+#                    both files deleted, so the OFF arm is the current decode.
 #   --timeout S      Harness wait for bench-result.csv.done (default: 300, or
 #                    XLLAMA_BENCH_TIMEOUT_S). A timeout or in-app stall is
 #                    recorded as a CSV row (host suffix -timeout/-stall/-hung)
@@ -93,6 +98,8 @@ FLASH_ATTN=-1   # -1 = llama.cpp auto, 0 = off, 1 = on; #582 A/B knob, GGUF only
 GPU_LAYERS=0    # D2b: GGUF layers on the d3d12 backend; 0 = CPU
 IGNORE_EOG=0    # D2b: 1 = decode exactly n_predict tokens
 PROMPT_LOOKUP=0 # 1 = W2 prompt-lookup; #210 A/B knob, GGUF only
+DRAFT_MODEL=""  # draft-model speculative decoding: catalogue id or .gguf path
+DRAFT_K=4       # draft depth (1..kDraftSpecKMax)
 N_RUNS=4        # warmup run 1 dropped; runs 2..N recorded individually (W1.1) → 3 by default
 BENCH_TIMEOUT_S="${XLLAMA_BENCH_TIMEOUT_S:-300}"
 STALL_TIMEOUT_S=""          # empty = in-app default (180); 0 = disable
@@ -153,6 +160,14 @@ while [[ $# -gt 0 ]]; do
 	--prompt-lookup)
 		PROMPT_LOOKUP=1
 		shift
+		;;
+	--draft-model)
+		DRAFT_MODEL="${2:?--draft-model requires a model id or .gguf path}"
+		shift 2
+		;;
+	--draft-k)
+		DRAFT_K="${2:?--draft-k requires a value}"
+		shift 2
 		;;
 	--timeout)
 		BENCH_TIMEOUT_S="${2:?--timeout requires a value}"
@@ -304,6 +319,12 @@ cleanup() {
 	fi
 	# A declaration belongs to this invocation, not to a later manual bench.
 	delete_from_localstate "bench_hardware.txt"
+	# Draft knobs are read by the interactive app too: a spec arm must not
+	# leave the next app launch opted in.
+	if [[ -n "$DRAFT_MODEL" ]]; then
+		delete_from_localstate "draft-model.txt"
+		delete_from_localstate "draft-k.txt"
+	fi
 	rm -rf "$TMPDIR_LOCAL"
 	wdp_curl_auth_cleanup
 }
@@ -399,6 +420,7 @@ bench_host_base() {
 	((GPU_LAYERS > 0)) && host+="-g${GPU_LAYERS}"
 	((IGNORE_EOG != 0)) && host+="-noeog"
 	((PROMPT_LOOKUP != 0)) && host+="-plookup"
+	[[ -n "$DRAFT_MODEL" ]] && host+="-draft${DRAFT_K}"
 	printf '%s' "$host"
 }
 
@@ -599,6 +621,18 @@ for ((run = 1; run <= N_RUNS; run++)); do
 		delete_from_localstate "bench_prompt_lookup.txt"
 		verify_deleted "bench_prompt_lookup.txt" 5 || true
 	fi
+	# Draft-model spec: the same operator knobs the interactive session reads.
+	# The OFF arm must not inherit them from a previous ON arm.
+	if [[ -n "$DRAFT_MODEL" ]]; then
+		printf '%s' "$DRAFT_MODEL" >"${TMPDIR_LOCAL}/draft-model.txt"
+		printf '%d' "$DRAFT_K" >"${TMPDIR_LOCAL}/draft-k.txt"
+		upload_to_localstate "${TMPDIR_LOCAL}/draft-model.txt"
+		upload_to_localstate "${TMPDIR_LOCAL}/draft-k.txt"
+	else
+		delete_from_localstate "draft-model.txt"
+		delete_from_localstate "draft-k.txt"
+		verify_deleted "draft-model.txt" 5 || true
+	fi
 	if [[ -n "$STALL_TIMEOUT_S" ]]; then
 		upload_to_localstate "${TMPDIR_LOCAL}/bench_stall_timeout.txt"
 	else
@@ -632,6 +666,13 @@ for ((run = 1; run <= N_RUNS; run++)); do
 
 	local_csv="${TMPDIR_LOCAL}/run${run}.csv"
 	download_from_localstate "bench-result.csv" "$local_csv"
+	# Draft A/B: pull the transcript too, one file per run, so the OFF and ON
+	# arms can be compared byte for byte (the CSV has no text column).
+	if [[ -n "$DRAFT_MODEL" ]]; then
+		text_base="${OUT_CSV:-${REPO_ROOT}/bench/results/phase-gguf.csv}"
+		download_from_localstate "bench-output.txt" \
+			"${text_base%.csv}-draft${DRAFT_K}-run${run}.txt"
+	fi
 	data_row=$(tail -n +2 "$local_csv" 2>/dev/null | head -1)
 	if [[ -n "$data_row" ]]; then
 		# The device writes the row; this script owns the header. A build older

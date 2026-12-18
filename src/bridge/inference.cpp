@@ -43,8 +43,10 @@ InferenceResult run_inference_llama(const InferenceParams& params);
     #include "llama.h"
 
     #include "decode_loop.h"
+    #include "draft_spec.h" // opt-in draft-model speculative decoding
     #include "llama_gpu.h"
-    #include "sampler_chain.h" // shared sampler chain (#125); needs llama.h
+    #include "memory_estimate.h" // no_alloc dry run + admission
+    #include "sampler_chain.h"   // shared sampler chain (#125); needs llama.h
     #include "xllama/llama_raii.h"
     #include "xllama/tensor_capture.h"
 
@@ -330,7 +332,8 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
         // tokens per matmul. llama.cpp clamps it to n_batch when smaller.
         cparams.n_ubatch = 512;
     }
-    uint32_t outputs_max = gguf_gpu_outputs_max(false, params.prompt_lookup);
+    uint32_t outputs_max =
+        gguf_gpu_outputs_max(false, params.prompt_lookup || !params.draft_model_path.empty());
     if (params.dump_logits_stride > 0 && !params.dump_logits_path.empty()) {
         // A per-position dump asks for many logits rows per ubatch; the GPU
         // path's one-row reserve would make llama.cpp assert on the first one.
@@ -420,6 +423,42 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     }
 
     const llama_vocab* vocab = llama_model_get_vocab(model.get());
+
+    // Opt-in draft model (draft-model.txt / --draft-model): a second, smaller
+    // model with the same vocabulary drafts tokens this context verifies in
+    // one batch. It runs on the CPU, so its whole charge is host memory; the
+    // admission sees the main model already in the working set and refuses
+    // the pair when it does not fit.
+    LlamaModelPtr draft_model;
+    LlamaContextPtr draft_ctx;
+    int draft_k = 0;
+    if (!params.draft_model_path.empty()) {
+        std::string derr;
+        const std::optional<DraftSpecPlan> dplan =
+            plan_draft_spec(params.draft_model_path, static_cast<int>(cparams.n_ctx), n_threads,
+                            params.draft_max, &derr);
+        if (!dplan) {
+            res.error_msg = derr;
+            log_output("[xllama] " + res.error_msg + "\n");
+            return res;
+        }
+        const std::optional<SessionMemory> dneed =
+            estimate_session_memory(dplan->path, dplan->mparams, dplan->cparams);
+        const MemoryVerdict dav = admit_memory(dneed, dplan->n_ctx);
+        if (!dneed || !dav.ok) {
+            res.error_msg = dneed ? dav.message
+                                  : std::string(kMemoryRefusalPrefix) +
+                                        "cannot size the draft model: " + dplan->id;
+            log_output("[xllama] " + res.error_msg + "\n");
+            return res;
+        }
+        if (!load_draft_spec(*dplan, vocab, &draft_model, &draft_ctx, &derr)) {
+            res.error_msg = derr;
+            log_output("[xllama] " + res.error_msg + "\n");
+            return res;
+        }
+        draft_k = dplan->k;
+    }
 
     // parse_special only for --chat: there the prompt is a rendered template
     // whose markers must map to the model's special ids (see session.cpp). A raw
@@ -521,6 +560,21 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
         log_output(("[xllama] " + res.error_msg + "\n").c_str());
         return res;
     }
+    // Draft model: mirror the prompt once, charged to the prompt phase (this
+    // runs before prompt_ms is read). False = no drafts this run; the
+    // generation itself is unaffected.
+    bool draft_ready = false;
+    if (draft_ctx) {
+        const bool fits = static_cast<int>(tokens.size()) + draft_k <
+                          static_cast<int>(llama_n_ctx(draft_ctx.get()));
+        if (fits) {
+            llama_memory_clear(llama_get_memory(draft_ctx.get()), true);
+            draft_ready = prefill_chunked(draft_ctx.get(), tokens.data(),
+                                          static_cast<int>(tokens.size()), nullptr);
+        }
+        if (!draft_ready)
+            log_output("[xllama] draft spec: prime failed, drafts off this run\n");
+    }
     const double prompt_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prompt0)
             .count();
@@ -583,8 +637,15 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     if (params.prompt_lookup)
         dlp.spec_k = kGgufSpecDraftK; // one tiled-GEMM verify per weight read
     dlp.ignore_eog = params.ignore_eog;
-    // Prefill has finished. Lookup can append directly to the prompt buffer.
-    dlp.token_history = params.prompt_lookup ? &tokens : nullptr;
+    // Greedy is what makes draft verification exact; prompt lookup already uses
+    // the chain directly. This only enables the draft gate (and the GPU argmax
+    // fast path where the backend exports one).
+    dlp.greedy = params.sampling().is_greedy();
+    dlp.draft_ctx = draft_ready ? draft_ctx.get() : nullptr;
+    dlp.draft_k = draft_k;
+    // Prefill has finished. Lookup and the draft model can append directly to
+    // the prompt buffer.
+    dlp.token_history = (params.prompt_lookup || draft_ready) ? &tokens : nullptr;
     dlp.watchdog = &wd;
     wd.enter_decode(params.n_predict);
     const DecodeLoopResult dlr = decode_loop(dlp, res.output_text);

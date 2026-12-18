@@ -6,6 +6,7 @@
 #include "xllama/api_sampling.h" // find_api_sampling_field
 #include "xllama/local_knob.h"   // parse_knob_i64
 #include "xllama/session_spec.h" // kGgufNThreadsMax
+#include "xllama/speculative.h"  // kDraftSpecKMax
 
 #include <charconv>
 #include <cmath>
@@ -53,6 +54,12 @@ static void print_help(const char* prog) {
                  "      --prompt-lookup  Draft-free n-gram speculative decoding (GGUF;\n"
                  "                       Phase 15 W2 #210). Default off; host timings are\n"
                  "                       not product claims — console A/B decides ship\n"
+                 "      --draft-model <m>\n"
+                 "                       Draft-model speculative decoding (GGUF, greedy\n"
+                 "                       only): a smaller model id or .gguf path drafts\n"
+                 "                       tokens this model verifies in one batch.\n"
+                 "                       Default off\n"
+                 "      --draft-k <N>    Draft depth for --draft-model (1..8, default 4)\n"
                  "      --membw          Run the CPU memory-bandwidth micro-bench and\n"
                  "                       exit (no model needed); prints read/copy/triad GB/s\n"
                  "      --diskbw         Run the disk read-bandwidth micro-bench and exit\n"
@@ -220,6 +227,8 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
         {"capture-tensors", required_argument, nullptr, 32},
         {"capture-spec", required_argument, nullptr, 33},
         {"dump-logits-stride", required_argument, nullptr, 34},
+        {"draft-model", required_argument, nullptr, 35},
+        {"draft-k", required_argument, nullptr, 36},
         {"help", no_argument, nullptr, 'h'},
         {nullptr, 0, nullptr, 0}};
 
@@ -350,6 +359,12 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
             break;
         case 34:
             valid = parse_whole(optarg, out.dump_logits_stride, 1, std::numeric_limits<int>::max());
+            break;
+        case 35:
+            out.draft_model_path = optarg;
+            break;
+        case 36:
+            valid = parse_whole(optarg, out.draft_max, 1, kDraftSpecKMax);
             break;
         case 'h':
             print_help(argv[0]);

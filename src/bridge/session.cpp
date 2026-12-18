@@ -59,16 +59,14 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
     #include "llama.h"
 
     #include "decode_loop.h" // shared prefill + generation loops; needs llama.h
+    #include "draft_spec.h"  // opt-in draft-model speculative decoding
     #include "llama_gpu.h"
-    #include "sampler_chain.h" // shared sampler chain (#125); needs llama.h
+    #include "memory_estimate.h" // no_alloc dry run + admission
+    #include "sampler_chain.h"   // shared sampler chain (#125); needs llama.h
     #include "xllama/ggml_d3d12.h"
     #include "xllama/llama_raii.h"
     #include "xllama/memory_admission.h"
     #include "xllama/session_spec.h"
-
-    // llama_get_memory_breakdown: exported by libllama, declared outside
-    // include/ (common/fit.cpp includes it the same way).
-    #include "../src/llama-ext.h"
 
     #include <vector>
 
@@ -247,49 +245,8 @@ llama_context_params make_context_params(int n_ctx, int n_threads, int n_batch, 
     return cparams;
 }
 
-// llama.cpp's dry run: the model and a context are created with no_alloc, and
-// llama_get_memory_breakdown reports the bytes every buffer would take. Not
-// common_get_device_memory_data (common/fit.h): it drops buffers whose device is
-// the CPU but that are not host buffers (CPU_REPACK holds most Q4_0 weights on
-// AVX2: 105 of ~700 MB counted for LFM2.5-1.2B) and it swaps the process-wide
-// logger, which install_llama_log sets once. nullopt when the dry run fails;
-// the real load then reports why.
-std::optional<SessionMemory> estimate_session_memory(const std::string& path,
-                                                     const llama_model_params& mparams,
-                                                     const llama_context_params& cparams,
-                                                     bool weights_resident = false) {
-    llama_model_params dry = mparams;
-    dry.no_alloc = true;
-    dry.load_mode = LLAMA_LOAD_MODE_NONE;
-    LlamaModelPtr model(llama_model_load_from_file(path.c_str(), dry));
-    if (!model)
-        return std::nullopt;
-    LlamaContextPtr ctx(llama_init_from_model(model.get(), cparams));
-    if (!ctx)
-        return std::nullopt;
-    SessionMemoryEstimate estimate(weights_resident);
-    for (const auto& [buft, mb] : llama_get_memory_breakdown(ctx.get())) {
-        const ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
-        const enum ggml_backend_dev_type type =
-            dev ? ggml_backend_dev_type(dev) : GGML_BACKEND_DEVICE_TYPE_CPU;
-        const bool on_device =
-            !ggml_backend_buft_is_host(buft) &&
-            (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU);
-        // An integrated GPU allocation consumes both the app and device quotas.
-        const bool on_host = !on_device || type == GGML_BACKEND_DEVICE_TYPE_IGPU;
-        estimate.add_buffer(mb.model, mb.context, mb.compute, on_host, on_device);
-    }
-    return estimate.charges();
-}
-
-::xllama::MemoryVerdict admit_memory(const std::optional<SessionMemory>& need, int n_ctx) {
-    if (!need)
-        return {};
-    const GpuMemInfo gpu = gpu_mem_info();
-    return admit_session_memory(*need, n_ctx, working_set_mb(), app_memory_limit_mb(),
-                                gpu.available ? gpu.current_mb : 0,
-                                gpu.available ? gpu.budget_mb : 0);
-}
+// llama.cpp's dry run and the admission around it live in memory_estimate.h,
+// shared with the one-shot inference path.
 
 class LlamaSession final : public Session {
     // Prefix checkpoints hold only the partial (recurrent / SWA) state.
@@ -354,6 +311,12 @@ class LlamaSession final : public Session {
     bool m_prompt_lookup = false;   // #210: draft-free speculative decoding
     bool m_prefix_snapshots = true; // hybrid prefix snapshots; false = opt out
     int m_gpu_layers = 0;           // layers on the d3d12 backend (llama_gpu.h)
+    // Opt-in draft model for speculative decoding (draft-model.txt). Loaded and
+    // admitted with the main model; its KV is re-primed per turn from
+    // m_kv_tokens and trimmed after every speculative round.
+    LlamaModelPtr m_draft_model;
+    LlamaContextPtr m_draft_ctx;
+    int m_draft_k = 0;
     // C4: the dry-run numbers already charged at load, logged when the lazy
     // context is actually created (no second no_alloc model load).
     std::size_t m_admitted_context_mb = 0;
@@ -373,11 +336,14 @@ class LlamaSession final : public Session {
                           int n_ctx, int n_threads, int n_batch, int n_ubatch, bool kv_q8,
                           bool prompt_lookup, bool prefix_snapshots, int gpu_layers,
                           std::string model_path, const llama_model_params& mparams,
+                          LlamaModelPtr draft_model, LlamaContextPtr draft_ctx, int draft_k,
                           const SessionMemory* admitted = nullptr)
         : m_model(std::move(model)), m_adapter(std::move(adapter)), m_lora_scale(lora_scale),
           m_n_ctx(n_ctx), m_n_threads(n_threads), m_n_batch(n_batch), m_n_ubatch(n_ubatch),
           m_kv_q8(kv_q8), m_prompt_lookup(prompt_lookup), m_prefix_snapshots(prefix_snapshots),
-          m_gpu_layers(gpu_layers), m_model_path(std::move(model_path)), m_mparams(mparams) {
+          m_gpu_layers(gpu_layers), m_draft_model(std::move(draft_model)),
+          m_draft_ctx(std::move(draft_ctx)), m_draft_k(draft_k),
+          m_model_path(std::move(model_path)), m_mparams(mparams) {
         if (admitted) {
             m_admitted_context_mb = admitted->host_context_mb;
             m_admitted_device_mb = admitted->device_mb;
@@ -426,9 +392,10 @@ class LlamaSession final : public Session {
         if (m_ctx)
             return true;
         {
+            const bool speculative = m_prompt_lookup || m_draft_ctx != nullptr;
             llama_context_params cparams =
                 make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
-                                    m_kv_q8, m_prompt_lookup, for_embedding);
+                                    m_kv_q8, speculative, for_embedding);
             if (for_embedding && !admit_new_context(cparams, err))
                 return false;
             m_ctx.reset(llama_init_from_model(m_model.get(), cparams));
@@ -437,7 +404,7 @@ class LlamaSession final : public Session {
                            "to default cache types (#171)\n");
                 cparams =
                     make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
-                                        /*kv_q8=*/false, m_prompt_lookup, for_embedding);
+                                        /*kv_q8=*/false, speculative, for_embedding);
                 if (!admit_new_context(cparams, err))
                     return false;
                 m_ctx.reset(llama_init_from_model(m_model.get(), cparams));
@@ -502,6 +469,22 @@ class LlamaSession final : public Session {
             }
         }
         return true;
+    }
+
+    // Mirror the committed history into the draft context once per turn. The
+    // draft KV is not restored with the main one, so each turn starts from a
+    // clear and pays one draft prefill; the caller charges it to the prompt
+    // phase, never to decode tok/s. False = no drafts this turn (history past
+    // the draft context, or a failed prefill): the turn still runs normally.
+    bool prime_draft_spec() {
+        if (!m_draft_ctx || m_kv_tokens.empty())
+            return false;
+        if (m_kv_tokens.size() + static_cast<size_t>(m_draft_k) >=
+            static_cast<size_t>(llama_n_ctx(m_draft_ctx.get())))
+            return false;
+        llama_memory_clear(llama_get_memory(m_draft_ctx.get()), true);
+        return prefill_chunked(m_draft_ctx.get(), m_kv_tokens.data(),
+                               static_cast<int>(m_kv_tokens.size()), nullptr);
     }
 
     InferenceResult generate(const GenerateParams& gp) override try {
@@ -918,6 +901,27 @@ class LlamaSession final : public Session {
                 capture_prefix_snapshot(/*head=*/true);
         }
 
+        // Clean stop at the context end (#173): each generated token needs a KV
+        // slot, so the loop must not outrun n_ctx - (kv_len + prompt). Clamped
+        // at 0 — an oversized full prompt yields a clean zero-token result.
+        // Computed here so the draft prime below can skip a zero-token turn.
+        const int n_predict_eff = std::max(0, std::min(gp.n_predict, m_n_ctx - kv_len - n_pf));
+
+        // Draft model: mirror the committed history once per turn, outside the
+        // decode timer. Its prefill is added to t_p_eval (prompt phase), and a
+        // failure only turns drafts off for this turn. Only a turn the loop
+        // could speculate on (greedy, no grammar) pays it.
+        bool draft_ready = false;
+        if (m_draft_ctx && n_predict_eff > 0 && gp.sampling().is_greedy() && gp.grammar.empty()) {
+            const auto t_draft0 = std::chrono::steady_clock::now();
+            draft_ready = prime_draft_spec();
+            res.t_p_eval_ms += std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - t_draft0)
+                                   .count();
+            if (!draft_ready)
+                log_output("[xllama] draft spec: prime failed, drafts off this turn\n");
+        }
+
         // Shared with run_inference — see src/bridge/sampler_chain.h and #125.
         // SamplingConfig::is_greedy() also covers temperature 0, where the full
         // chain must not run (the repetition penalty can flip the argmax).
@@ -950,11 +954,6 @@ class LlamaSession final : public Session {
         }
 
         const auto t_decode0 = std::chrono::steady_clock::now();
-
-        // Clean stop at the context end (#173): each generated token needs a KV
-        // slot, so the loop must not outrun n_ctx - (kv_len + prompt). Clamped
-        // at 0 — an oversized full prompt yields a clean zero-token result.
-        const int n_predict_eff = std::max(0, std::min(gp.n_predict, m_n_ctx - kv_len - n_pf));
 
         // The loop itself lives in decode_loop.h, shared with run_inference —
         // see there for why. What stays here is what is genuinely this session's:
@@ -1010,6 +1009,9 @@ class LlamaSession final : public Session {
         if (m_prompt_lookup)
             dlp.spec_k = kGgufSpecDraftK; // one tiled-GEMM verify per weight read
         dlp.token_history = &m_kv_tokens;
+        // Draft-model speculation: greedy-only is enforced inside the loop.
+        dlp.draft_ctx = draft_ready ? m_draft_ctx.get() : nullptr;
+        dlp.draft_k = m_draft_k;
         dlp.watchdog = &wd;
         wd.enter_decode(n_predict_eff);
         const DecodeLoopResult dlr = decode_loop(dlp, res.output_text);
@@ -1903,6 +1905,9 @@ struct LlamaLoadPlan {
     int n_ctx = 0;                     // bound_gguf_n_ctx(request, n_ctx_train)
     int n_ctx_train = 0;               // the model's trained context; 0 when unknown
     llama_context_params chat_cparams; // the context ensure_ctx() will create
+    // Opt-in draft model (draft-model.txt). Present when configured; a
+    // configured draft that cannot be resolved or sized fails the load.
+    std::optional<DraftSpecPlan> draft;
 };
 
 std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::string* err) {
@@ -1946,7 +1951,16 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
                    " capped at the model's trained context " + std::to_string(plan.n_ctx) + "\n");
     plan.chat_cparams =
         make_context_params(plan.n_ctx, plan.n_threads, sp.n_batch, sp.n_ubatch, plan.gpu_layers,
-                            sp.kv_q8, sp.prompt_lookup, /*for_embedding=*/false);
+                            sp.kv_q8, sp.prompt_lookup || !sp.draft_model_path.empty(),
+                            /*for_embedding=*/false);
+    // Opt-in draft model. The knob is explicit: a configured draft that cannot
+    // be resolved is a load error, not a silent no-op.
+    if (!sp.draft_model_path.empty()) {
+        plan.draft =
+            plan_draft_spec(sp.draft_model_path, plan.n_ctx, plan.n_threads, sp.draft_max, err);
+        if (!plan.draft)
+            return std::nullopt;
+    }
     return plan;
 }
 
@@ -1955,7 +1969,14 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
     if (!plan)
         return std::nullopt;
     install_llama_log();
-    return estimate_session_memory(plan->path, plan->mparams, plan->chat_cparams);
+    std::optional<SessionMemory> need =
+        estimate_session_memory(plan->path, plan->mparams, plan->chat_cparams);
+    if (need && plan->draft && !estimate_draft_spec(*plan->draft, &*need)) {
+        if (err)
+            *err = "cannot size the draft model: " + plan->draft->id;
+        return std::nullopt;
+    }
+    return need;
 }
 
 std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err) {
@@ -1977,9 +1998,12 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     // Admission before any weight is read: the dry run sizes weights, context
     // (the real per-layer KV and recurrent state) and compute buffers for the
     // context this session will create, against the app's memory limit and
-    // the GPU budget.
-    const std::optional<SessionMemory> need =
+    // the GPU budget. An opt-in draft model is charged into the same
+    // estimate: the pair is admitted together or not at all.
+    std::optional<SessionMemory> need =
         estimate_session_memory(abs_path, mparams, plan->chat_cparams);
+    if (need && plan->draft && !estimate_draft_spec(*plan->draft, &*need))
+        need.reset();
     {
         if (need)
             log_output("[xllama] Session: memory estimate n_ctx=" + std::to_string(n_ctx) +
@@ -1989,8 +2013,18 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
                        std::to_string(need->host_context_mb) + ", compute " +
                        std::to_string(need->host_compute_mb) + "), device " +
                        std::to_string(need->device_mb) + " MB, " +
-                       std::to_string(working_set_mb()) + " MB in use\n");
-        else {
+                       std::to_string(working_set_mb()) + " MB in use" +
+                       (plan->draft ? " (main + draft)" : "") + "\n");
+        else if (plan->draft) {
+            // A configured draft that cannot be sized is refused: loading it
+            // blind would bypass the only budget check the pair has.
+            const std::string msg = std::string(kMemoryRefusalPrefix) +
+                                    "cannot size the draft model: " + plan->draft->id;
+            log_output("[xllama] Session: " + msg + "\n");
+            if (err)
+                *err = msg;
+            return nullptr;
+        } else {
             // No admission without the estimate: keep the fixed bound that
             // held before the dry run existed (#570).
             const int bounded = bound_unadmitted_n_ctx(n_ctx);
@@ -2003,9 +2037,12 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         }
         const ::xllama::MemoryVerdict v = admit_memory(need, n_ctx);
         if (!v.ok) {
-            log_output("[xllama] Session: " + v.message + "\n");
+            // The refusal keeps its prefix (the API maps it to a client error)
+            // and names the draft when the pair, not one model, is over budget.
+            const std::string msg = plan->draft ? v.message + " (main + draft model)" : v.message;
+            log_output("[xllama] Session: " + msg + "\n");
             if (err)
-                *err = v.message;
+                *err = msg;
             return nullptr;
         }
     }
@@ -2039,10 +2076,26 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
                  n_ctx, sp.n_batch, sp.n_ubatch, context_batch::kv_mib_estimate(n_ctx));
         log_output(cb);
     }
+    // Draft model second: the weights are loaded and its context created while
+    // the main model owns its admission. A broken draft fails the load.
+    LlamaModelPtr draft_model;
+    LlamaContextPtr draft_ctx;
+    int draft_k = 0;
+    if (plan->draft) {
+        std::string derr;
+        if (!load_draft_spec(*plan->draft, llama_model_get_vocab(raw_model), &draft_model,
+                             &draft_ctx, &derr)) {
+            log_output("[xllama] Session: " + derr + "\n");
+            if (err)
+                *err = derr;
+            return nullptr;
+        }
+        draft_k = plan->draft->k;
+    }
     auto session = std::make_unique<LlamaSession>(
         LlamaModelPtr(raw_model), std::move(adapter), sp.lora_scale, n_ctx, n_threads, sp.n_batch,
         sp.n_ubatch, sp.kv_q8, sp.prompt_lookup, sp.prefix_snapshots, gpu_layers, abs_path, mparams,
-        need ? &*need : nullptr);
+        std::move(draft_model), std::move(draft_ctx), draft_k, need ? &*need : nullptr);
 
     // P4: one decision, at load time. The LocalState flag and an explicit
     // SessionParams request are ORed; every other gate falls back to the ggml

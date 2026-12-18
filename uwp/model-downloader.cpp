@@ -1083,6 +1083,8 @@ SessionParams CatalogueSessionParams(const std::string& model) {
                                bridge::gguf_n_threads_knob());
     sp.prefix_snapshots = prefix_snapshots_enabled(bridge::hybrid_prefix_snapshots_knob());
     sp.prompt_lookup = bridge::prompt_lookup_knob() != 0;
+    sp.draft_model_path = bridge::draft_model_knob();
+    sp.draft_max = bridge::draft_k_knob();
     sp.kv_q8 = bridge::kv_q8_knob() != 0;
     return sp;
 }

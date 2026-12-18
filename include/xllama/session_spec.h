@@ -186,10 +186,14 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
 // C4: n_batch/n_ubatch size the KV and compute buffers, so changing one is a
 // different load and must not silently reuse the resident session.
 inline bool same_load(const SessionParams& a, const SessionParams& b) {
+    // draft_max is a load parameter only while a draft model is configured:
+    // draft-k.txt alone must not force a reload of the resident session.
+    const bool same_draft = a.draft_model_path == b.draft_model_path &&
+                            (a.draft_model_path.empty() || a.draft_max == b.draft_max);
     return a.model_path == b.model_path && a.backend == b.backend && a.n_ctx == b.n_ctx &&
            a.n_batch == b.n_batch && a.n_ubatch == b.n_ubatch && a.n_gpu_layers == b.n_gpu_layers &&
            a.lora_path == b.lora_path && a.lora_scale == b.lora_scale && a.kv_q8 == b.kv_q8 &&
-           a.prefix_snapshots == b.prefix_snapshots;
+           a.prefix_snapshots == b.prefix_snapshots && same_draft;
 }
 
 } // namespace xllama

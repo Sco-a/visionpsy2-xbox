@@ -158,6 +158,15 @@ struct DecodeLoopParams {
     int spec_n_gram = kSpecNgramDefault;
     int spec_k = kSpecDraftKDefault;
 
+    // Draft-model speculative decoding (opt-in, greedy only): a second
+    // context over a smaller model with the SAME vocabulary drafts up to
+    // draft_k tokens, and this context verifies them in one batch. Needs
+    // token_history (the full committed history) like prompt lookup. The
+    // caller owns the draft context and keeps its KV in step; the loop only
+    // trims its speculative tail.
+    llama_context* draft_ctx = nullptr;
+    int draft_k = 0;
+
     // Bench only: keep decoding through end-of-generation so every run decodes
     // exactly n_predict tokens. Two backends whose arithmetic differs (CPU q8
     // activations vs d3d12 f32) reach EOG at different points, and a decode
@@ -230,7 +239,8 @@ inline void finish_decode(const DecodeLoopResult& loop, InferenceResult& res,
             break;
         case DecodeTermination::RewindFailure:
             res.error_msg =
-                "speculative KV rewind unsupported (disable prompt lookup for this model)";
+                "speculative KV rewind unsupported (disable prompt lookup or draft spec "
+                "for this model)";
             break;
         default:
             break;
@@ -312,13 +322,37 @@ inline llama_token sample_with_grammar(const DecodeLoopParams& p) {
 }
 
 // Greedy GPU argmax; -1 or an out-of-range id falls back to the chain.
-inline llama_token sample_greedy_gpu(const DecodeLoopParams& p) {
-    const float* logits = llama_get_logits_ith(p.ctx, -1);
+// |idx| is a batch index: -1 for the last decoded token, i for a verify row.
+inline llama_token sample_greedy_gpu(const DecodeLoopParams& p, int32_t idx = -1) {
+    const float* logits = llama_get_logits_ith(p.ctx, idx);
     const int n_vocab = llama_vocab_n_tokens(p.vocab);
     const int id = p.argmax_gpu(logits, n_vocab);
     if (id < 0 || id >= n_vocab)
-        return llama_sampler_sample(p.sampler, p.ctx, -1);
+        return llama_sampler_sample(p.sampler, p.ctx, idx);
     return static_cast<llama_token>(id);
+}
+
+// The sample plain greedy decoding would take at batch row |idx|, through the
+// same path the classic loop uses. Only valid under p.greedy: the chain is a
+// single stateless argmax stage, so comparing a batch row here accepts nothing
+// into the chain and cannot change a later sample.
+inline llama_token sample_plain_greedy(const DecodeLoopParams& p, int32_t idx) {
+    if (p.argmax_gpu)
+        return sample_greedy_gpu(p, idx);
+    return llama_sampler_sample(p.sampler, p.ctx, idx);
+}
+
+// Greedy argmax over the draft context's last logits. -1 without logits.
+inline llama_token draft_argmax(llama_context* dctx, const llama_vocab* vocab) {
+    const float* logits = llama_get_logits_ith(dctx, -1);
+    if (!logits)
+        return -1;
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    int best = 0;
+    for (int i = 1; i < n_vocab; ++i)
+        if (logits[i] > logits[best])
+            best = i;
+    return static_cast<llama_token>(best);
 }
 
 // Record an accepted token in history / session bookkeeping.
@@ -417,10 +451,18 @@ inline bool classic_step(const DecodeLoopParams& p, llama_token token, std::stri
 // with a multi-token batch of *only* the draft tokens (W2.2). Rejected tails
 // use llama_memory_seq_rm; a refused rewind ends generation (W2.3).
 //
+// When a draft context is supplied (draft_k > 0, greedy only), each round lets
+// the draft model propose k tokens, verifies them in one batch of this context,
+// keeps the matching prefix and decodes the main model's own next token. The
+// draft KV is a prefix of the committed history: it is read up to the current
+// token before drafting and trimmed back to the accepted prefix after.
+//
 // Correctness note (2026-08-07): feeding [lead, draft...] in one batch and
 // sampling index 0 for the first draft diverged from sequential greedy even
 // with n_spec_accepted=0 — batch logits after lead were not equivalent to a
 // single-token decode of lead on this stack. Commit lead first, then speculate.
+// The same batch-vs-single logit difference is the one residual risk to
+// byte-identical output in the draft path; the ABAB text cmp is its check.
 inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& output_text) {
     DecodeLoopResult out;
     // reasoning_effort: once the cap is spent, force the closer instead of
@@ -431,6 +473,12 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
     int reasoning_tokens = 0;
     const bool spec_enabled = p.prompt_lookup && p.token_history != nullptr && p.spec_k > 0 &&
                               p.grammar == nullptr && !reasoning_cap;
+    // Draft-model speculation is exact only under greedy: acceptance compares
+    // argmaxes, and the sampler chain is then a single stateless stage. A
+    // grammar cannot rewind, and a forced reasoning token would not be the
+    // model's own choice, so both keep it off (same rule as prompt lookup).
+    bool draft_enabled = p.draft_ctx != nullptr && p.draft_k > 0 && p.token_history != nullptr &&
+                         p.greedy && p.grammar == nullptr && !reasoning_cap;
 
     auto interrupted = [&]() {
         if ((p.abort_flag && p.abort_flag->load()) || (p.watchdog && p.watchdog->aborted())) {
@@ -487,11 +535,189 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
         }
         if (out.n_generated >= p.n_predict)
             break;
+        if (interrupted())
+            break;
+
+        // --- draft-model speculative round ----------------------------------
+        // One round is: sync the draft KV to the committed history, draft k
+        // tokens greedily, verify them here in one batch, keep the matching
+        // prefix and decode the main model's own next token. Every token that
+        // reaches the output is one this context's sampler produced at that
+        // position, which is what keeps greedy text identical to plain decode.
+        if (draft_enabled) {
+            llama_context* dctx = p.draft_ctx;
+            llama_memory_t dmem = llama_get_memory(dctx);
+            const int base = static_cast<int>(p.token_history->size());
+            const int room =
+                std::min(p.n_predict - out.n_generated, static_cast<int>(llama_n_batch(p.ctx)));
+            const int k = std::min(p.draft_k, room);
+            if (k <= 0)
+                continue;
+            // One verify batch of k tokens plus the draft's own extra KV.
+            if (base + k >= static_cast<int>(llama_n_ctx(dctx))) {
+                log_output("[xllama] draft spec: draft context full, drafts off\n");
+                draft_enabled = false;
+                continue;
+            }
+
+            // The draft KV is always a prefix of the committed history, plus
+            // at most a speculative tail from a previous round. Drop the tail
+            // and read the delta, with logits on its last token.
+            const int have = static_cast<int>(llama_memory_seq_pos_max(dmem, 0)) + 1;
+            if (have > base && !llama_memory_seq_rm(dmem, 0, static_cast<llama_pos>(base), -1)) {
+                log_output("[xllama] draft spec: draft cache cannot rewind, drafts off\n");
+                draft_enabled = false;
+                continue;
+            }
+            int from = std::min(have, base);
+            if (from == base && base > 0) {
+                // No delta to read: the buffered logits may belong to a cell
+                // the trim just dropped. Re-read the last committed token so
+                // the argmax below is the one plain decoding would see.
+                if (!llama_memory_seq_rm(dmem, 0, static_cast<llama_pos>(base) - 1, -1)) {
+                    log_output("[xllama] draft spec: draft cache cannot rewind, drafts off\n");
+                    draft_enabled = false;
+                    continue;
+                }
+                from = base - 1;
+            }
+            if (from < base &&
+                !prefill_chunked(dctx, p.token_history->data() + from, base - from, nullptr)) {
+                log_output("[xllama] draft spec: draft prefill failed, drafts off\n");
+                draft_enabled = false;
+                continue;
+            }
+
+            // The main token after the lead predicts feed[0]. A mismatch means
+            // that token *is* the true next one: commit it and skip the rest of
+            // the draft work (nothing speculative was decoded yet).
+            const llama_token first = detail::sample_plain_greedy(p, -1);
+            if (detail::stops_at_eog(p, first)) {
+                out.termination = DecodeTermination::EndOfGeneration;
+                log_output("[xllama] EOG after " + std::to_string(out.n_generated) +
+                           " tokens (draft)\n");
+                break;
+            }
+            std::vector<llama_token> feed;
+            feed.reserve(static_cast<size_t>(k));
+            const llama_token d0 = detail::draft_argmax(dctx, p.vocab);
+            if (d0 < 0) {
+                log_output("[xllama] draft spec: draft decode failed, drafts off\n");
+                draft_enabled = false;
+                continue;
+            }
+            if (d0 != first) {
+                if (!detail::classic_step(p, first, output_text, out))
+                    break;
+                continue;
+            }
+
+            // d0 matches: draft the remaining k-1 tokens greedily. Each is
+            // decoded so the next argmax follows it; the verify batch then
+            // covers them all.
+            feed.push_back(d0);
+            bool draft_ok = true;
+            for (int i = 1; i < k; ++i) {
+                llama_batch db = llama_batch_get_one(&feed.back(), 1);
+                if (llama_decode(dctx, db) != 0) {
+                    draft_ok = false;
+                    break;
+                }
+                const llama_token d = detail::draft_argmax(dctx, p.vocab);
+                if (d < 0) {
+                    draft_ok = false;
+                    break;
+                }
+                feed.push_back(d);
+            }
+            if (!draft_ok) {
+                log_output("[xllama] draft spec: draft decode failed, drafts off\n");
+                draft_enabled = false;
+                llama_memory_seq_rm(dmem, 0, static_cast<llama_pos>(base), -1);
+                continue;
+            }
+
+            const int n_feed = static_cast<int>(feed.size());
+            out.n_drafted += n_feed;
+
+            if (interrupted())
+                break;
+
+            llama_memory_t mem = llama_get_memory(p.ctx);
+            const llama_pos pos_before = llama_memory_seq_pos_max(mem, 0);
+            const auto t_verify = std::chrono::steady_clock::now();
+            const int verify_rc = detail::decode_verify_batch(p.ctx, feed);
+            out.decode_ms += detail::since_ms(t_verify);
+            if (verify_rc != 0) {
+                out.fail_decode(verify_rc);
+                break;
+            }
+
+            std::vector<int32_t> after(static_cast<size_t>(n_feed));
+            for (int i = 0; i < n_feed; ++i)
+                after[static_cast<size_t>(i)] = detail::sample_plain_greedy(p, i);
+            const DraftVerify v = verify_draft_greedy(feed, first, after);
+
+            // Commit the accepted prefix: its KV cells already hold the tokens.
+            int n_keep = 0;
+            bool stop_all = false;
+            for (int i = 0; i < v.n_accepted; ++i) {
+                const llama_token tok = feed[static_cast<size_t>(i)];
+                if (detail::stops_at_eog(p, tok)) {
+                    out.termination = DecodeTermination::EndOfGeneration;
+                    stop_all = true;
+                    break;
+                }
+                const bool stopped = detail::emit_token(p, tok, output_text);
+                detail::accept_token(p, tok);
+                ++n_keep;
+                ++out.n_generated;
+                if (stopped) {
+                    out.termination = DecodeTermination::StopSequence;
+                    stop_all = true;
+                    break;
+                }
+            }
+            out.n_accepted += v.n_accepted;
+
+            // Roll the verify batch back to the committed prefix and keep the
+            // draft context on the same prefix.
+            if (!detail::trim_verify_tail(mem, pos_before, n_keep, n_feed)) {
+                log_output("[xllama] draft spec: seq_rm refused — aborting generation "
+                           "(hybrid/SWA caches cannot tail-rewind)\n");
+                out.termination = DecodeTermination::RewindFailure;
+                break;
+            }
+            if (!llama_memory_seq_rm(dmem, 0, static_cast<llama_pos>(base + n_keep), -1)) {
+                log_output("[xllama] draft spec: draft cache cannot rewind, drafts off\n");
+                draft_enabled = false;
+            }
+            if (stop_all)
+                break;
+            if (out.n_generated >= p.n_predict)
+                break;
+            if (v.next < 0) {
+                // No main token follows the accepted prefix: cannot continue
+                // without guessing. Defensive; the verify rows always exist.
+                break;
+            }
+            if (detail::stops_at_eog(p, v.next)) {
+                out.termination = DecodeTermination::EndOfGeneration;
+                log_output("[xllama] EOG after " + std::to_string(out.n_generated) +
+                           " tokens (draft)\n");
+                break;
+            }
+            // The main model's own next token (the bonus): one decode at the
+            // position the rejected draft would have held.
+            if (!detail::classic_step(p, v.next, output_text, out))
+                break;
+            if (p.watchdog)
+                p.watchdog->on_decode_token(out.n_generated);
+            continue;
+        }
 
         if (!spec_enabled)
             continue;
-        if (interrupted())
-            break;
 
         // Read the accepted history in place. The small returned draft owns its
         // tokens, so subsequent accepts may safely reallocate the history.

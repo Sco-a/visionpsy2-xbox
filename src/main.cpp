@@ -294,9 +294,11 @@ int main(int argc, char** argv) {
                                       : 0.0;
         std::fprintf(stderr,
                      "SPEC_STATS success=1 n_eval=%d t_eval_ms=%.1f decode_tok_s=%.2f "
-                     "n_drafted=%d n_spec_accepted=%d peak_ws_mb=%zu prompt_lookup=%d\n",
+                     "n_drafted=%d n_spec_accepted=%d peak_ws_mb=%zu prompt_lookup=%d "
+                     "draft=%d draft_k=%d\n",
                      res.n_eval, res.t_eval_ms, decode_tps, res.n_drafted, res.n_spec_accepted,
-                     res.peak_ws_mb, params.prompt_lookup ? 1 : 0);
+                     res.peak_ws_mb, params.prompt_lookup ? 1 : 0,
+                     params.draft_model_path.empty() ? 0 : 1, params.draft_max);
     } else {
         std::fprintf(stderr, "SPEC_STATS success=0 error=%s\n",
                      res.error_msg.empty() ? "(none)" : res.error_msg.c_str());

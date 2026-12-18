@@ -105,3 +105,42 @@ TEST_CASE("spec: defaults are the pre-gate k=2 / n=2") {
     CHECK(a[0] == 9);
     CHECK(a[1] == 1);
 }
+
+TEST_CASE("spec: draft verify accepts the matching prefix") {
+    // main_first predicts draft[0]; main_after[i] predicts draft[i+1].
+    const std::vector<int32_t> draft = {5, 6, 7, 8};
+    SUBCASE("no draft") {
+        const DraftVerify v = verify_draft_greedy({}, 5, {});
+        CHECK(v.n_accepted == 0);
+        CHECK(v.next == 5);
+    }
+    SUBCASE("first draft already diverges") {
+        // The main model's own next token is 9, not the drafted 5.
+        const DraftVerify v = verify_draft_greedy(draft, 9, {5, 6, 7, 8});
+        CHECK(v.n_accepted == 0);
+        CHECK(v.next == 9);
+        CHECK(v.n_rejected(4) == 4);
+    }
+    SUBCASE("partial accept stops at the first mismatch") {
+        // d0 ok; after d0 the main says 6 = d1; after d1 it says 99 != d2.
+        const DraftVerify v = verify_draft_greedy(draft, 5, {6, 99, 7, 8});
+        CHECK(v.n_accepted == 2);
+        CHECK(v.next == 99); // the main token that replaces d2
+        CHECK(v.n_rejected(4) == 2);
+    }
+    SUBCASE("full accept hands back the token after the last draft") {
+        const DraftVerify v = verify_draft_greedy(draft, 5, {6, 7, 8, 42});
+        CHECK(v.n_accepted == 4);
+        CHECK(v.next == 42);
+        CHECK(v.n_rejected(4) == 0);
+    }
+    SUBCASE("short verification rows never over-accept") {
+        const DraftVerify v = verify_draft_greedy(draft, 5, {6});
+        CHECK(v.n_accepted == 2);
+        CHECK(v.next == -1); // no row left to say what follows; caller declines
+    }
+    SUBCASE("rollback never goes negative") {
+        CHECK(DraftVerify{0, 0}.n_rejected(0) == 0);
+        CHECK(DraftVerify{3, 0}.n_rejected(2) == 0);
+    }
+}

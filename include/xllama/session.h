@@ -9,6 +9,7 @@
 #include "xllama/grammar_spec.h"
 #include "xllama/inference_params.h"
 #include "xllama/memory_admission.h"
+#include "xllama/speculative.h"
 
 #include <atomic>
 #include <cstddef>
@@ -68,6 +69,16 @@ struct SessionParams {
     // ORT sessions ignore this field. Hybrid caches that refuse tail rewind
     // disable speculation at runtime for that generation (no KV corruption).
     bool prompt_lookup = false;
+
+    // Draft-model speculative decoding (opt-in, GGUF path, greedy only). A
+    // second, smaller model drafts up to draft_max tokens; the main model
+    // verifies them in one batched forward and the matching prefix is
+    // accepted. draft_model_path is a catalogue model id or a .gguf path,
+    // resolved exactly like model_path; empty = off (current behaviour). The
+    // draft context is admitted against the same memory budget as the main
+    // model and fails closed when the pair does not fit.
+    std::string draft_model_path;
+    int draft_max = kDraftSpecKDefault;
 
     // Hybrid/recurrent GGUF sessions keep an in-memory post-prefill prefix
     // snapshot (prefix_snapshot.h) so a later full prompt can restore that

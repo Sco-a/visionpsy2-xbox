@@ -5,6 +5,7 @@
 
 #include "xllama/inference_progress.h"
 #include "xllama/sampling.h"
+#include "xllama/speculative.h"
 
 #include <algorithm>
 #include <atomic>
@@ -122,6 +123,12 @@ struct InferenceParams {
 
     /// Draft-free prompt-lookup speculative decoding (GGUF path only; default OFF).
     bool prompt_lookup = false;
+
+    /// Draft-model speculative decoding (GGUF path, greedy only; empty = off).
+    /// A second, smaller model drafts up to draft_max tokens; the main model
+    /// verifies them in one batch. Resolved like model_path.
+    std::string draft_model_path;
+    int draft_max = kDraftSpecKDefault;
 
     /// Probe CPU memory bandwidth and exit (no model load).
     bool run_membw = false;

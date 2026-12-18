@@ -1380,3 +1380,44 @@ TEST_CASE("Session: only preflight refusal authorizes replay (opt-in model)") {
     stale.expected_kv_epoch = epoch;
     CHECK(session->generate(stale).success);
 }
+
+TEST_CASE("Session: draft spec is byte-identical to plain greedy (opt-in: XLLAMA_TEST_MODEL)") {
+    // Same model as main and draft: the vocabulary check passes by
+    // construction and acceptance isolates the plumbing (KV sync, rollback,
+    // counters). Output equality is the gate; a mismatch is a bug, not a
+    // speed number.
+    const char* model = std::getenv("XLLAMA_TEST_MODEL");
+    if (!model)
+        return;
+    auto make = [model](bool draft) {
+        xllama::SessionParams sp;
+        sp.model_path = model;
+        sp.n_ctx = 128;
+        sp.n_batch = 64;
+        sp.n_ubatch = 64;
+        sp.n_threads = 2;
+        if (draft) {
+            sp.draft_model_path = model;
+            sp.draft_max = 4;
+        }
+        std::string err;
+        auto s = xllama::Session::create(sp, &err);
+        REQUIRE_MESSAGE(s, err);
+        return s;
+    };
+    auto plain = make(false);
+    auto drafted = make(true);
+    auto run = [](xllama::Session& s) {
+        // Plain ASCII the tiny local fixtures can tokenize too.
+        xllama::GenerateParams gp = greedy_turn("abcdefghijklmnop", false, true);
+        gp.n_predict = 24;
+        return s.generate(gp);
+    };
+    const auto a = run(*plain);
+    const auto b = run(*drafted);
+    REQUIRE(a.success);
+    REQUIRE_MESSAGE(b.success, b.error_msg);
+    CHECK(a.output_text == b.output_text);
+    CHECK(b.n_drafted > 0);
+    CHECK(b.n_spec_accepted > 0);
+}

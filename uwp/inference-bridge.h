@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 
 #include "xllama/inference.h"
 #include "xllama/inference_params.h"
@@ -73,6 +74,14 @@ int gguf_n_threads_knob();
 // kGgufSpecDraftK (8), which fits the n8 F32X verify tile, so a verify costs
 // one weight read. Absent or 0 keeps it off.
 int prompt_lookup_knob();
+
+// Operator opt-in for draft-model speculative decoding: draft-model.txt holds
+// a catalogue model id (resolved like model.txt) and draft-k.txt the depth
+// (1..kDraftSpecKMax, default kDraftSpecKDefault). An empty id keeps it off;
+// a configured id that cannot be resolved fails the load instead of being
+// ignored. Read by both the interactive session and the headless bench.
+std::string draft_model_knob();
+int draft_k_knob();
 
 // Operator opt-in for the q8_0 KV cache (LocalState\kv_q8.txt = 1). The
 // context falls back to the default F16 cache if the backend refuses it.
