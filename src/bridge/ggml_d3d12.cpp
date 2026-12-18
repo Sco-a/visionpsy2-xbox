@@ -2520,7 +2520,11 @@ bool init_gpu(Gpu& g) {
     }
     log_output(std::string("[xllama] d3d12: gemm=") + (g.gemm ? "1" : "0") +
                " gemm_ready=" + (g.gemm_ready ? "1" : "0") + "\n");
-    g.f32x = d3d12_flag_enabled(read_local_text("d3d12-f32x.txt"));
+    // F32X (raw F32 weights for the Q4_0/Q4_K MMV/GEMM) is the fast path on
+    // One S (SM 5.1: no dot4 intrinsic). Default ON there; the knob still
+    // overrides. SM 6.x devices keep q8_K, which their dot4 accelerates.
+    const std::string f32x_knob = read_local_text("d3d12-f32x.txt");
+    g.f32x = !f32x_knob.empty() ? d3d12_flag_enabled(f32x_knob) : g.shader_model == 0x51;
     // One S (SM 5.1) has no dot4 intrinsic and runs Q4_K faster on raw F32.
     // The knob overrides the default; Series S/X keep q8_K.
     const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
