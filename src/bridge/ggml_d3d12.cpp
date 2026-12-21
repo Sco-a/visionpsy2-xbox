@@ -6580,6 +6580,17 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                         "[xllama] d3d12: SET_ROWS ids unavailable at compute time; graph failed\n");
                     return fail();
                 }
+                // The ids are read by the CPU before the shader dispatch. If a
+                // GPU op in this batch produced them, submit that op first and
+                // then wait for its fence; otherwise validation can read stale
+                // host data while the GPU later reads fresh ids.
+                if (std::find(produced.begin(), produced.end(), base_of(second)) !=
+                    produced.end()) {
+                    if (!flush_r("setrows-dep"))
+                        return fail();
+                }
+                if (!hazard_guard(second))
+                    return fail();
                 const auto* id_bytes = static_cast<const std::uint8_t*>(second->data);
                 for (std::int64_t i = 0; i < second->ne[0]; ++i) {
                     std::int64_t slot = 0;
@@ -7394,6 +7405,14 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         if (ggml_nelements(node) == 0)
             continue; // a ubatch without output rows: nothing to compute
         if (node->op == GGML_OP_GET_ROWS) {
+            // Row ids are CPU-staged below. Order any producer before the
+            // staging memcpy and the id validation, just as for SET_ROWS.
+            if (std::find(produced.begin(), produced.end(), base_of(x)) != produced.end()) {
+                if (!flush_r("getrows-dep"))
+                    return fail();
+            }
+            if (!hazard_guard(x))
+                return fail();
             if (!ggml_is_contiguous(x) || x->nb[0] != sizeof(std::int32_t)) {
                 log_output("[xllama] d3d12: GET_ROWS ids are not contiguous at compute time; graph "
                            "failed\n");
