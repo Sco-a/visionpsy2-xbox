@@ -84,6 +84,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_get_rows_q6_k.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_get_rows_q4_k.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_get_rows_q4_k_dxil.h" \
 	"shaders/ggml_d3d12_get_rows_q4_k.hlsl" "kGgmlD3d12GetRowsQ4KDxil"
+compile_one "$ROOT/shaders/ggml_d3d12_get_rows_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_get_rows_f32_dxil.h" \
+	"shaders/ggml_d3d12_get_rows_f32.hlsl" "kGgmlD3d12GetRowsF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_add_bias_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_add_bias_f32_dxil.h" \
 	"shaders/ggml_d3d12_add_bias_f32.hlsl" "kGgmlD3d12AddBiasF32Dxil"

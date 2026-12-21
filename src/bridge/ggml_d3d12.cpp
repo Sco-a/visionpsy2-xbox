@@ -4736,6 +4736,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             // in this command list; the UAV barrier is its only ordering.
             // GET_ROWS sets uav_before only for a same-batch producer hazard;
             // cross-submission ordering is covered by the ring boundary.
+            // Quantized MUL_MAT consumers of a produced tensor flush the batch
+            // in the collector ("matmul-dep"); other consumers are fenced by
+            // their elem/f32x/attention path.
             const bool fenced =
                 is_add || is_rope || op.elem != 0 || op.f32x || op.attn_f32 || op.uav_before;
             if (prev && !dt && (fenced || prev_add))
@@ -7334,16 +7337,31 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         // vision gate); the F32X kernels bind them as a root SRV.
         const bool host_f32_get_rows = node->op == GGML_OP_GET_ROWS && w->type == GGML_TYPE_F32 &&
                                        w->buffer && w->buffer->buft == &kHostBuft;
-        GGML_ASSERT(
+        const bool placement_ok =
             w->buffer &&
             (w->buffer->buft == &kWeightsBuft || (g.vision && w->buffer->buft == &kHostBuft) ||
              host_f32_get_rows ||
-             (node->op == GGML_OP_GET_ROWS && g.get_rows_kv && w->buffer->buft == &kKvBuft)));
-        GGML_ASSERT(x->buffer && ggml_backend_buffer_is_host(x->buffer));
-        GGML_ASSERT(node->buffer && is_ours(node->buffer->buft));
+             (node->op == GGML_OP_GET_ROWS && g.get_rows_kv && w->buffer->buft == &kKvBuft));
+        if (node->op == GGML_OP_GET_ROWS) {
+            if (!placement_ok || !x->buffer || !ggml_backend_buffer_is_host(x->buffer) ||
+                !node->buffer || !is_ours(node->buffer->buft)) {
+                log_output(
+                    "[xllama] d3d12: GET_ROWS placement refused at compute time; graph failed\n");
+                return fail();
+            }
+        } else {
+            GGML_ASSERT(placement_ok);
+            GGML_ASSERT(x->buffer && ggml_backend_buffer_is_host(x->buffer));
+            GGML_ASSERT(node->buffer && is_ours(node->buffer->buft));
+        }
         if (ggml_nelements(node) == 0)
             continue; // a ubatch without output rows: nothing to compute
         if (node->op == GGML_OP_GET_ROWS) {
+            if (!ggml_is_contiguous(x) || x->nb[0] != sizeof(std::int32_t)) {
+                log_output("[xllama] d3d12: GET_ROWS ids are not contiguous at compute time; graph "
+                           "failed\n");
+                return fail();
+            }
             // Row ids are tiny: stage them next to the quantized activations.
             const std::size_t bytes = static_cast<std::size_t>(x->ne[0]) * sizeof(std::int32_t);
             if (used + bytes > g.xq_bytes && !flush_r("xq-full"))
@@ -7880,6 +7898,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             const bool ids_host =
                 !ids_owner->buffer || ggml_backend_buffer_is_host(ids_owner->buffer);
             return gpu().get_rows_f32_ready && (w_host || w_kv) && ids_host &&
+                   ggml_is_contiguous(ids) && ids->nb[0] == sizeof(std::int32_t) &&
                    ids->type == GGML_TYPE_I32 && ids->ne[0] >= 0 && ids->ne[0] <= kD3d12MaxGroups &&
                    ids->ne[1] == 1 && ids->ne[2] == 1 && ids->ne[3] == 1 &&
                    op->type == GGML_TYPE_F32 && w->ne[0] > 0 && w->ne[0] % kD3d12Chunk == 0 &&
@@ -12815,6 +12834,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         // The scheduler-admitted production path also reads the mapped host
         // heap for recurrent state and activations.
         out->push_back(run_get_rows_case(backend, 2048, 1024, GGML_TYPE_F32, &kHostBuft));
+    }
+    if (gpu().get_rows_f32_ready && include("get_rows_host_tail", 2048, 768, 6)) {
+        // 768 is a multiple of the 256-float gate chunk but not of the 1024-
+        // float float4 group, exercising the early-return tail threads.
+        out->push_back(run_get_rows_case(backend, 2048, 768, GGML_TYPE_F32, &kHostBuft));
     }
     if (gpu().get_rows_q4k_ready && (include("get_rows") || include("get_rows_q4_k"))) {
         // VisionPsy2 tied token_embd (H30): Q4_K at the real K=1024; n reuses
