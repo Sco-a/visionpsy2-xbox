@@ -4585,7 +4585,8 @@ bool harvest_batch(Gpu& g, const SubmittedBatch& tok, double wait_ms) {
     // so this harvest always runs right after its own fence.
     if (g.vision_oplog && slot.xq_ptr) {
         for (const Op& op : ops) {
-            if (op.elem != 16 || op.bcast_tok || !op.staged || op.total > 4096 || !op.node->data)
+            if (op.elem != 16 || op.bcast_tok || !op.staged || op.total > 4096 || !op.node->data ||
+                !op.node->buffer || !ggml_backend_buffer_is_host(op.node->buffer))
                 continue;
             if (std::strcmp(op.node->name, "result_norm") != 0 &&
                 std::strcmp(op.node->name, "bcast_test") != 0)
@@ -6369,6 +6370,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     const auto t0 = std::chrono::steady_clock::now();
     g.last_gpu_ms = 0.0;
     g.last_error.clear();
+    // A failed diagnostic graph must not leave tensor pointers for the next
+    // graph's broadcast readback to dereference.
+    g.bcast_reads.clear();
     // Activations are quantized on the CPU before the GPU reads them, so a
     // matmul whose input another matmul of the same batch produces (a LoRA
     // chain) waits for that batch. Matmuls sharing an input (q/k/v, gate/up)
@@ -6472,6 +6476,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (produced_inflight[i].base == b)
                 return wait_up_to(produced_inflight[i].seq);
         return true;
+    };
+    // Diagnostic CPU reads are legal only for mapped host buffers. Device
+    // weights and device outputs can have a non-null data pointer without
+    // being dereferenceable by the CPU.
+    const auto cpu_readable = [](const ggml_tensor* t) {
+        return t && t->data && t->buffer && ggml_backend_buffer_is_host(t->buffer);
     };
     // Every graph-failure return drains the ring first: no list may still be
     // executing after graph_compute returns (synchronize stays nullptr).
@@ -7310,6 +7320,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // whose staged inputs differ by mask bit 16. Prove what was copied
             // into the scratch before the dispatch runs.
             if (g.vision_oplog && o.elem == 16 && !o.bcast_tok && o.staged && o.total <= 4096 &&
+                cpu_readable(a) && cpu_readable(b) &&
                 (std::strcmp(node->name, "result_norm") == 0 ||
                  std::strcmp(node->name, "bcast_test") == 0)) {
                 if (!hazard_guard(a) || !hazard_guard(b))
@@ -7396,8 +7407,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     // own view next to the offset the shader will use, so a
                     // stale GPU read shows up as a different value at the same
                     // address.
-                    if (ba && ba->buffer && ba->buffer->buft == &kHostBuft && ba->data &&
-                        o.total >= 4 && !o.staged) {
+                    if (cpu_readable(ba) && o.total >= 4 && !o.staged) {
                         if (!hazard_guard(ba) || !hazard_guard(bb))
                             return fail();
                         const float* pa = static_cast<const float*>(ba->data);
@@ -7416,8 +7426,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                         log_output(val);
                         // Capture the CPU-side reference for the readback
                         // below: the same lanes the shader writes first.
-                        if (g.bcast_reads.size() < 6 && node->data && ggml_is_contiguous(node) &&
-                            node->type == GGML_TYPE_F32 && bb && bb->data) {
+                        if (g.bcast_reads.size() < 6 && cpu_readable(node) &&
+                            ggml_is_contiguous(node) && node->type == GGML_TYPE_F32 &&
+                            cpu_readable(bb)) {
                             Gpu::BcastRead r{};
                             r.y = node;
                             const float* pw = static_cast<const float*>(bb->data);
@@ -7795,7 +7806,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     if (!g.bcast_reads.empty()) {
         char rb[320];
         for (const Gpu::BcastRead& r : g.bcast_reads) {
-            if (!r.y || !r.y->data)
+            if (!cpu_readable(r.y))
                 continue;
             std::snprintf(
                 rb, sizeof(rb),
