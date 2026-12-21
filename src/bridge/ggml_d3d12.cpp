@@ -3823,26 +3823,31 @@ bool gpu_cpy_tensor(ggml_backend_buffer_t, const ggml_tensor* src, ggml_tensor* 
 }
 
 // Greedy argmax over a host-visible logits row: one dispatch + a 4-byte
-// readback. Matches llama_sampler_init_greedy (first maximum wins, NaN never).
+// readback. Matches llama_sampler_init_greedy's first-wins scan, including
+// its NaN-at-index-0 behavior. The resource reference keeps the logits VA
+// alive if another thread frees the backend buffer during the dispatch.
 int32_t xllama_argmax(const float* logits, int32_t n) {
     if (logits == nullptr || n <= 0)
         return -1;
     Gpu& g = gpu();
     if (!g.ok || !g.root || !g.readback)
         return -1;
-    BufCtx* host = nullptr;
+    ComPtr<ID3D12Resource> host_res;
+    D3D12_GPU_VIRTUAL_ADDRESS host_va = 0;
     {
         std::lock_guard<std::mutex> lk(host_buf_registry_mutex());
         const auto* lo = reinterpret_cast<const std::uint8_t*>(logits);
         const auto* hi = lo + static_cast<std::size_t>(n) * sizeof(float);
         for (BufCtx* b : host_buf_registry()) {
             if (b->is_host && lo >= b->host && hi <= b->host + b->size) {
-                host = b;
+                const std::size_t off = static_cast<std::size_t>(lo - b->host);
+                host_va = b->va + off;
+                host_res = b->res;
                 break;
             }
         }
     }
-    if (!host)
+    if (!host_res)
         return -1;
     std::lock_guard<std::mutex> lk(g.mu);
     if (!g.gpu_argmax)
@@ -3866,9 +3871,6 @@ int32_t xllama_argmax(const float* logits, int32_t n) {
     }
     if (!pso)
         return -1;
-    const std::size_t off =
-        static_cast<std::size_t>(reinterpret_cast<const std::uint8_t*>(logits) - host->host);
-    const D3D12_GPU_VIRTUAL_ADDRESS va = host->va + off;
     std::uint32_t c[8] = {static_cast<std::uint32_t>(n), 0, 0, 0, 0, 0, 0, 0};
     D3D12_RESOURCE_BARRIER uav = {};
     uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -3876,7 +3878,7 @@ int32_t xllama_argmax(const float* logits, int32_t n) {
         cl->SetComputeRootSignature(g.root.Get());
         cl->SetPipelineState(pso);
         cl->SetComputeRoot32BitConstants(0, 8, c, 0);
-        cl->SetComputeRootShaderResourceView(1, va);
+        cl->SetComputeRootShaderResourceView(1, host_va);
         cl->SetComputeRootUnorderedAccessView(2, g.argmax_out_va);
         cl->Dispatch(1, 1, 1);
         cl->ResourceBarrier(1, &uav);
