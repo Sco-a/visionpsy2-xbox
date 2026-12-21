@@ -46,6 +46,7 @@ The two paths share the D3D12 device but not the model graph.
 | `d3d12-rope-yarn.txt=0`          | opt-out: YaRN RoPE stays on the CPU; default on (the cache applies the ramp and mscale)                                |
 | `d3d12-f32x.txt=1`               | raw-F32 activation GEMM/MMV for Q4_0/Q8_0/F16; on the One S it also enables the Q4_K F32X default                      |
 | `d3d12-q4k-f32x.txt=1`           | force Q4_K on F32X (`0` forces q8_K); default: on for SM <= 5.1 (One S), off for Series S/X                            |
+| `d3d12-gemm-pipe.txt=1`          | opt-in H78 software-pipelined Q4_K/Q6_K 64x64 GEMM A/B; a missing or failed blob keeps the shipping PSO                |
 | `d3d12-elementwise.txt=1`        | F32 elementwise kernels (norm, GELU, bcast MUL/ADD, bias)                                                              |
 | `d3d12-kv-ops.txt=1`             | KV writes, CPY/CONT 3D and CONCAT                                                                                      |
 | `d3d12-softmax.txt=1`            | F32 softmax                                                                                                            |

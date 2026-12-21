@@ -1339,6 +1339,16 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h"
         #endif
+  // Optional software-pipelined GEMM A/B variants. Each blob is independent:
+        // a missing header leaves the corresponding shipping PSO untouched.
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q4K_PIPE 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q6K_PIPE 1
+            #include "ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h"
+        #endif
         #include "xllama/d3d12_dyn.h"
         #include "xllama/local_knob.h"
         #include "xllama/platform.h"
@@ -1428,6 +1438,9 @@ struct Gpu {
     // Q4_K 128x64 GEMM variant (raw cache idx 6): created at init only when
     // the knob is on; the dispatch falls back to the 64-row tile on any miss.
     bool gemm_tile128 = false; // d3d12-gemm-tile128.txt = 1 enables (porteiro FAIL 2026-12-16)
+    bool gemm_pipe = false;    // d3d12-gemm-pipe.txt = 1 enables the H78 A/B PSO
+    bool gemm_pipe_q4k_ready = false;
+    bool gemm_pipe_q6k_ready = false;
     bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
@@ -1734,12 +1747,12 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 
         #ifdef XLLAMA_D3D12_HAS_F32X
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 gemm128x64
-// (Q4_K only; idx 6 is never requested for the other types).
+// (Q4_K only), 7 software-pipelined Q4_K/Q6_K A/B variant.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[7] = {};
-    static ID3D12PipelineState* q6k[7] = {};
-    static ID3D12PipelineState* q80[7] = {};
-    static ID3D12PipelineState* f16[7] = {};
+    static ID3D12PipelineState* q4k[8] = {};
+    static ID3D12PipelineState* q6k[8] = {};
+    static ID3D12PipelineState* q80[8] = {};
+    static ID3D12PipelineState* f16[8] = {};
     switch (type) {
     case GGML_TYPE_Q4_K:
         return q4k;
@@ -1790,6 +1803,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             #else
             return false; // no r128 blob: the dispatch keeps the 64-row tile
             #endif
+        case 7:
+            #ifdef XLLAMA_D3D12_HAS_Q4K_PIPE
+            blob = kGgmlD3d12GemmQ4KF32xPipeDxil;
+            size = kGgmlD3d12GemmQ4KF32xPipeDxilSize;
+            break;
+            #else
+            return false; // no pipe blob: keep the shipping 64-row PSO
+            #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
             size = kGgmlD3d12GemmQ4KF32xDxilSize;
@@ -1818,6 +1839,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             blob = kGgmlD3d12GemmQ6KF32xN32Dxil;
             size = kGgmlD3d12GemmQ6KF32xN32DxilSize;
             break;
+        case 7:
+                #ifdef XLLAMA_D3D12_HAS_Q6K_PIPE
+            blob = kGgmlD3d12GemmQ6KF32xPipeDxil;
+            size = kGgmlD3d12GemmQ6KF32xPipeDxilSize;
+            break;
+                #else
+            return false; // no pipe blob: keep the shipping 64-row PSO
+                #endif
         default:
             blob = kGgmlD3d12GemmQ6KF32xDxil;
             size = kGgmlD3d12GemmQ6KF32xDxilSize;
@@ -2347,6 +2376,7 @@ bool init_gpu(Gpu& g) {
     // kernel and predicate stay for reference; d3d12-gemm-tile128.txt = 1
     // re-enables for future A/Bs.
     g.gemm_tile128 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile128.txt"));
+    g.gemm_pipe = d3d12_flag_enabled(read_local_text("d3d12-gemm-pipe.txt"));
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
@@ -2761,6 +2791,13 @@ bool init_gpu(Gpu& g) {
             ID3D12PipelineState* p = nullptr;
             g.f32x_gemm_q4k_r128_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 6, &p);
         }
+        if (g.gemm_pipe) {
+            ID3D12PipelineState* p = nullptr;
+            g.gemm_pipe_q4k_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 7, &p);
+            g.gemm_pipe_q6k_ready = raw_f32x_pso(g, GGML_TYPE_Q6_K, 7, &p);
+            if (!g.gemm_pipe_q4k_ready || !g.gemm_pipe_q6k_ready)
+                log_output("[xllama] d3d12: GEMM pipe blob/PSO unavailable; using shipping GEMM\n");
+        }
         for (int i : {0, 1, 4}) {
             ID3D12PipelineState* p = nullptr;
             raw_f32x_pso(g, GGML_TYPE_F16, i, &p);
@@ -2783,8 +2820,11 @@ bool init_gpu(Gpu& g) {
         " mmv128=" + (g.f32x_mmv_ready[1] ? "1" : "0") +
         " q4k_gemm=" + (g.f32x_gemm_q4k_ready ? "1" : "0") +
         " q4k_mmv64=" + (g.f32x_mmv_q4k_ready[0] ? "1" : "0") +
-        " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") + " q4k_r128=" +
-        (g.f32x_gemm_q4k_r128_ready ? "1" : "0") + " tile128=" + (g.gemm_tile128 ? "1" : "0") +
+        " q4k_mmv128=" + (g.f32x_mmv_q4k_ready[1] ? "1" : "0") +
+        " q4k_r128=" + (g.f32x_gemm_q4k_r128_ready ? "1" : "0") +
+        " tile128=" + (g.gemm_tile128 ? "1" : "0") + " gemm_pipe=" + (g.gemm_pipe ? "1" : "0") +
+        " pipe_q4=" + (g.gemm_pipe_q4k_ready ? "1" : "0") +
+        " pipe_q6=" + (g.gemm_pipe_q6k_ready ? "1" : "0") +
         " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") + " q6k_mmv128=" +
         (g.f32x_mmv_q6k_ready[1] ? "1" : "0") + " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
         " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") + " q80_mmv128=" +
@@ -5649,6 +5689,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             // admits the shape and the opt-out knob is on. Q6_K is untouched.
             bool fx_q4k_tile128 = fx_q4k && fx_cols == 64 && g.gemm_tile128 &&
                                   d3d12_gemm_q4k_tile128(sw_w->ne[1], node->ne[1]);
+            bool fx_pipe = g.gemm_pipe && fx_gemm && fx_cols == 64 && !fx_q4k_tile128 &&
+                           (sw_w->type == GGML_TYPE_Q4_K || sw_w->type == GGML_TYPE_Q6_K);
             if (fx) {
                 // F32X: x_stride is bytes. The q4_0 MMV loops 256-element
                 // chunks and indexes their eight 32-weight blocks; the q4_K
@@ -5675,7 +5717,29 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 return;
             }
             if (fx) {
-                if (fx_q4k) {
+                if (fx_pipe) {
+                    const bool pipe_ready = sw_w->type == GGML_TYPE_Q4_K ? g.gemm_pipe_q4k_ready
+                                                                         : g.gemm_pipe_q6k_ready;
+                    if (pipe_ready) {
+                        ID3D12PipelineState* pso = nullptr;
+                        fx_pipe = raw_f32x_pso(g, sw_w->type, 7, &pso);
+                        if (fx_pipe)
+                            cl->SetPipelineState(pso);
+                    } else {
+                        fx_pipe = false;
+                    }
+                    if (!fx_pipe) {
+                        static bool fallback_logged = false;
+                        if (!fallback_logged) {
+                            fallback_logged = true;
+                            log_output(
+                                "[xllama] d3d12: GEMM pipe PSO unavailable; using shipping GEMM\n");
+                        }
+                    }
+                }
+                if (fx_pipe) {
+                    // The pipeline PSO was selected above; fallback already ran on failure.
+                } else if (fx_q4k) {
                     ID3D12PipelineState* pso = nullptr;
                     bool ok = false;
                     if (fx_q4k_tile128)

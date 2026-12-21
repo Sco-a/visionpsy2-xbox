@@ -292,6 +292,16 @@ foreach ($threads in @(64, 128)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xDxil" -FastMath
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xPipeDxil" -FastMath
+}
+catch {
+    Write-Host "WARNING: fxc refused gemm_q4_k_f32x_pipe (cs_5_1); skipping pipe header"
+    $pipeQ4Out = Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h"
+    if (Test-Path $pipeQ4Out) { Remove-Item -Force $pipeQ4Out }
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_r128_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl -D ROWS_TILE=128" `
@@ -306,6 +316,16 @@ foreach ($threads in @(64, 128)) {
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xDxil" -FastMath
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xPipeDxil" -FastMath
+}
+catch {
+    Write-Host "WARNING: fxc refused gemm_q6_k_f32x_pipe (cs_5_1); skipping pipe header"
+    $pipeQ6Out = Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h"
+    if (Test-Path $pipeQ6Out) { Remove-Item -Force $pipeQ6Out }
+}
 foreach ($cols in @(8, 16, 32)) {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_n.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_n$cols`_dxil.h") `

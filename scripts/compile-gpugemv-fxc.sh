@@ -153,6 +153,12 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" "kGgmlD3d12GemmQ4KF32xDxil"
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl" "kGgmlD3d12GemmQ4KF32xPipeDxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h"
+	echo "WARNING: fxc refused gemm_q4_k_f32x_pipe (cs_5_1); skipping pipe header" >&2
+fi
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_r128_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl -D ROWS_TILE=128" \
@@ -169,6 +175,12 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" "kGgmlD3d12GemmQ6KF32xDxil"
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" "kGgmlD3d12GemmQ6KF32xPipeDxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h"
+	echo "WARNING: fxc refused gemm_q6_k_f32x_pipe (cs_5_1); skipping pipe header" >&2
+fi
 for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_n${cols}_dxil.h" \

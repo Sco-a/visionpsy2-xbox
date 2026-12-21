@@ -241,7 +241,9 @@ inline constexpr int kD3d12GdnPrefillThreads = 128;   // GDN prefill, one group 
 inline constexpr int kD3d12GdnPrefillV2Threads = 256; // GDN prefill v2 (d3d12-gdn-v2.txt)
 inline constexpr int kD3d12GemmThreads = 256;         // A2 tiled Q4_K GEMM
 inline constexpr int kD3d12GemmTile = 64;             // rows / columns per GEMM group
-inline constexpr int kD3d12GemmTileRows128 = 128;     // rows per group of the Q4_K 128x64 variant
+// d3d12-gemm-pipe.txt opts into the H78 software-pipelined Q4_K/Q6_K PSO at
+// this 64x64 shape; a missing or failed blob keeps the shipping PSO.
+inline constexpr int kD3d12GemmTileRows128 = 128; // rows per group of the Q4_K 128x64 variant
 // H47 section 5.4 wave predicate for the Q4_K 128-row tile (256 threads, 8x4
 // accumulators, 25.3 KiB of LDS so 2 workgroups resident per CU, 24 across
 // the One S's 12 CUs): dispatch it only where the tile-128 grid covers at
