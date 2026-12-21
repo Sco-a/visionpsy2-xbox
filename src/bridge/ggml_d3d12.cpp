@@ -5967,7 +5967,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     struct FusedShortconv {
         const ggml_tensor* ssm;
         const ggml_tensor* bx;
-        const ggml_tensor* state;     // read: direct leaf or GET_ROWS temporary
+        const ggml_tensor* state;     // read: direct leaf, gather temporary, or persistent row
         const ggml_tensor* state_dst; // write: cpy_dst (nullptr => state_dst == state)
     };
     std::unordered_map<const ggml_tensor*, FusedShortconv> sc_fuse;
@@ -6000,8 +6000,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const ggml_tensor* state = base_of(node->src[0]);
             const ggml_tensor* bx = node->src[1];
             const ggml_tensor* weight = ssm->src[1];
-            if (!state->buffer || state->buffer->buft != &kHostBuft || !bx->buffer ||
-                bx->buffer->buft != &kHostBuft || !weight)
+            if (!bx->buffer || bx->buffer->buft != &kHostBuft || !weight)
                 continue;
             const std::int64_t taps = weight->ne[0];
             if (taps < 2 || taps > 4 || node->src[0]->ne[0] != taps - 1 || node->ne[2] != 1 ||
@@ -6043,8 +6042,33 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 }
                 if (gr_other)
                     continue;
+                // Prove which persistent row the gather and CPY denote. A
+                // same-row gather can be replaced by the cache view; a
+                // different-row gather keeps the original temporary read so
+                // rollback and the RS selftest retain their semantics.
+                const ggml_tensor* ids = gr->src[1];
+                if (ids->type != GGML_TYPE_I32 || ids->ne[0] != 1 || !ids->data || !ids->buffer ||
+                    !ggml_backend_buffer_is_host(ids->buffer) ||
+                    (ids->op != GGML_OP_NONE && ids->op != GGML_OP_VIEW) || !gr->src[0]->data ||
+                    !cpy_dst->data)
+                    continue;
+                std::int32_t row = 0;
+                std::memcpy(&row, ids->data, sizeof(row));
+                if (row < 0 || row >= gr->src[0]->ne[1])
+                    continue;
+                const auto* gather_row = static_cast<const std::uint8_t*>(gr->src[0]->data) +
+                                         static_cast<std::int64_t>(row) * gr->src[0]->nb[1];
                 state_dst = cpy_dst;
+                if (gather_row == static_cast<const std::uint8_t*>(cpy_dst->data)) {
+                    // Same row: the fused kernels can read and write the
+                    // persistent cache directly, without the gather temporary.
+                    state = cpy_dst;
+                }
+                // Different rows keep the original read-gather/write-cache
+                // path (including rollback and the RS selftest).
             }
+            if (!state->buffer || state->buffer->buft != &kHostBuft)
+                continue;
             // The allocator planned drops for the unfused graph: the
             // temporary (and bx) die at the CONCAT, so SSM_CONV's output
             // may reuse their storage. Elem12 reads both while writing
@@ -6058,14 +6082,16 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 const auto bbeg = reinterpret_cast<std::uintptr_t>(b->data);
                 return abeg < bbeg + ggml_nbytes(b) && bbeg < abeg + ggml_nbytes(a);
             };
-            if (ranges_overlap(ssm, state) || ranges_overlap(ssm, base_of(bx))) {
+            if (ranges_overlap(ssm, base_of(state)) || ranges_overlap(ssm, base_of(bx)) ||
+                ranges_overlap(base_of(state), base_of(bx))) {
                 if (g.vision_oplog) {
                     char msg[256];
                     std::snprintf(msg, sizeof(msg),
                                   "[xllama] d3d12be: shortconv fuse REJECT overlap ssm=%s state=%s "
                                   "bx=%s ssm_bytes=%zu state_bytes=%zu bx_bytes=%zu\n",
-                                  ssm->name, state->name, base_of(bx)->name, ggml_nbytes(ssm),
-                                  ggml_nbytes(state), ggml_nbytes(base_of(bx)));
+                                  ssm->name, base_of(state)->name, base_of(bx)->name,
+                                  ggml_nbytes(ssm), ggml_nbytes(base_of(state)),
+                                  ggml_nbytes(base_of(bx)));
                     log_output(msg);
                 }
                 continue;
@@ -6410,9 +6436,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.sc_s = static_cast<std::uint32_t>(f.bx->nb[0] / sizeof(float));
             o.eps_bits = static_cast<std::uint32_t>(f.bx->nb[1] / sizeof(float));
             o.fa_mask_stride = static_cast<std::uint32_t>(weight->nb[1] / sizeof(float));
-            // node->src[0] is the CONCAT; the state stride is nb[1] of the
-            // state VIEW (concat->src[0], shape [taps-1, C]), not the CONCAT.
-            o.fa_dk = static_cast<std::uint32_t>(node->src[0]->src[0]->nb[1] / sizeof(float));
+            // Every admitted state layout is [taps-1, C] (or a flattened
+            // row of that tensor): the channel stride is taps-1 floats. The
+            // CONCAT itself has taps rows (state plus new tokens), and a
+            // build_rs reshape can expose the flattened row stride instead.
+            o.fa_dk = static_cast<std::uint32_t>(taps - 1);
             o.fused_bx_va = tensor_va(f.bx);
             o.fused_state_va = tensor_va(f.state);
             ops.push_back(o);
