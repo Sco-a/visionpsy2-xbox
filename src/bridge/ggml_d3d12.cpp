@@ -4197,6 +4197,9 @@ struct Op {
     // fused_state_wr_va is elem13's write VA (the persistent slot in the
     // build_rs pattern, the same VA in the direct pattern).
     D3D12_GPU_VIRTUAL_ADDRESS fused_bx_va = 0, fused_state_va = 0, fused_state_wr_va = 0;
+    const ggml_tensor* hazard_read0 = nullptr; // fused shortconv auxiliary reads
+    const ggml_tensor* hazard_read1 = nullptr;
+    const ggml_tensor* hazard_write = nullptr; // elem13 writes the persistent state row
     std::size_t b_off = 0;   // second input staged in g.xq (ADD/MUL/X of SSM_CONV)
     std::uint32_t total = 0; // SiLU / ADD / MUL / SSM_CONV element count
     std::uint32_t rows = 0;  // RMS_NORM: rows in this tensor
@@ -4769,35 +4772,103 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
         const D3D12_GPU_VIRTUAL_ADDRESS xq_va =
             slot_res.xq ? slot_res.xq->GetGPUVirtualAddress() : 0;
         UINT stamp = 0;
+        std::size_t barrier_count = boundary_barrier ? 1 : 0;
         const auto after_dispatch = [&]() {
             if (!dt)
                 return;
             cl->ResourceBarrier(1, &uav);
+            ++barrier_count;
             cl->EndQuery(slot_res.dts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ++stamp);
         };
-        // Matmuls and GET_ROWS in one submission are independent. A bias
-        // ADD reads its projection's output and may hand its input's memory
-        // to a later dispatch (gallocr reuse), so it is fenced by a UAV
-        // barrier on both sides (dt already puts one after each dispatch).
-        bool prev = false, prev_add = false;
+        // Dispatches in one command list may overlap unless a UAV barrier
+        // orders a real memory hazard. Track address ranges, not just tensor
+        // identity: gallocr can reuse an earlier input's allocation for a
+        // later output. Special ops keep the conservative two-sided fence;
+        // simple elementwise and F32X ops use the precise RAW/WAR/WAW test.
+        struct MemRange {
+            std::uintptr_t begin = 0;
+            std::uintptr_t end = 0;
+            bool valid = false;
+        };
+        std::vector<MemRange> produced_ranges;
+        std::vector<MemRange> read_ranges;
+        produced_ranges.reserve(ops.size());
+        read_ranges.reserve(ops.size() * GGML_MAX_SRC);
+        std::size_t hazard_count = 0;
+        const auto range_of = [](const ggml_tensor* t) {
+            MemRange r;
+            if (!t)
+                return r;
+            const ggml_tensor* b = base_of(t);
+            if (!b->data)
+                return r;
+            r.begin = reinterpret_cast<std::uintptr_t>(b->data);
+            r.end = r.begin + ggml_nbytes(b);
+            r.valid = r.end > r.begin;
+            return r;
+        };
+        const auto overlaps = [](const MemRange& a, const MemRange& b) {
+            return a.valid && b.valid && a.begin < b.end && b.begin < a.end;
+        };
+        const auto overlaps_any = [&](const MemRange& r, const std::vector<MemRange>& ranges) {
+            for (const MemRange& p : ranges)
+                if (overlaps(r, p))
+                    return true;
+            return false;
+        };
+        bool prev = false, prev_force = false;
         for (const Op& op : ops) {
             const ggml_tensor* node = op.node;
             const ggml_tensor* w = node->src[0];
             const bool is_rope = node->op == GGML_OP_ROPE;
             const bool is_add = node->op == GGML_OP_ADD;
-            // An F32X matmul may read an activation another dispatch wrote
-            // in this command list; the UAV barrier is its only ordering.
-            // GET_ROWS sets uav_before only for a same-batch producer hazard;
-            // cross-submission ordering is covered by the ring boundary.
-            // Quantized MUL_MAT consumers of a produced tensor flush the batch
-            // in the collector ("matmul-dep"); other consumers are fenced by
-            // their elem/f32x/attention path.
-            const bool fenced =
-                is_add || is_rope || op.elem != 0 || op.f32x || op.attn_f32 || op.uav_before;
-            if (prev && !dt && (fenced || prev_add))
+            const bool simple_elem = op.elem == 1 || op.elem == 2 || op.elem == 3 || op.elem == 4 ||
+                                     op.elem == 7 || op.elem == 25;
+            const bool generic =
+                (op.elem == 0 && !op.attn_f32) ||
+                (simple_elem && !op.norm_w && !op.norm_add && !op.bcast_tok && !op.bcast_b_staged &&
+                 !op.rms_strided && op.add_b_va == 0 && op.add_sum_va == 0);
+            MemRange out = range_of(op.hazard_write ? op.hazard_write : node);
+            MemRange input_ranges[GGML_MAX_SRC + 2];
+            std::size_t input_count = 0;
+            bool unknown = !out.valid;
+            bool hazard = op.uav_before;
+            const auto add_input = [&](const ggml_tensor* src) {
+                if (!src)
+                    return;
+                MemRange r = range_of(src);
+                input_ranges[input_count++] = r;
+                unknown = unknown || !r.valid;
+                if (generic && overlaps_any(r, produced_ranges))
+                    hazard = true; // RAW
+            };
+            for (int s = 0; s < GGML_MAX_SRC; ++s)
+                add_input(node->src[s]);
+            add_input(op.hazard_read0);
+            add_input(op.hazard_read1);
+            if (generic) {
+                if (unknown || overlaps_any(out, read_ranges) || overlaps_any(out, produced_ranges))
+                    hazard = true; // unknown, WAR or WAW, including allocator reuse
+            }
+            const bool current_force = !generic;
+            if (prev && !dt && (current_force || prev_force || hazard)) {
                 cl->ResourceBarrier(1, &uav);
+                ++barrier_count;
+                // Everything before this barrier is ordered before the
+                // current op and every later op; older ranges need not be
+                // reconsidered for subsequent hazard tests.
+                produced_ranges.clear();
+                read_ranges.clear();
+            }
+            if (hazard)
+                ++hazard_count;
             prev = true;
-            prev_add = fenced;
+            prev_force = current_force || unknown;
+            if (out.valid)
+                produced_ranges.push_back(out);
+            for (std::size_t i = 0; i < input_count; ++i)
+                if (input_ranges[i].valid)
+                    read_ranges.push_back(input_ranges[i]);
             if (op.elem) {
                 std::uint32_t c[11] = {};
                 static ID3D12PipelineState* fa_split_raw[3] = {};
@@ -5839,6 +5910,13 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 cl->Dispatch(d.groups_x, d.groups_y, 1);
             after_dispatch();
         }
+        if (g.vision && g.vision_oplog) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                          "[xllama] d3d12be: barrier-plan ops=%zu barriers=%zu hazards=%zu\n",
+                          ops.size(), barrier_count, hazard_count);
+            log_output(msg);
+        }
         if (dt)
             cl->ResolveQueryData(slot_res.dts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0,
                                  static_cast<UINT>(ops.size() + 1), slot_res.dts_rb.Get(), 0);
@@ -5967,7 +6045,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     struct FusedShortconv {
         const ggml_tensor* ssm;
         const ggml_tensor* bx;
-        const ggml_tensor* state;     // read: direct leaf, gather temporary, or persistent row
+        const ggml_tensor* state;     // read: direct leaf or GET_ROWS temporary
         const ggml_tensor* state_dst; // write: cpy_dst (nullptr => state_dst == state)
     };
     std::unordered_map<const ggml_tensor*, FusedShortconv> sc_fuse;
@@ -5990,9 +6068,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 } else if (m->op == GGML_OP_CPY && m->src[0] && base_of(m->src[0]) == node) {
                     cpy = m;
                     ++cpy_count;
-                } else if (m->src[0] == node || m->src[1] == node || m->src[2] == node ||
-                           m->src[3] == node) {
-                    other_consumer = true;
+                } else {
+                    for (int s = 0; s < GGML_MAX_SRC; ++s)
+                        if (m->src[s] == node)
+                            other_consumer = true;
                 }
             }
             if (!ssm || !cpy || cpy_count != 1 || other_consumer)
@@ -6006,6 +6085,16 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (taps < 2 || taps > 4 || node->src[0]->ne[0] != taps - 1 || node->ne[2] != 1 ||
                 ssm->ne[2] != 1 || ssm->ne[0] <= 0 || ssm->ne[0] % 256 != 0 || ssm->ne[1] <= 0)
                 continue;
+            // The shaders use scalar F32 addressing. Admit only the
+            // contiguous k-major state/weight layouts and byte strides that
+            // those addresses can represent; everything else stays unfused.
+            if (node->src[0]->type != GGML_TYPE_F32 || bx->type != GGML_TYPE_F32 ||
+                weight->type != GGML_TYPE_F32 || !ggml_is_contiguous(node->src[0]) ||
+                !ggml_is_contiguous(weight) || node->src[0]->nb[0] != sizeof(float) ||
+                weight->nb[0] != sizeof(float) || weight->nb[1] != taps * sizeof(float) ||
+                weight->ne[1] != ssm->ne[0] || bx->nb[0] == 0 || bx->nb[1] == 0 ||
+                bx->nb[0] % sizeof(float) != 0 || bx->nb[1] % sizeof(float) != 0)
+                continue;
             // Only slot 0 (default n_rs_seq=0) may be written; rollback slots
             // still need the real CPY and are left on the existing path.
             const ggml_tensor* cpy_dst = cpy->src[1];
@@ -6013,8 +6102,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 continue;
             const ggml_tensor* dst_base = base_of(cpy_dst);
             const ggml_tensor* state_dst = nullptr;
-            if (base_of(cpy_dst) == state && cpy_dst->data == state->data) {
-                // Direct pattern (selftest): read and write are one tensor.
+            if (base_of(cpy_dst) == state && cpy_dst->data == state->data &&
+                node->src[0]->data == state->data) {
+                // Direct pattern (selftest): read and write are one tensor,
+                // and the CONCAT input starts at that same offset.
             } else {
                 // build_rs pattern (production): concat.src[0] chains down to
                 // the GET_ROWS output (ggml_get_rows in build_rs, one gathered
@@ -6035,17 +6126,19 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     if (m == gr || m == node || m == cpy || m == ssm)
                         continue;
                     if (m->op == GGML_OP_CPY && m->src[0] && base_of(m->src[0]) == gr)
-                        continue; // zero-size states_extra copy (ne1 == n_rs-n_seqs == 0)
-                    for (int s = 0; s < 4; ++s)
+                        // These CPYs remain in mm and read the gather temporary;
+                        // the fused plan does not skip gr itself.
+                        continue;
+                    for (int s = 0; s < GGML_MAX_SRC; ++s)
                         if (m->src[s] && base_of(m->src[s]) == gr)
                             gr_other = true;
                 }
                 if (gr_other)
                     continue;
-                // Prove which persistent row the gather and CPY denote. A
-                // same-row gather can be replaced by the cache view; a
-                // different-row gather keeps the original temporary read so
-                // rollback and the RS selftest retain their semantics.
+                // Prove which persistent row the gather and CPY denote and
+                // keep the original temporary read. This preserves rollback
+                // and the RS selftest semantics without aliasing the state
+                // read and write in elem13.
                 const ggml_tensor* ids = gr->src[1];
                 if (ids->type != GGML_TYPE_I32 || ids->ne[0] != 1 || !ids->data || !ids->buffer ||
                     !ggml_backend_buffer_is_host(ids->buffer) ||
@@ -6056,18 +6149,20 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 std::memcpy(&row, ids->data, sizeof(row));
                 if (row < 0 || row >= gr->src[0]->ne[1])
                     continue;
-                const auto* gather_row = static_cast<const std::uint8_t*>(gr->src[0]->data) +
-                                         static_cast<std::int64_t>(row) * gr->src[0]->nb[1];
                 state_dst = cpy_dst;
-                if (gather_row == static_cast<const std::uint8_t*>(cpy_dst->data)) {
-                    // Same row: the fused kernels can read and write the
-                    // persistent cache directly, without the gather temporary.
-                    state = cpy_dst;
-                }
-                // Different rows keep the original read-gather/write-cache
-                // path (including rollback and the RS selftest).
+                // Keep the gather temporary as the read side. Reading and
+                // writing the same persistent row in elem13 would alias
+                // StateR and State without a snapshot proof; that optimization
+                // is deliberately not admitted here.
             }
-            if (!state->buffer || state->buffer->buft != &kHostBuft)
+            const ggml_tensor* state_write = state_dst ? state_dst : state;
+            if (state->type != GGML_TYPE_F32 || state_write->type != GGML_TYPE_F32 ||
+                !ggml_is_contiguous(state) || !ggml_is_contiguous(state_write) ||
+                state->nb[0] != sizeof(float) || state->nb[1] != state->ne[0] * sizeof(float) ||
+                state_write->nb[0] != sizeof(float) ||
+                state_write->nb[1] != state_write->ne[0] * sizeof(float) || !state->buffer ||
+                state->buffer->buft != &kHostBuft || !state_write->buffer ||
+                !is_ours(state_write->buffer->buft))
                 continue;
             // The allocator planned drops for the unfused graph: the
             // temporary (and bx) die at the CONCAT, so SSM_CONV's output
@@ -6440,9 +6535,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // row of that tensor): the channel stride is taps-1 floats. The
             // CONCAT itself has taps rows (state plus new tokens), and a
             // build_rs reshape can expose the flattened row stride instead.
-            o.fa_dk = static_cast<std::uint32_t>(taps - 1);
+            o.fa_dk = static_cast<std::uint32_t>(weight->ne[0] - 1);
             o.fused_bx_va = tensor_va(f.bx);
             o.fused_state_va = tensor_va(f.state);
+            o.hazard_read0 = f.bx;
+            o.hazard_read1 = f.state;
             ops.push_back(o);
             // The state write must follow the convolution's state reads: a UAV
             // barrier before elem 13 orders the two dispatches.
@@ -6459,6 +6556,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             s.fused_bx_va = o.fused_bx_va;
             s.fused_state_va = o.fused_state_va;
             s.fused_state_wr_va = f.state_dst ? tensor_va(f.state_dst) : o.fused_state_va;
+            s.hazard_read0 = f.bx;
+            s.hazard_read1 = f.state;
+            s.hazard_write = f.state_dst ? f.state_dst : f.state;
             ops.push_back(s);
             produced.push_back(base_of(node));
             done.clear();
