@@ -6557,10 +6557,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.fa_dk = static_cast<std::uint32_t>(a->nb[2] / sizeof(float));
                 o.total = static_cast<std::uint32_t>(ggml_nelements(a) / 2);
                 o.fa_mask_stride = static_cast<std::uint32_t>(last);
-            } else if (a->ne[2] > 1 || a->nb[0] != sizeof(float)) {
+            } else if (a->ne[2] > 1 || a->nb[0] != sizeof(float) || node->ne[2] > 1 ||
+                       node->ne[3] > 1) {
                 // 3D strided copy: ne0/1/2 and nb0/1/2 in floats, total and
                 // the last valid source index. The destination is contiguous.
-                // A transposed 2D view (nb0 != 4) also takes this path.
+                // A transposed 2D view (nb0 != 4) or a 3D destination also
+                // takes this path.
                 if (!g.copy3d_ready || a->nb[0] == 0 || a->nb[1] == 0 || a->nb[2] == 0 ||
                     a->nb[0] % sizeof(float) != 0 || a->nb[1] % sizeof(float) != 0 ||
                     a->nb[2] % sizeof(float) != 0 || a->ne[3] > 1 || node->ne[3] > 1)
@@ -8288,9 +8290,11 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         // F32 and contiguity checks above already passed.
         if (total == 0)
             return ours(src) && ours(op) && ggml_nelements(op) == 0;
-        // A transposed 2D view has nb0 != 4; route it to the 3D kernel, which
-        // takes nb0/nb1/nb2 explicitly. The 2D kernel assumes nb0 == 4.
-        const bool src3d = src->ne[2] > 1 || src->nb[0] != sizeof(float);
+        // Route transposed sources and 3D destinations to the 3D kernel, which
+        // takes nb0/nb1/nb2 explicitly. The 2D kernel assumes nb0 == 4 and a
+        // 2D destination.
+        const bool src3d =
+            src->ne[2] > 1 || src->nb[0] != sizeof(float) || op->ne[2] > 1 || op->ne[3] > 1;
         if (src3d) {
             if (!gpu().copy3d_ready || src->ne[3] > 1 || op->ne[3] > 1 || src->nb[0] == 0 ||
                 src->nb[1] == 0 || src->nb[2] == 0 || src->nb[0] % sizeof(float) != 0 ||
