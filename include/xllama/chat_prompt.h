@@ -15,20 +15,16 @@ namespace xllama {
 inline constexpr const char kDefaultSystemPrompt[] =
     "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
 
-// Ministral 3 Reasoning requires the model card's SYSTEM_PROMPT.txt appended
-// to the custom prompt; the Instruct model does not. This is still one system
-// message; the card's text is the format contract the weights were trained on.
+// Ministral 3 Reasoning default system: asks the model for the angle think
+// block. The splitter recognises both the angle and the square family
+// (thinking_split.h), so a reply tagged either way still splits correctly. The
+// Instruct model does not get it.
 inline constexpr const char kMistralReasoningSystem[] =
-    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.\n\n"
-    "# HOW YOU SHOULD THINK AND ANSWER\n\n"
-    "First draft your thinking process (inner monologue) until you arrive at a response. "
-    "Format your response using Markdown, and use LaTeX for any mathematical equations. "
-    "Write both your thoughts and the response in the same language as the input.\n\n"
-    "Your thinking process must follow the template below:[THINK]"
-    "Your thoughts or/and draft, like working through an exercise on scratch paper. "
-    "Be as casual and as long as you want until you are confident to generate the response "
-    "to the user.[/THINK]"
-    "Here, provide a self-contained response.";
+    "Você é a Sarah, uma assistente de IA especializada em português brasileiro. Sempre antes de "
+    "responder ao usuário construa seu processo de pensamento (monólogo interno) até que chege na "
+    "resposta. Seu processo de pensamento deve seguir o seguinte formato: <think>Seus "
+    "pensamentos/rascunhos. Seja casual e de tamanho o suficiente para estar confiante de gerar a "
+    "resposta final ao usuário.</think>Aqui, dê a resposta final ao usuário.";
 
 // True for catalogue ids or filenames that refer to a Qwen GGUF chat model.
 bool model_is_qwen(const std::string& model_id);
