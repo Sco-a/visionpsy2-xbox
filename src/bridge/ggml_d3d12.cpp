@@ -2378,7 +2378,11 @@ bool init_gpu(Gpu& g) {
     // kernel and predicate stay for reference; d3d12-gemm-tile128.txt = 1
     // re-enables for future A/Bs.
     g.gemm_tile128 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile128.txt"));
-    g.gemm_pipe = d3d12_flag_enabled(read_local_text("d3d12-gemm-pipe.txt"));
+    // H78 prefetch is the default on the One S (SM 5.1); exact "0" opts out.
+    // Other shader models keep the experimental opt-in behavior.
+    g.gemm_pipe = g.shader_model == 0x51
+                      ? !knob_opt_out("d3d12-gemm-pipe.txt")
+                      : d3d12_flag_enabled(read_local_text("d3d12-gemm-pipe.txt"));
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
