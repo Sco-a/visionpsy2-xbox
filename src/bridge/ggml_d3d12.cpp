@@ -4320,6 +4320,8 @@ const char* dispatch_op_name(const ggml_tensor* node) {
         return "set_rows";
     case GGML_OP_CPY:
         return "cpy";
+    case GGML_OP_DUP:
+        return "dup";
     case GGML_OP_CONCAT:
         return "concat";
     default:
@@ -4413,6 +4415,9 @@ D3d12DispatchKind dispatch_kind(const ggml_tensor* node, bool cols2 = false, boo
         k.threads = kD3d12SetRowsThreads;
     } else if (node->op == GGML_OP_CPY) {
         k.op = "cpy";
+        k.threads = kD3d12CopyThreads;
+    } else if (node->op == GGML_OP_DUP) {
+        k.op = "dup";
         k.threads = kD3d12CopyThreads;
     } else if (node->op == GGML_OP_CONCAT) {
         k.op = "concat";
@@ -4617,7 +4622,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 if (o.staged)
                     s += " staged";
                 s += "]";
-            } else if (o.node->op == GGML_OP_CPY && o.node->src[0]) {
+            } else if ((o.node->op == GGML_OP_CPY || o.node->op == GGML_OP_DUP) && o.node->src[0]) {
                 const ggml_tensor* src = o.node->src[0];
                 s += "[src=" + std::to_string(src->ne[0]) + "x" + std::to_string(src->ne[1]) + "x" +
                      std::to_string(src->ne[2]) + " nb2=" + std::to_string(src->nb[2]) + "]";
@@ -5808,6 +5813,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         case GGML_OP_SET_ROWS:
         case GGML_OP_CPY:
         case GGML_OP_CONT:
+        case GGML_OP_DUP:
         case GGML_OP_CONCAT:
         case GGML_OP_IM2COL:
             mm.push_back(node);
@@ -6469,7 +6475,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             continue;
         }
         if (node->op == GGML_OP_SET_ROWS || node->op == GGML_OP_CPY || node->op == GGML_OP_CONT ||
-            node->op == GGML_OP_CONCAT) {
+            node->op == GGML_OP_DUP || node->op == GGML_OP_CONCAT) {
             // C8: KV writes, CONT (clip attention v permute) and shortconv
             // state snapshots/copies. The sources are D3D12_Host views in
             // production (offload_kqv=true); the index vector of SET_ROWS may
@@ -8242,7 +8248,8 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                    static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12SetRowsThreads;
     }
     case GGML_OP_CPY:
-    case GGML_OP_CONT: {
+    case GGML_OP_CONT:
+    case GGML_OP_DUP: {
         const ggml_tensor* src = op->src[0];
         const bool cast_f16 =
             op->op == GGML_OP_CPY && src && src->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F16;
@@ -8250,6 +8257,11 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             return false;
         if (!cast_f16 && (!src || src->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
                           !ggml_is_contiguous(op) || op->nb[0] != sizeof(float)))
+            return false;
+        // DUP is an out-of-place copy. Admit only the contiguous 2D case used
+        // by the mixed image embedding; other layouts keep the CPU fallback.
+        if (op->op == GGML_OP_DUP &&
+            (src->ne[2] > 1 || src->ne[3] > 1 || op->ne[2] > 1 || op->ne[3] > 1))
             return false;
         const auto ours = [](const ggml_tensor* t) {
             return !t->buffer || t->buffer->buft == &kHostBuft;
