@@ -325,6 +325,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_f16_dxil.h" \
 	"shaders/ggml_d3d12_set_rows_f32_f16.hlsl" "kGgmlD3d12SetRowsF32F16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_f32_dxil.h" \
+	"shaders/ggml_d3d12_set_rows_f32_f32.hlsl" "kGgmlD3d12SetRowsF32F32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_q8_0_dxil.h" \
 	"shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" "kGgmlD3d12SetRowsF32Q80Dxil"

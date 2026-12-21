@@ -1216,6 +1216,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_SET_ROWS_Q8 1
             #include "ggml_d3d12_set_rows_f32_q8_0_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_set_rows_f32_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_SET_ROWS_F32 1
+            #include "ggml_d3d12_set_rows_f32_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_shortconv_fused_f32_dxil.h") && \
                           __has_include("ggml_d3d12_shortconv_state_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_SHORTCONV_FUSED 1
@@ -1525,9 +1529,10 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_half2_ldsprobe_reg, pso_half2_ldsprobe_ldsh,
         pso_half2_ldsprobe_ldsu;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
-    ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_copy_strided, pso_copy_strided3d,
-        pso_concat;
-    bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false, set_rows_q8_ready = false;
+    ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_set_rows_f32, pso_copy_strided,
+        pso_copy_strided3d, pso_concat;
+    bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false, set_rows_q8_ready = false,
+         set_rows_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_cpy_f32_f16; // F32 -> F16 cast (tower FA)
     bool cpy_f32_f16_ready = false;
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
@@ -3050,6 +3055,11 @@ bool init_gpu(Gpu& g) {
             make_kv_pso(kGgmlD3d12SetRowsF32Q80Dxil, kGgmlD3d12SetRowsF32Q80DxilSize,
                         "set_rows_q8_0", g.pso_set_rows_q8);
             #endif
+            #ifdef XLLAMA_D3D12_HAS_SET_ROWS_F32
+        g.set_rows_f32_ready =
+            make_kv_pso(kGgmlD3d12SetRowsF32F32Dxil, kGgmlD3d12SetRowsF32F32DxilSize,
+                        "set_rows_f32", g.pso_set_rows_f32);
+            #endif
             #ifdef XLLAMA_D3D12_HAS_COPY3D
         g.copy3d_ready =
             make_kv_pso(kGgmlD3d12CopyStrided3dF32Dxil, kGgmlD3d12CopyStrided3dF32DxilSize,
@@ -3068,6 +3078,7 @@ bool init_gpu(Gpu& g) {
     log_output(
         std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") +
         " kv_ready=" + (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") +
+        " set_rows_f32=" + (g.set_rows_f32_ready ? "1" : "0") +
         " attn32=" + (g.attn_f32_ready ? "1" : "0") + " im2col=" + (g.im2col_ready ? "1" : "0") +
         " im2col_patch=" + (g.im2col_patch_ready ? "1" : "0") + " attn_cpu=" +
         (g.vision_attn_cpu ? "1" : "0") + " norm_cpu=" + (g.vision_norm_cpu ? "1" : "0") + "\n");
@@ -5017,6 +5028,17 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         missing_pso = true;
                         return;
         #endif
+                    } else if (node->type == GGML_TYPE_F32) {
+        #ifdef XLLAMA_D3D12_HAS_SET_ROWS_F32
+                        if (!g.set_rows_f32_ready) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetPipelineState(g.pso_set_rows_f32.Get());
+        #else
+                        missing_pso = true;
+                        return;
+        #endif
                     } else {
                         cl->SetPipelineState(g.pso_set_rows.Get());
                     }
@@ -6492,8 +6514,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             };
             const bool cast_f16 =
                 !set_rows && !concat && a->type == GGML_TYPE_F32 && node->type == GGML_TYPE_F16;
+            const bool set_rows_f32 = set_rows && node->type == GGML_TYPE_F32;
             if ((!cast_f16 && !g.kv_ops_ready) || (cast_f16 && !g.cpy_f32_f16_ready) ||
-                !gpu_tensor(a) || !gpu_tensor(node) ||
+                (set_rows_f32 && !g.set_rows_f32_ready) || !gpu_tensor(a) || !gpu_tensor(node) ||
                 (second && (!second->buffer || !ggml_backend_buffer_is_host(second->buffer)))) {
                 log_output("[xllama] d3d12: KV op refused at compute time; graph failed\n");
                 return fail();
@@ -6525,7 +6548,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     return fail();
                 const std::int64_t nc = a->ne[0];
                 const bool q8dst = node->type == GGML_TYPE_Q8_0;
-                const std::int64_t step = q8dst ? 64 : 2;
+                const bool f32dst = node->type == GGML_TYPE_F32;
+                const std::int64_t step = q8dst ? 64 : (f32dst ? 1 : 2);
                 o.total = static_cast<std::uint32_t>((nc / step) * a->ne[1]);
                 o.sc_d = static_cast<std::uint32_t>(nc / step);
                 o.sc_e = static_cast<std::uint32_t>(a->nb[1] / sizeof(float));
@@ -8221,11 +8245,14 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     }
     case GGML_OP_SET_ROWS: {
         const bool q8dst = op->type == GGML_TYPE_Q8_0;
-        if (!gpu().kv_ops_ready || (q8dst && !gpu().set_rows_q8_ready))
+        const bool f32dst = op->type == GGML_TYPE_F32;
+        if (!gpu().kv_ops_ready || (q8dst && !gpu().set_rows_q8_ready) ||
+            (f32dst && !gpu().set_rows_f32_ready))
             return false;
         const ggml_tensor* src = op->src[0];
         const ggml_tensor* ids = op->src[1];
-        if (!src || !ids || src->type != GGML_TYPE_F32 || (op->type != GGML_TYPE_F16 && !q8dst) ||
+        if (!src || !ids || src->type != GGML_TYPE_F32 ||
+            (op->type != GGML_TYPE_F16 && !q8dst && !f32dst) ||
             (ids->type != GGML_TYPE_I32 && ids->type != GGML_TYPE_I64))
             return false;
         const auto ours = [](const ggml_tensor* t) {
@@ -8236,13 +8263,15 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
                             ids->nb[0] == (ids->type == GGML_TYPE_I64 ? 8 : 4) &&
                             (!ids->buffer || ggml_backend_buffer_is_host(ids->buffer));
         // Q8_0 writes two 34 B blocks per thread (68 B, dword aligned); F16
-        // writes one value pair per thread.
-        const std::int64_t step = q8dst ? 64 : 2;
+        // writes one value pair per thread; F32 writes one value per thread.
+        const std::int64_t step = q8dst ? 64 : (f32dst ? 1 : 2);
         const std::int64_t pairs = src->ne[0] / step;
         return ours(src) && ours(op) && ids_ok && src->ne[0] > 0 && src->ne[0] % step == 0 &&
                src->ne[1] > 0 && src->nb[0] == sizeof(float) && src->nb[1] % sizeof(float) == 0 &&
                op->ne[0] == src->ne[0] && op->ne[1] >= src->ne[1] && op->ne[2] <= 1 &&
-               op->ne[3] <= 1 && (q8dst || op->nb[0] == sizeof(std::uint16_t)) &&
+               op->ne[3] <= 1 &&
+               (q8dst ||
+                (f32dst ? op->nb[0] == sizeof(float) : op->nb[0] == sizeof(std::uint16_t))) &&
                op->nb[1] % sizeof(std::uint32_t) == 0 &&
                pairs * src->ne[1] <=
                    static_cast<std::int64_t>(kD3d12MaxGroups) * kD3d12SetRowsThreads;

@@ -534,6 +534,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_set_rows_f32_f16.hlsl" -Symbol "kGgmlD3d12SetRowsF32F16Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_set_rows_f32_f32.hlsl" -Symbol "kGgmlD3d12SetRowsF32F32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_q8_0.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_q8_0_dxil.h") `
     -Source "shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" -Symbol "kGgmlD3d12SetRowsF32Q80Dxil"
