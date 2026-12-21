@@ -1,5 +1,9 @@
 # DML metacommands opt-out — #91 experiment runbook
 
+> **Historical (upstream xllama):** this fork removed the ORT/DML lane,
+> the patched vendor DLLs and the diffusion toolchain. Kept as evidence
+> of the upstream design; not built, shipped or indexed by this fork.
+
 **Hypothesis.** The #91 broken text logits (contrib `GroupQueryAttention` /
 `MultiHeadAttention` wrong on the Series S GPU, NMSE ~1, while decomposed
 attention — SD-Turbo — is correct on the same device, and the same weights are

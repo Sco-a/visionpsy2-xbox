@@ -97,8 +97,10 @@ path checklist for discovery — descriptions are not repeated.
 [recommended-config.md](./recommended-config.md) · [sdk/](./sdk/)
 
 **Constraints:** [uwp-constraints.md](./uwp-constraints.md) ·
+historical (removed ORT/DML lane, kept as evidence):
 [dml-rmsnorm-fix-runbook.md](./dml-rmsnorm-fix-runbook.md) ·
-[dml-metacommands-runbook.md](./dml-metacommands-runbook.md)
+[dml-metacommands-runbook.md](./dml-metacommands-runbook.md) ·
+[fp16-extdata-runbook.md](./fp16-extdata-runbook.md)
 
 **Ops / install:** [install-release.md](./install-release.md) ·
 [before-you-sideload.md](./before-you-sideload.md) ·

@@ -263,7 +263,7 @@
   </ItemGroup>
 
   <!-- =====================================================================
-       Source files — ORT GenAI + DirectML engine (llama.cpp removed from UWP)
+       App-local native runtime DLLs (llama.cpp on the D3D12 backend)
        ===================================================================== -->
 
   <!-- Native DLLs from NuGet: must be app-local for UWP container.

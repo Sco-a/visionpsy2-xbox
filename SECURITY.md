@@ -34,7 +34,7 @@ Out of scope:
   (the project ships Developer Mode only)
 - Attacks that require an already-compromised dev machine
 - Reports about bundled upstream code where the fix belongs upstream
-  (`llama.cpp`, ONNX Runtime) — still welcome, but may be routed there
+  (`llama.cpp`) — still welcome, but may be routed there
 
 ## Notes for reporters
 

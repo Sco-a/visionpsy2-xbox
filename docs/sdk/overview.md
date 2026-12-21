@@ -1,6 +1,8 @@
 # xllama core library
 
-The xllama core is a C++ library for running large language models and diffusion models on Xbox Series S consoles, Linux, and Windows. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester. It provides a unified C++ interface for inference and preference capture across backends.
+The xllama core is a C++ library for running large language models on Xbox Series S/X consoles, Linux, and Windows. The project measures on Series S; the Series X runs come from an independent tester. It provides a unified C++ interface for inference and preference capture across backends.
+
+> **Historical note:** an ONNX Runtime / DirectML lane existed upstream but was removed from this fork. The shipping build is llama.cpp on D3D12 only; see `docs/architecture.md` and `docs/uwp-constraints.md`.
 
 ## Architecture
 
@@ -8,7 +10,7 @@ The xllama core is a C++ library for running large language models and diffusion
 ┌─────────────────────────────────────────────────────┐
 │                    xllama core                       │
 │                                                      │
-│  SessionHub ── Session ── Backend (ORT / llama.cpp)  │
+│  SessionHub ── Session ── Backend (llama.cpp)        │
 │       │              │                               │
 │       │          RoutingPolicy                      │
 │       │              │                               │
@@ -110,6 +112,8 @@ Key test files:
 ## Model Support
 
 ### Supported Backends
+
+> **Historical note:** this fork removed the ONNX Runtime / DirectML lane, so `ORT GenAI` is listed as upstream design reference only and is **not shipped**; the shipping build is llama.cpp on D3D12 only (`docs/uwp-constraints.md`). The platform column reflects upstream, not this fork's shipped package.
 
 | Backend   | Format | Platforms                    |
 | --------- | ------ | ---------------------------- |

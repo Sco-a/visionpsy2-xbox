@@ -54,8 +54,8 @@ When models download from GitHub or Hugging Face, those services process the
 download request under **their** privacy policies (IP address, user agent, etc.).
 xllama does not control that processing.
 
-Runtime components (e.g. ONNX Runtime, DirectML, llama.cpp) run locally and do
-not phone home through xllama.
+Runtime components (e.g. llama.cpp) run locally and do not phone home through
+xllama.
 
 ## Children
 
