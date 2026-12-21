@@ -57,8 +57,9 @@ The two paths share the D3D12 device but not the model graph.
 | `d3d12-vision-encoder-cpu.txt=1` | opt-out: the clip encoder stays on the CPU (`encoder_gpu=0`)                                                           |
 | `pithos-backend.flag`            | the LFM2.5-1.2B text path uses the Pithos GPU backend                                                                  |
 
-Defaults are no-op: without `d3d12-vision.txt` the text/Pithos path is
-unchanged and no vision backend is registered.
+Without `d3d12-vision.txt` no vision backend is registered. The One S H78 GEMM
+default is independent of that flag and applies to the GGML D3D12 text path;
+the Pithos backend is unchanged.
 
 ## 3. Measured: SmolVLM-256M, 512x512, encoder and LLM on the GPU
 
