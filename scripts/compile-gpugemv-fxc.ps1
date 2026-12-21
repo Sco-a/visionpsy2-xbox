@@ -455,6 +455,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_upscale_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided3d_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_copy_strided3d_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_copy_strided3d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided3dF32Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided4d_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_copy_strided4d_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_copy_strided4d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided4dF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_cpy_f32_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_cpy_f32_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_cpy_f32_f16.hlsl" -Symbol "kGgmlD3d12CpyF32F16Dxil" -FastMath

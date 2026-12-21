@@ -1172,6 +1172,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_COPY3D 1
             #include "ggml_d3d12_copy_strided3d_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_copy_strided4d_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_COPY4D 1
+            #include "ggml_d3d12_copy_strided4d_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_cpy_f32_f16_dxil.h")
             #define XLLAMA_D3D12_HAS_CPY_F32_F16 1
             #include "ggml_d3d12_cpy_f32_f16_dxil.h"
@@ -1530,9 +1534,9 @@ struct Gpu {
         pso_half2_ldsprobe_ldsu;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_set_rows_f32, pso_copy_strided,
-        pso_copy_strided3d, pso_concat;
-    bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false, set_rows_q8_ready = false,
-         set_rows_f32_ready = false;
+        pso_copy_strided3d, pso_copy_strided4d, pso_concat;
+    bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false, copy4d_ready = false,
+         set_rows_q8_ready = false, set_rows_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_cpy_f32_f16; // F32 -> F16 cast (tower FA)
     bool cpy_f32_f16_ready = false;
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
@@ -3065,6 +3069,11 @@ bool init_gpu(Gpu& g) {
             make_kv_pso(kGgmlD3d12CopyStrided3dF32Dxil, kGgmlD3d12CopyStrided3dF32DxilSize,
                         "copy_strided3d", g.pso_copy_strided3d);
             #endif
+            #ifdef XLLAMA_D3D12_HAS_COPY4D
+        g.copy4d_ready =
+            make_kv_pso(kGgmlD3d12CopyStrided4dF32Dxil, kGgmlD3d12CopyStrided4dF32DxilSize,
+                        "copy_strided4d", g.pso_copy_strided4d);
+            #endif
             #ifdef XLLAMA_D3D12_HAS_CPY_F32_F16
         g.cpy_f32_f16_ready = make_kv_pso(kGgmlD3d12CpyF32F16Dxil, kGgmlD3d12CpyF32F16DxilSize,
                                           "cpy_f32_f16", g.pso_cpy_f32_f16);
@@ -3075,13 +3084,13 @@ bool init_gpu(Gpu& g) {
         log_output("[xllama] d3d12: KV op blobs absent; knob ignored\n");
     g.kv_ops = false;
         #endif
-    log_output(
-        std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") +
-        " kv_ready=" + (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") +
-        " set_rows_f32=" + (g.set_rows_f32_ready ? "1" : "0") +
-        " attn32=" + (g.attn_f32_ready ? "1" : "0") + " im2col=" + (g.im2col_ready ? "1" : "0") +
-        " im2col_patch=" + (g.im2col_patch_ready ? "1" : "0") + " attn_cpu=" +
-        (g.vision_attn_cpu ? "1" : "0") + " norm_cpu=" + (g.vision_norm_cpu ? "1" : "0") + "\n");
+    log_output(std::string("[xllama] d3d12: kv_ops=") + (g.kv_ops ? "1" : "0") + " kv_ready=" +
+               (g.kv_ops_ready ? "1" : "0") + " copy3d=" + (g.copy3d_ready ? "1" : "0") +
+               " copy4d=" + (g.copy4d_ready ? "1" : "0") + " set_rows_f32=" +
+               (g.set_rows_f32_ready ? "1" : "0") + " attn32=" + (g.attn_f32_ready ? "1" : "0") +
+               " im2col=" + (g.im2col_ready ? "1" : "0") + " im2col_patch=" +
+               (g.im2col_patch_ready ? "1" : "0") + " attn_cpu=" + (g.vision_attn_cpu ? "1" : "0") +
+               " norm_cpu=" + (g.vision_norm_cpu ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_SHORTCONV_FUSED
     if (g.shortconv_fused && g.kv_ops_ready && g.ssmconv) {
         const auto make_sc_pso = [&](const void* blob, std::size_t size, const char* name,
@@ -4138,7 +4147,8 @@ struct Op {
     // 30 half2 LDS probe (direct submit_ops only; sc_d = iters, total =
     // threads, mode = 0 REG / 1 LDS half2 / 2 LDS uint+unpack; t0 = src[0]),
     // 31 GEMM F16 LDS geometry 2 (same constants/binds as 28; dispatch is
-    // 64x128 supertiles, see ggml_d3d12_gemm_f16lds2.hlsl).
+    // 64x128 supertiles, see ggml_d3d12_gemm_f16lds2.hlsl),
+    // 32 4D strided copy (adds nb3 in c[8]).
     int elem = 0;
     // C8 fused shortconv: b*x and the recurrent state bypass the graph views.
     // fused_state_va is the read VA (elem12 and elem13's old-state slots);
@@ -4169,6 +4179,7 @@ struct Op {
     // FLASH_ATTN: Q=xq_off, K/V/mask=fa_k_off/fa_v_off/b_off; mask F16 staged.
     std::size_t fa_k_off = 0, fa_v_off = 0;
     std::uint32_t fa_dk = 64, fa_mask_stride = 0;
+    std::uint32_t copy_nb3 = 0; // elem 32: source nb3 in floats
     // Strided zero-copy FA: the 16 root constants (strides in bytes).
     std::uint32_t fa_c[16] = {};
     // Split-K decode FA: gid.y is the KV split and u0 is the partial buffer.
@@ -4833,7 +4844,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     // The shader reads the packed C/N from u1; the cbuffer
                     // dword layout is not stable under fxc /Od on GCN2.
                     c[0] = 0;
-                } else if (op.elem == 17 || op.elem == 24) { // 24: cast, same layout
+                } else if (op.elem == 17 || op.elem == 24 ||
+                           op.elem == 32) { // 24: cast, same layout
                     c[0] = op.sc_d;
                     c[1] = op.sc_e;
                     c[2] = op.sc_t;
@@ -4842,6 +4854,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     c[5] = op.fa_dk;
                     c[6] = op.total;
                     c[7] = op.fa_mask_stride;
+                    if (op.elem == 32)
+                        c[8] = op.copy_nb3;
                 } else if (op.elem == 18) {
                     c[0] = op.sc_d;
                     c[1] = op.sc_e;
@@ -5055,6 +5069,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     cl->SetPipelineState(g.pso_concat.Get());
                 else if (op.elem == 17)
                     cl->SetPipelineState(g.pso_copy_strided3d.Get());
+                else if (op.elem == 32)
+                    cl->SetPipelineState(g.pso_copy_strided4d.Get());
                 else if (op.elem == 24)
                     cl->SetPipelineState(g.pso_cpy_f32_f16.Get());
                 else if (op.elem == 18)
@@ -5142,8 +5158,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                       static_cast<double>(off), op.af_w1, op.af_w2, op.af_x1);
                         log_output(msg);
                     }
-                } else
+                } else if (op.elem == 32) {
+                    cl->SetComputeRoot32BitConstants(0, 9, c, 0);
+                } else {
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
+                }
                 const D3D12_GPU_VIRTUAL_ADDRESS src0_va =
                     op.elem == 18
                         ? tensor_va(node->src[1])
@@ -5153,9 +5172,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 cl->SetComputeRootShaderResourceView(1, src0_va);
                 if (op.elem == 1 || op.elem == 3 || op.elem == 4 || op.elem == 5 || op.elem == 6 ||
                     op.elem == 7 || op.elem == 14 || op.elem == 16 ||
-                    (op.elem >= 9 && op.elem != 17 && op.elem != 22 && op.elem != 23 &&
-                     op.elem != 24 && op.elem != 25 && op.elem != 26 && op.elem != 27 &&
-                     op.elem != 28 && op.elem != 29 && op.elem != 30 && op.elem != 31)) {
+                    (op.elem >= 9 && op.elem != 17 && op.elem != 32 && op.elem != 22 &&
+                     op.elem != 23 && op.elem != 24 && op.elem != 25 && op.elem != 26 &&
+                     op.elem != 27 && op.elem != 28 && op.elem != 29 && op.elem != 30 &&
+                     op.elem != 31)) {
                     if (g.t1_param < 0) {
                         missing_pso = true;
                         return;
@@ -5318,7 +5338,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     // Geometry-2 supertile is 64x128 (shader contract).
                     cl->Dispatch(static_cast<UINT>((op.sc_d + 63u) / 64u),
                                  static_cast<UINT>((op.sc_t + 127u) / 128u), 1);
-                else if (op.elem == 17 || op.elem == 24 || op.elem == 26 || op.elem == 30)
+                else if (op.elem == 17 || op.elem == 24 || op.elem == 26 || op.elem == 30 ||
+                         op.elem == 32)
                     cl->Dispatch(static_cast<UINT>((op.total + 255) / 256), 1, 1);
                 else if (op.elem == 18) {
                     // The IM2COL shader reads the image through t0; src[0]
@@ -6618,25 +6639,41 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.fa_dk = static_cast<std::uint32_t>(a->nb[2] / sizeof(float));
                 o.total = static_cast<std::uint32_t>(ggml_nelements(a) / 2);
                 o.fa_mask_stride = static_cast<std::uint32_t>(last);
-            } else if (a->ne[2] > 1 || a->nb[0] != sizeof(float) ||
+            } else if (a->ne[2] > 1 || a->ne[3] > 1 || a->nb[0] != sizeof(float) ||
                        a->nb[1] > a->ne[0] * static_cast<std::int64_t>(sizeof(float)) ||
                        node->ne[2] > 1 || node->ne[3] > 1) {
-                // 3D strided copy: ne0/1/2 and nb0/1/2 in floats, total and
-                // the last valid source index. The destination is contiguous.
-                // A transposed or row-padded 2D view (nb0 != 4 or nb1 beyond
-                // the dense row) or a 3D destination also takes this path.
-                if (!g.copy3d_ready || a->nb[0] == 0 || a->nb[1] == 0 || a->nb[2] == 0 ||
-                    a->nb[0] % sizeof(float) != 0 || a->nb[1] % sizeof(float) != 0 ||
-                    a->nb[2] % sizeof(float) != 0 || a->ne[3] > 1 || node->ne[3] > 1)
-                    return fail();
-                const std::int64_t last = (static_cast<std::int64_t>(a->ne[0] - 1) * a->nb[0] +
-                                           static_cast<std::int64_t>(a->ne[1] - 1) * a->nb[1] +
-                                           static_cast<std::int64_t>(a->ne[2] - 1) * a->nb[2]) /
-                                          static_cast<std::int64_t>(sizeof(float));
+                // 3D/4D strided copy: source dims and strides in floats, total
+                // and the last valid source index. The destination is
+                // contiguous. Transposed, row-padded and 4D views take this
+                // path; the 4D kernel is separate so a missing blob fails safe.
+                std::int64_t last = 0;
+                if (a->ne[3] > 1) {
+                    if (!g.copy4d_ready || node->ne[3] > 1 || a->nb[0] == 0 || a->nb[1] == 0 ||
+                        a->nb[2] == 0 || a->nb[3] == 0 || a->nb[0] % sizeof(float) != 0 ||
+                        a->nb[1] % sizeof(float) != 0 || a->nb[2] % sizeof(float) != 0 ||
+                        a->nb[3] % sizeof(float) != 0)
+                        return fail();
+                    last = (static_cast<std::int64_t>(a->ne[0] - 1) * a->nb[0] +
+                            static_cast<std::int64_t>(a->ne[1] - 1) * a->nb[1] +
+                            static_cast<std::int64_t>(a->ne[2] - 1) * a->nb[2] +
+                            static_cast<std::int64_t>(a->ne[3] - 1) * a->nb[3]) /
+                           static_cast<std::int64_t>(sizeof(float));
+                    o.elem = 32;
+                    o.copy_nb3 = static_cast<std::uint32_t>(a->nb[3] / sizeof(float));
+                } else {
+                    if (!g.copy3d_ready || node->ne[3] > 1 || a->nb[0] == 0 || a->nb[1] == 0 ||
+                        a->nb[2] == 0 || a->nb[0] % sizeof(float) != 0 ||
+                        a->nb[1] % sizeof(float) != 0 || a->nb[2] % sizeof(float) != 0)
+                        return fail();
+                    last = (static_cast<std::int64_t>(a->ne[0] - 1) * a->nb[0] +
+                            static_cast<std::int64_t>(a->ne[1] - 1) * a->nb[1] +
+                            static_cast<std::int64_t>(a->ne[2] - 1) * a->nb[2]) /
+                           static_cast<std::int64_t>(sizeof(float));
+                    o.elem = 17;
+                }
                 if (last < 0 ||
                     last > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max() / 4))
                     return fail();
-                o.elem = 17;
                 o.sc_d = static_cast<std::uint32_t>(a->ne[0]);
                 o.sc_e = static_cast<std::uint32_t>(a->ne[1]);
                 o.sc_t = static_cast<std::uint32_t>(a->ne[2]);
@@ -6645,7 +6682,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.fa_dk = static_cast<std::uint32_t>(a->nb[2] / sizeof(float));
                 o.total = static_cast<std::uint32_t>(ggml_nelements(a));
                 // src_last is the largest byte offset/4, not total-1: a sparse
-                // 3x4x5 view with nb [4,48,240] reaches 278 while total is 60.
+                // view can reach beyond its element count.
                 o.fa_mask_stride = static_cast<std::uint32_t>(last);
             } else {
                 // The 2D copy shader has no nb[2]/nb[3]; nelements is ne0*ne1.
@@ -8387,21 +8424,35 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         // F32 and contiguity checks above already passed.
         if (total == 0)
             return ours(src) && ours(op) && ggml_nelements(op) == 0;
-        // Route transposed or row-padded sources and 3D destinations to the
-        // 3D kernel, which takes nb0/nb1/nb2 explicitly. The 2D kernel assumes
-        // nb0 == 4, tight rows and a 2D destination.
-        const bool src3d = src->ne[2] > 1 || src->nb[0] != sizeof(float) ||
+        // Route transposed, row-padded or 4D sources and 3D destinations to
+        // the strided kernels. The 2D kernel assumes nb0 == 4, tight rows and
+        // a 2D destination.
+        const bool src3d = src->ne[2] > 1 || src->ne[3] > 1 || src->nb[0] != sizeof(float) ||
                            src->nb[1] > src->ne[0] * static_cast<std::int64_t>(sizeof(float)) ||
                            op->ne[2] > 1 || op->ne[3] > 1;
         if (src3d) {
-            if (!gpu().copy3d_ready || src->ne[3] > 1 || op->ne[3] > 1 || src->nb[0] == 0 ||
-                src->nb[1] == 0 || src->nb[2] == 0 || src->nb[0] % sizeof(float) != 0 ||
-                src->nb[1] % sizeof(float) != 0 || src->nb[2] % sizeof(float) != 0)
-                return false;
-            const std::int64_t last = (static_cast<std::int64_t>(src->ne[0] - 1) * src->nb[0] +
-                                       static_cast<std::int64_t>(src->ne[1] - 1) * src->nb[1] +
-                                       static_cast<std::int64_t>(src->ne[2] - 1) * src->nb[2]) /
-                                      static_cast<std::int64_t>(sizeof(float));
+            std::int64_t last = 0;
+            if (src->ne[3] > 1) {
+                if (!gpu().copy4d_ready || op->ne[3] > 1 || src->nb[0] == 0 || src->nb[1] == 0 ||
+                    src->nb[2] == 0 || src->nb[3] == 0 || src->nb[0] % sizeof(float) != 0 ||
+                    src->nb[1] % sizeof(float) != 0 || src->nb[2] % sizeof(float) != 0 ||
+                    src->nb[3] % sizeof(float) != 0)
+                    return false;
+                last = (static_cast<std::int64_t>(src->ne[0] - 1) * src->nb[0] +
+                        static_cast<std::int64_t>(src->ne[1] - 1) * src->nb[1] +
+                        static_cast<std::int64_t>(src->ne[2] - 1) * src->nb[2] +
+                        static_cast<std::int64_t>(src->ne[3] - 1) * src->nb[3]) /
+                       static_cast<std::int64_t>(sizeof(float));
+            } else {
+                if (!gpu().copy3d_ready || op->ne[3] > 1 || src->nb[0] == 0 || src->nb[1] == 0 ||
+                    src->nb[2] == 0 || src->nb[0] % sizeof(float) != 0 ||
+                    src->nb[1] % sizeof(float) != 0 || src->nb[2] % sizeof(float) != 0)
+                    return false;
+                last = (static_cast<std::int64_t>(src->ne[0] - 1) * src->nb[0] +
+                        static_cast<std::int64_t>(src->ne[1] - 1) * src->nb[1] +
+                        static_cast<std::int64_t>(src->ne[2] - 1) * src->nb[2]) /
+                       static_cast<std::int64_t>(sizeof(float));
+            }
             if (last < 0 ||
                 last > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max() / 4))
                 return false;

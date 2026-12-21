@@ -264,6 +264,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_mul_broadcast_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_copy_strided3d_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_copy_strided3d_f32_dxil.h" \
 	"shaders/ggml_d3d12_copy_strided3d_f32.hlsl" "kGgmlD3d12CopyStrided3dF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_copy_strided4d_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_copy_strided4d_f32_dxil.h" \
+	"shaders/ggml_d3d12_copy_strided4d_f32.hlsl" "kGgmlD3d12CopyStrided4dF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_cpy_f32_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_cpy_f32_f16_dxil.h" \
 	"shaders/ggml_d3d12_cpy_f32_f16.hlsl" "kGgmlD3d12CpyF32F16Dxil"
