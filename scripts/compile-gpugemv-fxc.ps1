@@ -364,6 +364,17 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_v2.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_fast.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_fast_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" -Symbol "kGgmlD3d12GemmQ80FastDxil" -FastMath
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_super.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_super_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q8_0_super.hlsl" -Symbol "kGgmlD3d12GemmQ8SuperDxil" -FastMath
+}
+catch {
+    # The supertile is experimental: a cs_5_1 refusal disables only this PSO.
+    Write-Host "WARNING: fxc refused gemm_q8_0_super (cs_5_1); skipping supertile header"
+    $q8SuperOut = Join-Path $Generated "ggml_d3d12_gemm_q8_0_super_dxil.h"
+    if (Test-Path $q8SuperOut) { Remove-Item -Force $q8SuperOut }
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_f16.hlsl" -Symbol "kGgmlD3d12GemmF16Dxil" -FastMath
@@ -423,6 +434,12 @@ catch {
 # Flags mirror each header's Compile-One above (-FastMath for the three
 # gemms, script-default optimization for gdn_prefill_v2), so the dump
 # describes the shipped blob. Diagnostic only; see Dump-DxilCounts.
+try {
+    Dump-DxilCounts -Name "gemm_q8_0_super" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_super.hlsl") -FastMath
+}
+catch {
+    Write-Host "WARNING: DXIL occupancy dump unavailable for gemm_q8_0_super"
+}
 Dump-DxilCounts -Name "gemm_f16packed" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16packed.hlsl") -FastMath
 Dump-DxilCounts -Name "gemm_f16reg" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16reg.hlsl") -FastMath
 Dump-DxilCounts -Name "gemm_f16" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") -FastMath

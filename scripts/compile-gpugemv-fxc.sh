@@ -207,6 +207,12 @@ compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_fast_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" "kGgmlD3d12GemmQ80FastDxil"
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_super.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_super_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q8_0_super.hlsl" "kGgmlD3d12GemmQ8SuperDxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_super_dxil.h"
+	echo "WARNING: fxc refused gemm_q8_0_super (cs_5_1); skipping supertile header" >&2
+fi
 for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_f32x_n${cols}_dxil.h" \
