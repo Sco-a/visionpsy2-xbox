@@ -7271,12 +7271,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         // mmproj tensors live in the default host buffer (see the Q8_0/F16
         // vision gate); the F32X kernels bind them as a root SRV.
-        const bool host_f32_get_rows = node->op == GGML_OP_GET_ROWS && w->type == GGML_TYPE_F32 &&
-                                       w->buffer && w->buffer->buft == &kHostBuft;
         GGML_ASSERT(
             w->buffer &&
             (w->buffer->buft == &kWeightsBuft || (g.vision && w->buffer->buft == &kHostBuft) ||
-             host_f32_get_rows ||
              (node->op == GGML_OP_GET_ROWS && g.get_rows_kv && w->buffer->buft == &kKvBuft)));
         GGML_ASSERT(x->buffer && ggml_backend_buffer_is_host(x->buffer));
         GGML_ASSERT(node->buffer && is_ours(node->buffer->buft));
@@ -7810,44 +7807,17 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             // submit-time contract: a UAV barrier precedes the dispatch when
             // an earlier op wrote w in this list, and the ring's boundary
             // barrier covers the previous list; ids are staged on the CPU.
-            // supports_op runs before allocation. Resolve view owners when
-            // they already have a buffer, and accept an unallocated activation
-            // just like the other gates; compute-time placement is checked by
-            // the collector assertions below.
-            if (!w || !ids)
-                return false;
-            const ggml_tensor* w_owner = base_of(w);
-            const ggml_tensor* ids_owner = base_of(ids);
-            const bool w_host = !w_owner->buffer || w_owner->buffer->buft == &kHostBuft;
-            const bool w_kv =
-                w_owner->buffer && w_owner->buffer->buft == &kKvBuft && gpu().get_rows_kv;
-            const bool ids_host =
-                !ids_owner->buffer || ggml_backend_buffer_is_host(ids_owner->buffer);
-            const bool ok = gpu().get_rows_f32_ready && (w_host || w_kv) && ids_host &&
-                            ids->type == GGML_TYPE_I32 && ids->ne[0] >= 0 &&
-                            ids->ne[0] <= kD3d12MaxGroups && ids->ne[1] == 1 && ids->ne[2] == 1 &&
-                            ids->ne[3] == 1 && op->type == GGML_TYPE_F32 && w->ne[0] > 0 &&
-                            w->ne[0] % kD3d12Chunk == 0 && w->ne[2] == 1 && w->ne[3] == 1 &&
-                            w->nb[0] == sizeof(float) &&
-                            w->nb[1] == w->ne[0] * static_cast<std::int64_t>(sizeof(float)) &&
-                            op->ne[0] == w->ne[0] && op->ne[1] == ids->ne[0] &&
-                            op->nb[1] == w->ne[0] * static_cast<std::int64_t>(sizeof(float));
-            if (!ok && gpu().vision_oplog) {
-                static int logged = 0;
-                if (logged < 8) {
-                    ++logged;
-                    char msg[320];
-                    std::snprintf(msg, sizeof(msg),
-                                  "[xllama] d3d12: F32 GET_ROWS refused: ready=%d w_buffer=%d "
-                                  "ids_buffer=%d w_view=%d rows=%lld cols=%lld\n",
-                                  gpu().get_rows_f32_ready ? 1 : 0, w->buffer ? 1 : 0,
-                                  ids->buffer ? 1 : 0, w->view_src ? 1 : 0,
-                                  static_cast<long long>(w->ne[0]),
-                                  static_cast<long long>(w->ne[1]));
-                    log_output(msg);
-                }
-            }
-            return ok;
+            const bool w_host = w->buffer && ggml_backend_buffer_is_host(w->buffer);
+            const bool w_kv = w->buffer && w->buffer->buft == &kKvBuft && gpu().get_rows_kv;
+            return gpu().get_rows_f32_ready && w->buffer && (w_host || w_kv) && ids->buffer &&
+                   ggml_backend_buffer_is_host(ids->buffer) && ids->type == GGML_TYPE_I32 &&
+                   ids->ne[0] >= 0 && ids->ne[0] <= kD3d12MaxGroups && ids->ne[1] == 1 &&
+                   ids->ne[2] == 1 && ids->ne[3] == 1 && op->type == GGML_TYPE_F32 &&
+                   w->ne[0] > 0 && w->ne[0] % kD3d12Chunk == 0 && w->ne[2] == 1 && w->ne[3] == 1 &&
+                   w->nb[0] == sizeof(float) &&
+                   w->nb[1] == w->ne[0] * static_cast<std::int64_t>(sizeof(float)) &&
+                   op->ne[0] == w->ne[0] && op->ne[1] == ids->ne[0] &&
+                   op->nb[1] == w->ne[0] * static_cast<std::int64_t>(sizeof(float));
         }
         D3d12GetRowsDesc d;
         d.src0_type = w->type;
@@ -8817,10 +8787,9 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k,
                                    ggml_type type = GGML_TYPE_Q6_K,
                                    ggml_backend_buffer_type_t wbuft = nullptr) {
     D3d12SelftestRow row;
-    row.type = type == GGML_TYPE_Q4_K                         ? "get_rows_q4_k"
-               : type == GGML_TYPE_F32 && wbuft == &kHostBuft ? "get_rows_host"
-               : type == GGML_TYPE_F32 && wbuft               ? "get_rows_kv"
-                                                              : "get_rows_q6_k";
+    row.type = type == GGML_TYPE_Q4_K           ? "get_rows_q4_k"
+               : type == GGML_TYPE_F32 && wbuft ? "get_rows_kv"
+                                                : "get_rows_q6_k";
     row.n = n;
     row.k = k;
     const std::int32_t ids_v[] = {0, 1, n / 2 + 1, n - 1, 7, n / 3};
@@ -12757,11 +12726,6 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         // F32 rows read from the D3D12 KV buffer (recurrent cache state):
         // the LM cache_r/cache_s GET_ROWS that used to be CPU islands.
         out->push_back(run_get_rows_case(backend, 2048, 1024, GGML_TYPE_F32, &kKvBuft));
-    }
-    if (gpu().get_rows_f32_ready && include("get_rows_host", 2048, 1024, 6)) {
-        // The scheduler-admitted production path uses the mapped host heap for
-        // recurrent state and activations, not only the KV heap.
-        out->push_back(run_get_rows_case(backend, 2048, 1024, GGML_TYPE_F32, &kHostBuft));
     }
     if (gpu().get_rows_q4k_ready && (include("get_rows") || include("get_rows_q4_k"))) {
         // VisionPsy2 tied token_embd (H30): Q4_K at the real K=1024; n reuses
