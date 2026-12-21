@@ -4121,6 +4121,7 @@ struct Op {
     std::uint32_t xq_row;       // bytes per quantized column (MUL_MAT)
     bool staged = true;         // ADD/ROPE: false = u1 is src[0] itself
     bool staged1 = true;        // SET_ROWS ids / CONCAT src1: false = t2 is the tensor
+    bool uav_before = false;    // GET_ROWS reads a tensor produced earlier in this submission
     std::size_t tab_off = 0;    // ROPE: cos/sin table in g.xq
     std::size_t params_off = 0; // broadcast MUL/ADD: packed C/N in g.xq (u1)
     int n_dims = 0;             // ROPE
@@ -4733,7 +4734,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             const bool is_add = node->op == GGML_OP_ADD;
             // An F32X matmul may read an activation another dispatch wrote
             // in this command list; the UAV barrier is its only ordering.
-            const bool fenced = is_add || is_rope || op.elem != 0 || op.f32x || op.attn_f32;
+            // GET_ROWS sets uav_before only for a same-batch producer hazard;
+            // cross-submission ordering is covered by the ring boundary.
+            const bool fenced =
+                is_add || is_rope || op.elem != 0 || op.f32x || op.attn_f32 || op.uav_before;
             if (prev && !dt && (fenced || prev_add))
                 cl->ResourceBarrier(1, &uav);
             prev = true;
@@ -5551,8 +5555,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 cl->SetComputeRootShaderResourceView(1, tensor_va(w));
                 cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
                 cl->SetComputeRootUnorderedAccessView(3, xq_va + op.xq_off);
-                cl->Dispatch(static_cast<UINT>(w->ne[0] / chunk), static_cast<UINT>(node->ne[1]),
-                             1);
+                cl->Dispatch(
+                    static_cast<UINT>(f32rows ? (w->ne[0] + 1023) / 1024 : w->ne[0] / chunk),
+                    static_cast<UINT>(node->ne[1]), 1);
                 after_dispatch();
                 continue;
             }
@@ -6515,8 +6520,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const bool cast_f16 =
                 !set_rows && !concat && a->type == GGML_TYPE_F32 && node->type == GGML_TYPE_F16;
             const bool set_rows_f32 = set_rows && node->type == GGML_TYPE_F32;
+            const bool set_rows_q8 = set_rows && node->type == GGML_TYPE_Q8_0;
             if ((!cast_f16 && !g.kv_ops_ready) || (cast_f16 && !g.cpy_f32_f16_ready) ||
-                (set_rows_f32 && !g.set_rows_f32_ready) || !gpu_tensor(a) || !gpu_tensor(node) ||
+                (set_rows_f32 && !g.set_rows_f32_ready) || (set_rows_q8 && !g.set_rows_q8_ready) ||
+                !gpu_tensor(a) || !gpu_tensor(node) ||
                 (second && (!second->buffer || !ggml_backend_buffer_is_host(second->buffer)))) {
                 log_output("[xllama] d3d12: KV op refused at compute time; graph failed\n");
                 return fail();
@@ -6544,6 +6551,27 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 return true;
             };
             if (set_rows) {
+                if (!second->data) {
+                    log_output(
+                        "[xllama] d3d12: SET_ROWS ids unavailable at compute time; graph failed\n");
+                    return fail();
+                }
+                const auto* id_bytes = static_cast<const std::uint8_t*>(second->data);
+                for (std::int64_t i = 0; i < second->ne[0]; ++i) {
+                    std::int64_t slot = 0;
+                    if (second->type == GGML_TYPE_I64) {
+                        std::memcpy(&slot, id_bytes + i * sizeof(std::int64_t), sizeof(slot));
+                    } else {
+                        std::int32_t v = 0;
+                        std::memcpy(&v, id_bytes + i * sizeof(std::int32_t), sizeof(v));
+                        slot = v;
+                    }
+                    if (slot < 0 || slot >= node->ne[1]) {
+                        log_output("[xllama] d3d12: SET_ROWS id out of range at compute time; "
+                                   "graph failed\n");
+                        return fail();
+                    }
+                }
                 if (!stage_second())
                     return fail();
                 const std::int64_t nc = a->ne[0];
@@ -6587,12 +6615,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.fa_dk = static_cast<std::uint32_t>(a->nb[2] / sizeof(float));
                 o.total = static_cast<std::uint32_t>(ggml_nelements(a) / 2);
                 o.fa_mask_stride = static_cast<std::uint32_t>(last);
-            } else if (a->ne[2] > 1 || a->nb[0] != sizeof(float) || node->ne[2] > 1 ||
-                       node->ne[3] > 1) {
+            } else if (a->ne[2] > 1 || a->nb[0] != sizeof(float) ||
+                       a->nb[1] > a->ne[0] * static_cast<std::int64_t>(sizeof(float)) ||
+                       node->ne[2] > 1 || node->ne[3] > 1) {
                 // 3D strided copy: ne0/1/2 and nb0/1/2 in floats, total and
                 // the last valid source index. The destination is contiguous.
-                // A transposed 2D view (nb0 != 4) or a 3D destination also
-                // takes this path.
+                // A transposed or row-padded 2D view (nb0 != 4 or nb1 beyond
+                // the dense row) or a 3D destination also takes this path.
                 if (!g.copy3d_ready || a->nb[0] == 0 || a->nb[1] == 0 || a->nb[2] == 0 ||
                     a->nb[0] % sizeof(float) != 0 || a->nb[1] % sizeof(float) != 0 ||
                     a->nb[2] % sizeof(float) != 0 || a->ne[3] > 1 || node->ne[3] > 1)
@@ -7303,9 +7332,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         // mmproj tensors live in the default host buffer (see the Q8_0/F16
         // vision gate); the F32X kernels bind them as a root SRV.
+        const bool host_f32_get_rows = node->op == GGML_OP_GET_ROWS && w->type == GGML_TYPE_F32 &&
+                                       w->buffer && w->buffer->buft == &kHostBuft;
         GGML_ASSERT(
             w->buffer &&
             (w->buffer->buft == &kWeightsBuft || (g.vision && w->buffer->buft == &kHostBuft) ||
+             host_f32_get_rows ||
              (node->op == GGML_OP_GET_ROWS && g.get_rows_kv && w->buffer->buft == &kKvBuft)));
         GGML_ASSERT(x->buffer && ggml_backend_buffer_is_host(x->buffer));
         GGML_ASSERT(node->buffer && is_ours(node->buffer->buft));
@@ -7325,7 +7357,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const auto* ids = reinterpret_cast<const std::int32_t*>(g.xq_ptr + used);
             for (std::int64_t i = 0; i < x->ne[0]; ++i)
                 GGML_ASSERT(ids[i] >= 0 && ids[i] < w->ne[1]);
-            ops.push_back({node, used, 0, true});
+            Op o{node, used, 0, true};
+            o.uav_before =
+                std::find(produced.begin(), produced.end(), base_of(w)) != produced.end();
+            ops.push_back(o);
             produced.push_back(base_of(node));
             used += (bytes + 255) & ~std::size_t(255);
             continue;
@@ -7833,20 +7868,22 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         const ggml_tensor* w = op->src[0];
         const ggml_tensor* ids = op->src[1];
         if (w->type == GGML_TYPE_F32) {
-            // The F32 row kernel binds w as a root SRV by VA, so any of our
-            // heaps works; the KV-buffer read (recurrent cache state) is the
-            // one the LM needs and is opt-out (tier-S knob). Ordering is the
-            // submit-time contract: a UAV barrier precedes the dispatch when
-            // an earlier op wrote w in this list, and the ring's boundary
-            // barrier covers the previous list; ids are staged on the CPU.
-            const bool w_host = w->buffer && ggml_backend_buffer_is_host(w->buffer);
-            const bool w_kv = w->buffer && w->buffer->buft == &kKvBuft && gpu().get_rows_kv;
-            return gpu().get_rows_f32_ready && w->buffer && (w_host || w_kv) && ids->buffer &&
-                   ggml_backend_buffer_is_host(ids->buffer) && ids->type == GGML_TYPE_I32 &&
-                   ids->ne[0] >= 0 && ids->ne[0] <= kD3d12MaxGroups && ids->ne[1] == 1 &&
-                   ids->ne[2] == 1 && ids->ne[3] == 1 && op->type == GGML_TYPE_F32 &&
-                   w->ne[0] > 0 && w->ne[0] % kD3d12Chunk == 0 && w->ne[2] == 1 && w->ne[3] == 1 &&
-                   w->nb[0] == sizeof(float) &&
+            // supports_op runs before allocation. Resolve view owners when
+            // they already have a buffer and accept unallocated activations,
+            // like the other gates. Compute-time placement is checked by the
+            // collector assertions below.
+            const ggml_tensor* w_owner = base_of(w);
+            const ggml_tensor* ids_owner = base_of(ids);
+            const bool w_host = !w_owner->buffer || w_owner->buffer->buft == &kHostBuft;
+            const bool w_kv =
+                w_owner->buffer && w_owner->buffer->buft == &kKvBuft && gpu().get_rows_kv;
+            const bool ids_host =
+                !ids_owner->buffer || ggml_backend_buffer_is_host(ids_owner->buffer);
+            return gpu().get_rows_f32_ready && (w_host || w_kv) && ids_host &&
+                   ids->type == GGML_TYPE_I32 && ids->ne[0] >= 0 && ids->ne[0] <= kD3d12MaxGroups &&
+                   ids->ne[1] == 1 && ids->ne[2] == 1 && ids->ne[3] == 1 &&
+                   op->type == GGML_TYPE_F32 && w->ne[0] > 0 && w->ne[0] % kD3d12Chunk == 0 &&
+                   w->ne[2] == 1 && w->ne[3] == 1 && w->nb[0] == sizeof(float) &&
                    w->nb[1] == w->ne[0] * static_cast<std::int64_t>(sizeof(float)) &&
                    op->ne[0] == w->ne[0] && op->ne[1] == ids->ne[0] &&
                    op->nb[1] == w->ne[0] * static_cast<std::int64_t>(sizeof(float));
@@ -8331,11 +8368,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         // F32 and contiguity checks above already passed.
         if (total == 0)
             return ours(src) && ours(op) && ggml_nelements(op) == 0;
-        // Route transposed sources and 3D destinations to the 3D kernel, which
-        // takes nb0/nb1/nb2 explicitly. The 2D kernel assumes nb0 == 4 and a
-        // 2D destination.
-        const bool src3d =
-            src->ne[2] > 1 || src->nb[0] != sizeof(float) || op->ne[2] > 1 || op->ne[3] > 1;
+        // Route transposed or row-padded sources and 3D destinations to the
+        // 3D kernel, which takes nb0/nb1/nb2 explicitly. The 2D kernel assumes
+        // nb0 == 4, tight rows and a 2D destination.
+        const bool src3d = src->ne[2] > 1 || src->nb[0] != sizeof(float) ||
+                           src->nb[1] > src->ne[0] * static_cast<std::int64_t>(sizeof(float)) ||
+                           op->ne[2] > 1 || op->ne[3] > 1;
         if (src3d) {
             if (!gpu().copy3d_ready || src->ne[3] > 1 || op->ne[3] > 1 || src->nb[0] == 0 ||
                 src->nb[1] == 0 || src->nb[2] == 0 || src->nb[0] % sizeof(float) != 0 ||
@@ -8832,9 +8870,10 @@ D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k,
                                    ggml_type type = GGML_TYPE_Q6_K,
                                    ggml_backend_buffer_type_t wbuft = nullptr) {
     D3d12SelftestRow row;
-    row.type = type == GGML_TYPE_Q4_K           ? "get_rows_q4_k"
-               : type == GGML_TYPE_F32 && wbuft ? "get_rows_kv"
-                                                : "get_rows_q6_k";
+    row.type = type == GGML_TYPE_Q4_K                         ? "get_rows_q4_k"
+               : type == GGML_TYPE_F32 && wbuft == &kHostBuft ? "get_rows_host"
+               : type == GGML_TYPE_F32 && wbuft               ? "get_rows_kv"
+                                                              : "get_rows_q6_k";
     row.n = n;
     row.k = k;
     const std::int32_t ids_v[] = {0, 1, n / 2 + 1, n - 1, 7, n / 3};
@@ -12771,6 +12810,11 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         // F32 rows read from the D3D12 KV buffer (recurrent cache state):
         // the LM cache_r/cache_s GET_ROWS that used to be CPU islands.
         out->push_back(run_get_rows_case(backend, 2048, 1024, GGML_TYPE_F32, &kKvBuft));
+    }
+    if (gpu().get_rows_f32_ready && include("get_rows_host", 2048, 1024, 6)) {
+        // The scheduler-admitted production path also reads the mapped host
+        // heap for recurrent state and activations.
+        out->push_back(run_get_rows_case(backend, 2048, 1024, GGML_TYPE_F32, &kHostBuft));
     }
     if (gpu().get_rows_q4k_ready && (include("get_rows") || include("get_rows_q4_k"))) {
         // VisionPsy2 tied token_embd (H30): Q4_K at the real K=1024; n reuses
