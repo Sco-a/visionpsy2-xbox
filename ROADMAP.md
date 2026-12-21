@@ -18,63 +18,35 @@ a gamepad UI and an opt-in LAN integration surface. The
 
 ## Current follow-up priorities
 
-1. **Engineering consolidation.** 1.11 shipped. Finish the reproducibility,
-   runtime and client validation work in
-   [#395](https://github.com/gianlucamazza/xllama/issues/395). The versioned
-   client journey ([#634](https://github.com/gianlucamazza/xllama/issues/634))
-   and MSIX provenance ([#635](https://github.com/gianlucamazza/xllama/issues/635))
-   are closed; every main build of the unified MSIX is attested since
-   [#637](https://github.com/gianlucamazza/xllama/pull/637). Open follow-ups:
-   chat fields that are ignored instead of refused
-   ([#665](https://github.com/gianlucamazza/xllama/issues/665)), Gemma 4
-   reasoning split ([#671](https://github.com/gianlucamazza/xllama/issues/671)),
-   a per-request reasoning token budget
-   ([#680](https://github.com/gianlucamazza/xllama/issues/680)), and the
-   unreachable upstream runtime repositories
-   ([#646](https://github.com/gianlucamazza/xllama/issues/646)).
-2. **Agent clients on the LAN API.** Done in 1.11: the tool path reasons only
-   when the model does ([#659](https://github.com/gianlucamazza/xllama/pull/659)),
-   a request can switch reasoning with `reasoning_effort`,
-   `chat_template_kwargs.enable_thinking` or Ollama `think`
-   ([#670](https://github.com/gianlucamazza/xllama/pull/670)), `lfm25-8b-a1b`
-   opens at `n_ctx` 8192 ([#660](https://github.com/gianlucamazza/xllama/pull/660)),
-   native Ollama `/api/chat`, `/api/generate` and `/api/ps` are served while
-   the console app keeps its model
-   ([#663](https://github.com/gianlucamazza/xllama/pull/663),
-   [#666](https://github.com/gianlucamazza/xllama/pull/666)),
-   `/api/catalog` lists the downloadable catalogue
-   ([#662](https://github.com/gianlucamazza/xllama/pull/662)), and a replayed
-   LFM tool call renders before its result
-   ([#669](https://github.com/gianlucamazza/xllama/pull/669), issue
-   [#664](https://github.com/gianlucamazza/xllama/issues/664)). Still open:
-   multi-step agent runs measured on Series S at the larger context (in
-   progress). Routes and residency rules are in the
-   [LAN API reference](docs/api-endpoint.md).
-3. **Release readiness.** Use the [release readiness plan](docs/release-readiness.md)
+This fork ships one product: VisionPsy2-490M in the `Pithos.Xbox` package on
+Xbox One S, llama.cpp on D3D12 only. The ONNX Runtime/DirectML lane, the
+training pillar and the image/diffusion surface are gone; the priorities below
+are this repository's, not the upstream project's.
+
+1. **Performance toward the console targets.** The measured One S state is in
+   [docs/benchmarks.md](docs/benchmarks.md) and the raw receipts in
+   [`bench/results/`](bench/results/). The incremental D3D12 kernel arms are
+   measured out (nine arms archived with receipts; only the F32X default-on
+   fix and GPU KV ops gained). Remaining levers are model-level (weight
+   reduction, catalogue changes) and must clear the same gate: host smoke,
+   console A/B with a median and byte-identical greedy output, archive with a
+   receipt on failure.
+2. **Release notes for 1.12.** The Developer Mode line is 1.12.1.x but has no
+   curated release notes yet. Write them from the [changelog](CHANGELOG.md)
+   before the next sideload wave; see
+   [docs/install-release.md](docs/install-release.md).
+3. **Catalogue hygiene.** Keep [`models.tsv`](models.tsv) in sync with
+   `uwp/models/manifest.json` (`tools/gen-models-tsv.py`), every row pinned by
+   SHA-256, and the [model matrix](docs/model-matrix.md) status current. Each
+   candidate stays behind host smoke and console qualification.
+4. **Release readiness.** Use the [release readiness plan](docs/release-readiness.md)
    for the Store SKU, licence review and App vs Game decision. Developer Mode
-   is the supported installation path. The research release still needs
-   physical power and thermal evidence before a publication-grade Series S
-   baseline, and matched device evidence before cross-platform claims.
-   See the [research package](paper/README.md) and
-   [benchmark protocol](bench/README.md).
-4. **Catalogue and platform exploration.** Follow the
-   [catalogue milestone](https://github.com/gianlucamazza/xllama/milestone/4),
-   the [model matrix](docs/model-matrix.md), and the
-   [new model types milestone](https://github.com/gianlucamazza/xllama/milestone/7).
-   Keep each candidate behind host smoke and console qualification. Keep the
-   models in [#522](https://github.com/gianlucamazza/xllama/issues/522)
-   blocked on the separately tracked llama.cpp pin work. The owner approved a
-   post-M0 evaluation. Selecting a revision and running the full-catalogue
-   regression need a separate PR. M1 also requires its own approval and
-   either a landed pin bump or an explicit deferral.
-5. **Vendor lifecycle.** Follow
-   [#85](https://github.com/gianlucamazza/xllama/issues/85) and the
-   [vendor lifecycle plan](docs/vendor-lifecycle-plan.md) for the patched
-   runtime rebuild, package qualification, and retirement gates. Track upstream
-   source availability and verified mirrors in
-   [#646](https://github.com/gianlucamazza/xllama/issues/646). Keep
-   [DirectML routing](docs/uwp-constraints.md#5-directml-works-on-gpu-headless-but-loses-to-cpu-on-small-models)
-   policy changes tied to the measured workload and the product decision.
+   is the supported installation path. See the [research package](paper/README.md)
+   and [benchmark protocol](bench/README.md).
+
+The upstream-numbered programs below (performance phases, GPU acceleration,
+SSD MoE) are historical research context from the xllama line this fork descends
+from; their issue links live in the upstream tracker.
 
 ## Hardware-aware performance engineering
 

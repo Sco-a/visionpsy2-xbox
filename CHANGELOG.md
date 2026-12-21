@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- **The Ministral Reasoning default system asks for the angle think block (#1).** `kMistralReasoningSystem` is now the pt-BR instruction that requests a `<think>…</think>` monologue before the final answer, replacing the model card's square-`[THINK]` template text. The splitter still recognises both delimiter families and the square tokens stay preserved (the weights were trained with them), so a square-tagged reply still splits into reasoning and content. Verified on console: the first generated token is `<` and the next is `think`, and a LAN API turn returns `reasoning_content` plus content.
+- **F32X is the default Q4 path on Xbox One S (SM 5.1) (#1).** A fresh LocalState had no `d3d12-f32x.txt`, so the Q4_K/Q4_0 matmuls fell back to per-column MMV and prefill measured 14.81 tok/s. The default is now on when the shader model is 5.1 (the knob file still overrides both ways; SM 6.x keeps q8_K, which its dot4 intrinsic accelerates). Measured on console with the knob absent: prefill 14.81 → 73.40 tok/s, decode 6.30 → 7.71 tok/s.
 - **Chat can reply with existing and newly personalized short-context GGUFs (#762).** The console and LAN API fit the reply to the context declared by the trained model. Existing personalizations work without retraining.
 
 ## [1.12.1]

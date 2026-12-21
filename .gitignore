@@ -84,3 +84,7 @@ testdir/
 # Downloaded ORT profiling runs (can be tens of MB each)
 bench/results/profiles/*
 !bench/results/profiles/.gitkeep
+
+# Internal agent workdirs (not part of the public repo)
+Plano/
+.opencode/

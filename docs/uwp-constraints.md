@@ -23,7 +23,15 @@ Platform limitations relevant to running LLM inference on Xbox Series S consoles
 
 **Problem**: UWP does not allow loading unsigned DLLs at runtime.
 
-**Workaround**: ORT GenAI and its dependencies (`onnxruntime-genai.dll`, `onnxruntime.dll`, `DirectML.dll`) are NuGet packages restored at build time and included in the MSIX as **app-local** DLLs with `<DeploymentContent>true</DeploymentContent>`. No system-wide DLL loading. Which backends are compiled in is a build-time choice (`XLLAMA_USE_ORT` / `XLLAMA_USE_LLAMA`): the `default` and `llamacpp` variants link a single backend, while the shipping **`unified`** build links both and dispatches **per model at runtime** (`Backend::Auto` → `model_uses_llama_backend()`: `*.gguf` → llama.cpp, else ORT GenAI). See `docs/architecture.md`.
+**Workaround**: this fork ships llama.cpp only (`XLLAMA_USE_ORT` is never
+defined), so no ORT DLL is loaded at runtime. Which backend is compiled in is a
+build-time choice (`XLLAMA_USE_ORT` / `XLLAMA_USE_LLAMA`); the shipping
+**`unified`** variant links a single backend (llama.cpp). Native runtime
+dependencies (the VC++ CRT) are bundled app-local with
+`<DeploymentContent>true</DeploymentContent>` — no system-wide DLL loading. The
+ORT GenAI / DirectML NuGet app-local DLL lane (`onnxruntime-genai.dll`,
+`onnxruntime.dll`, `DirectML.dll`) is upstream history, removed from this fork.
+See `docs/architecture.md`.
 
 ## 4. No JIT Compilation
 
@@ -32,6 +40,11 @@ Platform limitations relevant to running LLM inference on Xbox Series S consoles
 **Impact**: Minimal. GGML and ORT GenAI kernels are pre-compiled C/C++. Only ggml-jit (experimental, unused here) is affected.
 
 ## 5. DirectML: Works on GPU (Headless) but Loses to CPU on Small Models
+
+> **Historical (upstream xllama):** this fork removed the ORT/DML lane, so
+> this section and its §5b–§5f subsections record the upstream DirectML
+> investigation, not a shipped path. Kept as evidence; the shipping build is
+> llama.cpp on D3D12 only.
 
 **Background — pool estimate corrected (2026-07-07)**: the GPU budget measured
 in-app (`QueryVideoMemoryInfo(LOCAL).Budget`) is **3801 MB** (package designated Game — verified 2026-07-08, see §5) on

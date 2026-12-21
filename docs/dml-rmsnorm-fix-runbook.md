@@ -1,5 +1,9 @@
 # DML RMSNorm fix — #91 plan B outcome (2026-07-19)
 
+> **Historical (upstream xllama):** this fork removed the ORT/DML lane,
+> the patched vendor DLLs and the diffusion toolchain. Kept as evidence
+> of the upstream design; not built, shipped or indexed by this fork.
+
 **Finding.** The #91 broken text logits on the Xbox Series S DML driver were
 never an attention problem: the broken kernel is
 **`(Skip)SimplifiedLayerNormalization`** (the fused RMSNorm contrib op the
