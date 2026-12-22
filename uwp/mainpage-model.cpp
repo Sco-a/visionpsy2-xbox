@@ -659,7 +659,7 @@ void MainPageController::PreloadSessionAsync() {
 
 bool MainPageController::EnsureSession(const std::string& model, std::string* err_out) {
     // ADR 0007: the same resolver as the LAN API (catalogue n_ctx, backend from
-    // the catalogue kind, GPU layers, runtime LoRA), and the hub reuses the
+    // the catalogue kind, GPU layers), and the hub reuses the
     // resident session only when it was loaded with these parameters.
     // n_threads is 0 (auto) unless LocalState\gguf_n_threads.txt holds a
     // positive count; 0 or invalid stays auto. detect_threads_llama() is

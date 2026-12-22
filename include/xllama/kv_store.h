@@ -69,7 +69,7 @@ struct KvStore {
     // Metadata about one snapshot. All fields are numeric so the sidecar is a
     // single checksummed line with no quoting rules. |fingerprint_hash| is a
     // cheap advisory check; Session::load_state still compares the real
-    // model/n_ctx/KV-quant/LoRA fingerprint from the state header.
+    // model/n_ctx/KV-quant fingerprint from the state header.
     struct Manifest {
         std::string key;               // stable key, or adopted legacy chat id
         uint64_t model_hash = 0;       // hash of the model id that created it

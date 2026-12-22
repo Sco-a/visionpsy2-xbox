@@ -81,8 +81,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     // selection is always representable.
     auto manifest = ::xllama::LoadModelManifest();
     std::vector<std::wstring> model_keys;
-    std::vector<bool> model_is_gguf;             // parallel to model_keys; gates the KV/routing UI
-    std::vector<std::wstring> model_lora_status; // read-only adapter status per entry
     int model_sel = 0;
     for (auto const& e : manifest) {
         if (::xllama::role_is_embedding(::xllama::wstring_to_utf8(e.role)))
@@ -91,28 +89,13 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
         if (m_model_filename == e.name)
             model_sel = (int)model_keys.size();
         model_keys.push_back(e.name);
-        model_is_gguf.push_back(e.kind == L"gguf");
-        if (e.lora.empty()) {
-            model_lora_status.push_back(L"Runtime LoRA: none");
-        } else {
-            model_lora_status.push_back(L"Runtime LoRA: " + e.lora + L" (scale " +
-                                        std::to_wstring(e.lora_scale) + L")");
-        }
     }
     if (!m_model_filename.empty() && !::xllama::FindManifestEntry(manifest, m_model_filename)) {
         modelBox.Items().Append(winrt::box_value(winrt::hstring(m_model_filename + L" (custom)")));
         model_sel = (int)model_keys.size();
         model_keys.push_back(m_model_filename);
-        model_is_gguf.push_back(false);
-        model_lora_status.push_back(L"Runtime LoRA: unknown (custom model)");
     }
     modelBox.SelectedIndex(model_sel);
-
-    winrt::Windows::UI::Xaml::Controls::TextBlock loraStatus;
-    loraStatus.TextWrapping(TextWrapping::Wrap);
-    loraStatus.Opacity(0.7);
-    if (model_sel >= 0 && model_sel < static_cast<int>(model_lora_status.size()))
-        loraStatus.Text(model_lora_status[static_cast<size_t>(model_sel)]);
 
     // --- System prompt TextBox ---
     winrt::Windows::UI::Xaml::Controls::TextBox sysPromptBox;
@@ -287,21 +270,12 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     }
     #endif // !XLLAMA_STORE_SKU
 
-    // KV reuse works on every catalogue model (persistent llama_context).
-    // Wired live on the model ComboBox.
-    auto sync_backend_toggles = [kvToggle, loraStatus, model_lora_status](int idx) {
-        kvToggle.IsEnabled(true);
-        if (idx >= 0 && idx < static_cast<int>(model_lora_status.size()))
-            loraStatus.Text(model_lora_status[static_cast<size_t>(idx)]);
-    };
-    sync_backend_toggles(model_sel);
     modelBox.SelectionChanged(
-        [sync_backend_toggles, edit, refresh_sampling, model_values,
+        [edit, refresh_sampling, model_values,
          model_keys](winrt::Windows::Foundation::IInspectable const& sender,
                      winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&) {
             auto box = sender.as<winrt::Windows::UI::Xaml::Controls::ComboBox>();
             const int idx = box.SelectedIndex();
-            sync_backend_toggles(idx);
             // The values the user did not choose follow the newly picked model.
             if (idx >= 0 && idx < static_cast<int>(model_keys.size())) {
                 edit->model = model_values(model_keys[static_cast<size_t>(idx)]);
@@ -313,7 +287,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     panel.Orientation(Orientation::Vertical);
     panel.Spacing(12);
     panel.Children().Append(modelBox);
-    panel.Children().Append(loraStatus);
     panel.Children().Append(sysPromptBox);
     panel.Children().Append(tempSlider);
     panel.Children().Append(topPSlider);

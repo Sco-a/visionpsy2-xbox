@@ -85,13 +85,10 @@ struct ManifestEntry {
     std::wstring kind{L"ort-genai"};
     std::wstring hf_base_url;
     std::vector<ModelFile> files;
-    // Optional GGUF LoRA relative to the model dir (llama.cpp only). Empty = none.
-    std::wstring lora;
     // Optional vision projector, relative to the model dir. Empty = look for a
     // files[] entry whose role is "mmproj". Kept separate from the LLM filename
     // so mtmd gets an explicit path and the text loader never sees the projector.
     std::wstring mmproj;
-    double lora_scale = 1.0;
     // Optional session context size (0 = kDefaultNCtx). Coding models use 4096.
     // Bounded per backend by catalogue_n_ctx() / bound_gguf_n_ctx() (routing_policy.h).
     int n_ctx = 0;

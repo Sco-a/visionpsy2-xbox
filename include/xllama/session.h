@@ -43,12 +43,6 @@ struct SessionParams {
     Backend backend = Backend::Auto;
     int n_gpu_layers = 0; // llama.cpp only; 0 = CPU; > 0 = d3d12 backend (docs/gguf-gpu-decode.md)
 
-    // Optional GGUF LoRA adapter (llama.cpp only). Empty = base model only.
-    // Loaded via llama_adapter_lora_init + llama_set_adapters_lora (inference-time;
-    // not training). Scale defaults to 1.0. ORT GenAI sessions ignore this field.
-    std::string lora_path;
-    float lora_scale = 1.0f;
-
     // #171: quantize the llama.cpp KV cache to q8_0 (halves its footprint) and
     // force flash attention, which quantized V requires — the pin throws at
     // context creation otherwise. On any context-creation failure the session

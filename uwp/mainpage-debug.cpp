@@ -70,8 +70,6 @@ void MainPageController::RefreshDebugDashboard() {
                 const int loaded_n_ctx = hub.session->context_length();
                 in.n_ctx = loaded_n_ctx > 0 ? loaded_n_ctx : hub.params.n_ctx;
                 in.n_gpu_layers = hub.params.n_gpu_layers;
-                if (!hub.params.lora_path.empty())
-                    in.lora_path = hub.params.lora_path;
             }
         }
     }

@@ -297,8 +297,6 @@ class LlamaSession final : public Session {
 
   public:
     LlamaModelPtr m_model;
-    LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
-    float m_lora_scale = 1.0f;
     int m_n_ctx;
     int m_n_threads;
     int m_n_batch;  // 0 = llama.cpp default
@@ -369,13 +367,13 @@ class LlamaSession final : public Session {
     ContextShiftMode m_shift_mode = ContextShiftMode::None;
     bool m_can_shift = false;
 
-    explicit LlamaSession(LlamaModelPtr model, LlamaAdapterLoraPtr adapter, float lora_scale,
-                          int n_ctx, int n_threads, int n_batch, int n_ubatch, bool kv_q8,
-                          bool prompt_lookup, bool prefix_snapshots, int gpu_layers,
-                          std::string model_path, const llama_model_params& mparams,
+    explicit LlamaSession(LlamaModelPtr model, int n_ctx, int n_threads, int n_batch,
+                          int n_ubatch, bool kv_q8, bool prompt_lookup, bool prefix_snapshots,
+                          int gpu_layers, std::string model_path,
+                          const llama_model_params& mparams,
                           const SessionMemory* admitted = nullptr)
-        : m_model(std::move(model)), m_adapter(std::move(adapter)), m_lora_scale(lora_scale),
-          m_n_ctx(n_ctx), m_n_threads(n_threads), m_n_batch(n_batch), m_n_ubatch(n_ubatch),
+        : m_model(std::move(model)), m_n_ctx(n_ctx), m_n_threads(n_threads),
+          m_n_batch(n_batch), m_n_ubatch(n_ubatch),
           m_kv_q8(kv_q8), m_prompt_lookup(prompt_lookup), m_prefix_snapshots(prefix_snapshots),
           m_gpu_layers(gpu_layers), m_model_path(std::move(model_path)), m_mparams(mparams) {
         if (admitted) {
@@ -457,11 +455,13 @@ class LlamaSession final : public Session {
                 const std::size_t kv_est_mib = context_batch::kv_mib_estimate(m_n_ctx);
                 snprintf(cb, sizeof(cb),
                          "[xllama] session: context n_ctx=%d n_batch=%u n_ubatch=%u "
-                         "(configured %d/%d) kv_est=%zu MiB (12 KiB/tok LFM2.5) "
+                         "(configured %d/%d) kv_est=%zu MiB (~%zu KiB/tok estimate) "
                          "admission=%s host_ctx=%zuMB device=%zuMB\n",
                          m_n_ctx, llama_n_batch(m_ctx.get()), llama_n_ubatch(m_ctx.get()),
-                         m_n_batch, m_n_ubatch, kv_est_mib, m_admitted ? "ok" : "unadmitted",
-                         m_admitted_context_mb, m_admitted_device_mb);
+                         m_n_batch, m_n_ubatch, kv_est_mib,
+                         m_n_ctx > 0 ? kv_est_mib * 1024u / static_cast<std::size_t>(m_n_ctx) : 0u,
+                         m_admitted ? "ok" : "unadmitted", m_admitted_context_mb,
+                         m_admitted_device_mb);
                 log_output(cb);
             }
             const bool is_hybrid = llama_model_is_hybrid(m_model.get());
@@ -485,20 +485,6 @@ class LlamaSession final : public Session {
                          llama_memory_can_shift(llama_get_memory(m_ctx.get())) ? 1 : 0,
                          (int)llama_model_n_swa(m_model.get()), m_needs_prefix_snapshot ? 1 : 0);
                 log_output(cb);
-            }
-            // Apply runtime LoRA after context exists (llama_set_adapters_lora is
-            // context-scoped). Must re-apply if context is ever recreated.
-            if (m_adapter) {
-                llama_adapter_lora* arr[1] = {m_adapter.get()};
-                float scales[1] = {m_lora_scale};
-                if (llama_set_adapters_lora(m_ctx.get(), arr, 1, scales) != 0) {
-                    if (err)
-                        *err = "llama_set_adapters_lora failed";
-                    log_output("[xllama] session: set_adapters_lora failed\n");
-                    m_ctx.reset();
-                    return false;
-                }
-                log_output("[xllama] session: runtime LoRA adapter applied\n");
             }
         }
         return true;
@@ -1462,8 +1448,7 @@ class LlamaSession final : public Session {
     // Layout: one text header line, then the resident token ids, then the raw
     // sequence state. Everything the pin does NOT check lives in the header —
     // it validates cache shape only, so a re-quantized build of the same model
-    // or the same model with a LoRA applied would load this file and generate
-    // silent garbage.
+    // would load this file and generate silent garbage.
 
     static constexpr const char* kStateMagic = "xllama-kv";
     static constexpr int kStateVersion = 1;
@@ -1508,8 +1493,8 @@ class LlamaSession final : public Session {
         char desc[192] = {};
         llama_model_desc(m_model.get(), desc, sizeof(desc) - 1);
         char buf[320];
-        snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d lora=%.4f params=%llu %s", kStateVersion,
-                 m_n_ctx, m_kv_q8 ? 1 : 0, m_adapter ? m_lora_scale : 0.0f,
+        snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d params=%llu %s", kStateVersion,
+                 m_n_ctx, m_kv_q8 ? 1 : 0,
                  static_cast<unsigned long long>(llama_model_n_params(m_model.get())), desc);
         return buf;
     }
@@ -1713,8 +1698,8 @@ class LlamaSession final : public Session {
             return false;
         }
         if (line.substr(pos) != state_fingerprint()) {
-            // The common, expected case: model / n_ctx / KV-quant / LoRA
-            // changed since the file was written. Not an error worth shouting
+            // The common, expected case: model / n_ctx / KV-quant changed
+            // since the file was written. Not an error worth shouting
             // about — the caller just prefills.
             if (err)
                 *err = "state file belongs to a different model or context";
@@ -1909,12 +1894,8 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     // resolve_model_path yields a FILE path on Linux (a direct .gguf) but the
     // model DIRECTORY on UWP (catalogue layout LocalState\models\<name>\). llama
     // loads a file, so descend into a directory and pick the single .gguf inside.
-    // Exclude LoRA basename so dirs with model.gguf + adapter.gguf load the base.
-    std::string lora_base;
-    if (!sp.lora_path.empty())
-        lora_base = std::filesystem::path(sp.lora_path).filename().string();
     LlamaLoadPlan plan;
-    plan.path = first_gguf_in_dir(resolve_model_path(sp.model_path), lora_base);
+    plan.path = first_gguf_in_dir(resolve_model_path(sp.model_path));
     if (plan.path.empty()) {
         if (err)
             *err = "no .gguf file in model dir: " + resolve_model_path(sp.model_path);
@@ -2017,31 +1998,20 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         return nullptr;
     }
 
-    LlamaAdapterLoraPtr adapter;
-    if (!sp.lora_path.empty()) {
-        llama_adapter_lora* raw_ad = llama_adapter_lora_init(raw_model, sp.lora_path.c_str());
-        if (!raw_ad) {
-            llama_model_free(raw_model);
-            if (err)
-                *err = "failed to load LoRA adapter: " + sp.lora_path;
-            return nullptr;
-        }
-        adapter.reset(raw_ad);
-        log_output("[xllama] Session: GGUF LoRA adapter loaded (runtime)\n");
-    }
-
     log_output("[xllama] Session: GGUF model loaded via llama.cpp (persistent)\n");
     {
         char cb[192];
+        const std::size_t kv_mib = context_batch::kv_mib_estimate(n_ctx);
         snprintf(cb, sizeof(cb),
                  "[xllama] Session: C4 config n_ctx=%d n_batch=%d n_ubatch=%d kv_est=%zu MiB "
-                 "(12 KiB/tok LFM2.5)\n",
-                 n_ctx, sp.n_batch, sp.n_ubatch, context_batch::kv_mib_estimate(n_ctx));
+                 "(~%zu KiB/tok estimate)\n",
+                 n_ctx, sp.n_batch, sp.n_ubatch, kv_mib,
+                 n_ctx > 0 ? kv_mib * 1024u / static_cast<std::size_t>(n_ctx) : 0u);
         log_output(cb);
     }
     auto session = std::make_unique<LlamaSession>(
-        LlamaModelPtr(raw_model), std::move(adapter), sp.lora_scale, n_ctx, n_threads, sp.n_batch,
-        sp.n_ubatch, sp.kv_q8, sp.prompt_lookup, sp.prefix_snapshots, gpu_layers, abs_path, mparams,
+        LlamaModelPtr(raw_model), n_ctx, n_threads, sp.n_batch, sp.n_ubatch, sp.kv_q8,
+        sp.prompt_lookup, sp.prefix_snapshots, gpu_layers, abs_path, mparams,
         need ? &*need : nullptr);
 
     // P4: one decision, at load time. The LocalState flag and an explicit

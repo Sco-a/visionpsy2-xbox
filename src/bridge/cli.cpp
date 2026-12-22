@@ -92,8 +92,6 @@ static void print_help(const char* prog) {
                  "                       Requires -m <model.gguf>. Pass inputs via -p <text>\n"
                  "                       (repeatable). Optional: --dimensions <N> (0=native)\n"
                  "      --dimensions <N> Requested embedding dimensions for --embed (0=native)\n"
-                 "      --lora <path>    GGUF LoRA adapter (llama.cpp only; runtime load)\n"
-                 "      --lora-scale <f> LoRA scale (default: 1.0)\n"
                  "      --decode-progress-every <N>\n"
                  "                       Log decode progress every N tokens (default: 64;\n"
                  "                       0 disables). Also XLLAMA_DECODE_PROGRESS_EVERY\n"
@@ -197,8 +195,6 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
         {"membw", no_argument, nullptr, 6},
         {"greedy", no_argument, nullptr, 7},
         {"dump-logits", required_argument, nullptr, 8},
-        {"lora", required_argument, nullptr, 12},
-        {"lora-scale", required_argument, nullptr, 13},
         {"top-p", required_argument, nullptr, 14},
         {"top-k", required_argument, nullptr, 15},
         {"repetition-penalty", required_argument, nullptr, 16},
@@ -276,15 +272,6 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
             break;
         case 8:
             out.dump_logits_path = optarg;
-            break;
-        case 12:
-            out.lora_path = optarg;
-            break;
-        case 13:
-            if (const std::optional<double> v = parse_real<float>(optarg))
-                out.lora_scale = static_cast<float>(*v);
-            else
-                valid = false;
             break;
         case 14:
             valid = parse_sampling("top_p", optarg, out.top_p, sampling_error);

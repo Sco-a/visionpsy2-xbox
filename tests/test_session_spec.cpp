@@ -23,41 +23,28 @@ TEST_CASE("resolve_session_params: one resolver for every surface (ADR 0007)") {
     CHECK(unknown.n_ctx == xllama::kDefaultNCtx);
     CHECK(unknown.n_threads == 0);
     CHECK(unknown.backend == xllama::Backend::Auto);
-    CHECK(unknown.lora_path.empty());
 
     // An ORT entry: catalogue context, no llama.cpp fields.
     CatalogueLoad ort;
     ort.found = true;
     ort.n_ctx = 3072;
-    ort.lora = "ignored.gguf";
     const auto o = resolve_session_params("smollm2", ort, "D:\\m\\smollm2", 4);
     CHECK(o.n_ctx == 3072);
     CHECK(o.n_gpu_layers == 0);
     CHECK(o.n_threads == 0);
-    CHECK(o.lora_path.empty());
 
-    // A GGUF entry with an adapter: the GUI and the API used to disagree here (F03).
+    // A GGUF entry: the catalogue context, GPU layers and threads resolve.
     CatalogueLoad g;
     g.found = true;
     g.gguf = true;
     g.n_ctx = 1; // clamped like every session open
     g.gpu_layers = 32;
-    g.lora = "adapter.gguf";
-    g.lora_scale = 0.5f;
-    const auto dir = std::filesystem::path("models/smollm2-lora-rt").make_preferred();
-    const auto a = resolve_session_params("smollm2-lora-rt", g, dir.string(), -1);
+    const auto dir = std::filesystem::path("models/gguf-rt").make_preferred();
+    const auto a = resolve_session_params("gguf-rt", g, dir.string(), -1);
     CHECK(a.backend == xllama::Backend::LlamaCpp);
     CHECK(a.n_ctx == xllama::kMinSessionNCtx);
     CHECK(a.n_gpu_layers == 32);
-    CHECK(a.lora_path == (dir / "adapter.gguf").string());
-    CHECK(a.lora_scale == 0.5f);
     CHECK(a.n_threads == 0);
-    // Trailing separators, a bare relative directory and the empty directory.
-    CHECK(resolve_session_params("x", g, (dir / "").string(), 0).lora_path == a.lora_path);
-    CHECK(resolve_session_params("x", g, "models/", 0).lora_path == "models/adapter.gguf");
-    CHECK(resolve_session_params("x", g, "models", 0).lora_path ==
-          (std::filesystem::path("models") / "adapter.gguf").string());
-    CHECK(resolve_session_params("x", g, "", 0).lora_path == "adapter.gguf");
     // The operator knob wins, 0 included.
     CHECK(resolve_session_params("x", g, "D:\\m\\x\\", 0).n_gpu_layers == 0);
     CHECK(resolve_session_params("x", g, "D:\\m\\x\\", 0).n_threads == 0);
@@ -87,11 +74,10 @@ TEST_CASE("resolve_gguf_n_threads: absent, 0, or invalid keep auto") {
     CHECK(resolve_session_params("m", g, "D:\\m", 0, 4).n_gpu_layers == 0);
 }
 
-TEST_CASE("same_load: an adapter, context or GPU split is a different model in RAM") {
+TEST_CASE("same_load: a context, GPU split or model path is a different model in RAM") {
     CatalogueLoad g;
     g.found = true;
     g.gguf = true;
-    g.lora = "adapter.gguf";
     const auto base = resolve_session_params("m", g, "D:\\m", -1);
     auto other = base;
     CHECK(same_load(base, other));
@@ -109,22 +95,16 @@ TEST_CASE("same_load: an adapter, context or GPU split is a different model in R
     auto no_snap = base;
     no_snap.prefix_snapshots = false;
     CHECK_FALSE(same_load(base, no_snap));
-    for (int field = 0; field < 5; ++field) {
+    for (int field = 0; field < 3; ++field) {
         auto changed = base;
         switch (field) {
         case 0:
-            changed.lora_path.clear();
-            break;
-        case 1:
-            changed.lora_scale = 0.25f;
-            break;
-        case 2:
             changed.n_ctx = 1024;
             break;
-        case 3:
+        case 1:
             changed.n_gpu_layers = 8;
             break;
-        case 4:
+        case 2:
             changed.model_path = "other";
             break;
         }

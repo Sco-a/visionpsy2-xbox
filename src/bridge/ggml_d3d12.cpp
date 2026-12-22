@@ -6081,7 +6081,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     g.last_gpu_ms = 0.0;
     g.last_error.clear();
     // Activations are quantized on the CPU before the GPU reads them, so a
-    // matmul whose input another matmul of the same batch produces (a LoRA
+    // matmul whose input another matmul of the same batch produces (a dependent
     // chain) waits for that batch. Matmuls sharing an input (q/k/v, gate/up)
     // share one quantized copy.
     std::vector<Op> ops;

@@ -116,10 +116,6 @@ struct InferenceParams {
     /// Wrap `prompt` with the model's chat template before inference.
     bool chat_template = false;
 
-    /// GGUF LoRA adapter path (llama.cpp path only; empty = off).
-    std::string lora_path;
-    float lora_scale = 1.0f;
-
     /// Draft-free prompt-lookup speculative decoding (GGUF path only; default OFF).
     bool prompt_lookup = false;
 

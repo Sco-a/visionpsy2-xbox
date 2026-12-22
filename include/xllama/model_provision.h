@@ -99,7 +99,7 @@ inline bool usb_import_pending(const std::filesystem::path& dir) {
 }
 
 // True iff a model directory's file listing makes it SERVABLE by Session:
-// a base GGUF (any *.gguf that is not a bare runtime-LoRA "adapter.gguf"),
+// a base GGUF (any *.gguf),
 // or an ORT GenAI layout (genai_config.json / model.onnx). `files` are
 // directory-relative names; comparison is case-insensitive. Used by the LAN
 // API's /v1/models discovery — pure, host doctest-testable.

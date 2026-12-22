@@ -248,11 +248,7 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     InferenceResult res;
 
     // Catalogue GGUF entries resolve to the model DIRECTORY; llama loads a file.
-    std::string lora_base;
-    if (!params.lora_path.empty())
-        lora_base = std::filesystem::path(params.lora_path).filename().string();
-    const std::string abs_model_path =
-        first_gguf_in_dir(resolve_model_path(params.model_path), lora_base);
+    const std::string abs_model_path = first_gguf_in_dir(resolve_model_path(params.model_path));
     if (abs_model_path.empty()) {
         res.error_msg = "no .gguf file in model dir: " + resolve_model_path(params.model_path);
         log_output("[xllama] " + res.error_msg + "\n");
@@ -294,20 +290,6 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
             log_output("[xllama] gpu-mem post-load: current=" + std::to_string(gpu.current_mb) +
                        "MB budget=" + std::to_string(gpu.budget_mb) + "MB\n");
         }
-    }
-
-    LlamaAdapterLoraPtr adapter;
-    if (!params.lora_path.empty()) {
-        llama_adapter_lora* raw_ad = llama_adapter_lora_init(model.get(), params.lora_path.c_str());
-        if (!raw_ad) {
-            res.error_msg = "failed to load LoRA adapter: " + params.lora_path;
-            log_output("[xllama] " + res.error_msg + "\n");
-            if (params.on_status)
-                params.on_status("error: " + res.error_msg);
-            return res;
-        }
-        adapter.reset(raw_ad);
-        log_output("[xllama] LoRA adapter loaded (runtime)\n");
     }
 
     if (params.on_status)
@@ -408,16 +390,6 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     }
     cpu_pools.attach(gpu_layers, ctx.get(), static_cast<int>(cparams.n_threads),
                      static_cast<int>(cparams.n_threads_batch));
-
-    if (adapter) {
-        llama_adapter_lora* arr[1] = {adapter.get()};
-        float scales[1] = {params.lora_scale};
-        if (llama_set_adapters_lora(ctx.get(), arr, 1, scales) != 0) {
-            res.error_msg = "llama_set_adapters_lora failed";
-            log_output("[xllama] " + res.error_msg + "\n");
-            return res;
-        }
-    }
 
     const llama_vocab* vocab = llama_model_get_vocab(model.get());
 

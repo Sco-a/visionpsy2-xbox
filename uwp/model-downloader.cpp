@@ -798,11 +798,9 @@ std::vector<ManifestEntry> parse_manifest(winrt::hstring const& text) {
         e.display = obj.GetNamedString(L"display", winrt::hstring(e.name));
         e.kind = obj.GetNamedString(L"kind", L"ort-genai");
         e.hf_base_url = obj.GetNamedString(L"hf_base_url", L"");
-        e.lora = obj.GetNamedString(L"lora", L"");
         // Vision projector, relative to the model dir. files[].role "mmproj"
         // is the equivalent when this field is absent (manifest_mmproj_file).
         e.mmproj = obj.GetNamedString(L"mmproj", L"");
-        e.lora_scale = obj.GetNamedNumber(L"lora_scale", 1.0);
         // 0 / absent → shipping default at session open (resolve_n_ctx).
         e.n_ctx = static_cast<int>(obj.GetNamedNumber(L"n_ctx", 0));
         // 0 / absent → keep Settings / UI n_predict (global default 512).
@@ -1074,8 +1072,6 @@ SessionParams CatalogueSessionParams(const std::string& model) {
         c.gguf = entry->kind == L"gguf";
         c.n_ctx = entry->n_ctx;
         c.gpu_layers = entry->gpu_layers;
-        c.lora = wstring_to_utf8(entry->lora);
-        c.lora_scale = static_cast<float>(entry->lora_scale);
     }
     SessionParams sp =
         resolve_session_params(model, c, resolve_model_path(model), bridge::gguf_gpu_layers_knob(),
