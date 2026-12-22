@@ -172,7 +172,7 @@ target_compile_definitions(xllama PUBLIC
 
 # Force -include type_traits for all C++ TUs in xllama target to work around
 # GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
-target_compile_options(xllama PRIVATE $<$<CXX_LANGUAGE:1>:-include type_traits>)
+target_compile_options(xllama PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-include type_traits>)
 
 # ------------------------------------------------------------------
 # xllama-cli
