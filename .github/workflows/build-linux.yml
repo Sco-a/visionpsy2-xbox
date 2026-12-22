@@ -210,7 +210,7 @@ jobs:
       - name: Configure (with tests)
         run: |
           rm -rf build/linux-test
-          cmake --preset linux-test
+          cmake --preset linux-test -DCMAKE_CXX_FLAGS="${CXXFLAGS}"
 
       - name: Build
         run: cmake --build build/linux-test -j$(nproc)
