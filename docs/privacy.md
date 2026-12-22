@@ -10,8 +10,8 @@ This document is written for end users. It is not legal advice.
 
 ## Summary
 
-xllama is a **local** LLM chat and optional image-generation app for Xbox
-Series S consoles. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester.
+xllama is a **local** LLM chat and vision app for Xbox Series S/X consoles.
+The project measures on Series S; the Series X runs come from an independent tester.
 Inference runs **on the device**. There is **no account system**,
 **no analytics**, and **no crash-reporting service** built into the app today.
 
@@ -22,7 +22,6 @@ Unless you choose otherwise, the following remain in the app sandbox
 
 - Downloaded model weights and configs
 - Chat history and conversation settings
-- Preference / feedback samples (Like/Dislike/Correct), capped at 8 MiB
 - App logs (`xllama.log`) written for debugging
 
 The maintainer does not receive these files automatically.
@@ -45,7 +44,7 @@ integrity pin, verified with SHA-256 before promotion. A local model is not
 treated as permission to execute tools, shell commands, arbitrary filesystem
 operations, or arbitrary network requests.
 
-The app does **not** upload chats, prompts, images, or feedback to the
+The app does **not** upload chats, prompts, or attached images to the
 maintainer or to a cloud inference backend.
 
 ## Third parties
@@ -59,7 +58,7 @@ xllama.
 
 ## Children
 
-xllama can generate open-ended text and images. It is **not** directed at
+xllama can generate open-ended text. It is **not** directed at
 children. An age note should reflect generative content; parents should not
 treat the app as a supervised kids product.
 

@@ -33,8 +33,6 @@
     #include "xllama/api_sampling.h"
     #include "xllama/chat_prompt.h"
     #include "xllama/compute_admission.h"
-    #include "xllama/diffusion/request.h"
-    #include "xllama/diffusion/residency.h"
     #include "xllama/http_framing.h"
     #include "xllama/local_knob.h"
     #include "xllama/model_provision.h"

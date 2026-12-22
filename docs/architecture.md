@@ -271,7 +271,7 @@ prefill captures them in two kinds (#601):
   optional checkpoint cannot fit, a later branch can prefill from the beginning.
   The pool is managed by `KvStore` (`include/xllama/kv_store.h`):
 
-- **Fingerprinted** (model, n_ctx, KV quant, LoRA) — stale snapshots are
+- **Fingerprinted** (model, n_ctx, KV quant) — stale snapshots are
   harmless by construction (they fall back to a normal prefill).
 - **Atomic writes** in 8 MB chunks (§9 AppContainer bound).
 - **Pool cap**: 3 files / 192 MB total, LRU eviction.
