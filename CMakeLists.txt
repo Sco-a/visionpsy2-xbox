@@ -81,6 +81,11 @@ if(XLLAMA_ENABLE_UBSAN)
     add_link_options(-fsanitize=undefined)
 endif()
 
+# Workaround for GCC 13 libstdc++ internal symbol leak (__and_, etc.).
+# Force include type_traits at the start of every TU to ensure std symbols
+# are properly declared before optional/utility are included.
+add_compile_options(-include type_traits)
+
 add_subdirectory(llama.cpp)
 
 # ------------------------------------------------------------------
