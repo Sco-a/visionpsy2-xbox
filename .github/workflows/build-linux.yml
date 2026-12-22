@@ -45,6 +45,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake build-essential libcurl4-openssl-dev \
             python3-pip clang
+          echo "CC=clang" >> $GITHUB_ENV
+          echo "CXX=clang++" >> $GITHUB_ENV
+          echo "CXXFLAGS=-include type_traits" >> $GITHUB_ENV
           # Use Clang to avoid GCC 13.0 libstdc++ internal symbol leak (__and_, etc.)
           echo "CC=clang" >> $GITHUB_ENV
           echo "CXX=clang++" >> $GITHUB_ENV
@@ -207,7 +210,7 @@ jobs:
       - name: Configure (with tests)
         run: |
           rm -rf build/linux-test
-          cmake --preset linux-test -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --preset linux-test
 
       - name: Build
         run: cmake --build build/linux-test -j$(nproc)
