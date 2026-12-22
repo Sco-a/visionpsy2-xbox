@@ -461,15 +461,12 @@ UI process, with the request starting more than 20 seconds after launch
 replace the Game-metadata verdict.
 
 **Image generation next to a resident chat model (#548, Series S, 2026-11-25).**
-SD-Turbo adds 2.5–3.2 GB to the process working set over whatever chat model is
-resident. Five catalogue models from `lfm25-350m` to `llama32-3b` (1838 MB after
-context) generate fine next to it; with `lfm25-8b-a1b` resident (3574 MB) the UNet
-load fails with `bad allocation`
-([receipt](../bench/results/2026-11-25-diffusion-coexistence/)). The rule lives in
-`include/xllama/diffusion/residency.h`: before the pipeline runs, the resident
-session is released only when the current working set plus the measured
-headroom (`kDiffusionHeadroomMb`) would exceed `app_memory_limit_mb`. The Image
-dialog, the LAN API and `diffuse-inproc.flag` all apply it.
+SD-Turbo added 2.5–3.2 GB to the process working set over whatever chat model
+was resident; with `lfm25-8b-a1b` resident (3574 MB) the UNet load failed with
+`bad allocation`, while smaller catalogue models (1838 MB after context)
+generated fine next to it. The diffusion lane was removed with the legacy model
+lanes: the residency rule (`kDiffusionHeadroomMb`), the Image dialog and the
+`diffuse-inproc.flag` no longer exist.
 
 ## 6. Limited Thread Count
 
@@ -488,7 +485,7 @@ When `OgaCreateModel` initialises the DirectML execution provider, the DML alloc
 
 The fault manifests before any inference call — at model load time. There is no recovery path short of using a smaller model or switching to CPU EP.
 
-**The binding limit is the inference working set, not just the weights (measured 2026-07-15).** A native-DML Llama-3.2-1B fp16 (2.49 GB weights, GQA) **loads** fine — `gpu-mem post-load: 2878/3801 MB` — but every inference call then OOMs: `AppendTokenSequences … DmlCommittedResourceAllocator … 8007000E Not enough memory`, even at `context_length=2048`. The DML inference working set (graph-capture command allocators + prefill activations + the `past_present_share_buffer` KV buffer) needs more than the ~900 MB left after weights. So the usable DML-fp16 ceiling on Series S is set by **weights + working set ≤ 3801 MB**, which in practice caps fp16 at ~360-500 M (e.g. `smollm2-360m-dml-fp16-v2`, ~725 MB weights). Any fp16 model large enough to require the >2 GB external-data path (§8) is ≥~1 B → over this wall. (For **text** models the ceiling is live again: the `-v2` RMSNorm-decomposed asset routes GPU prefill — #91 postmortem in `dml-rmsnorm-fix-runbook.md`; the ceiling also governs diffusion.)
+**The binding limit is the inference working set, not just the weights (measured 2026-07-15).** A native-DML Llama-3.2-1B fp16 (2.49 GB weights, GQA) **loads** fine — `gpu-mem post-load: 2878/3801 MB` — but every inference call then OOMs: `AppendTokenSequences … DmlCommittedResourceAllocator … 8007000E Not enough memory`, even at `context_length=2048`. The DML inference working set (graph-capture command allocators + prefill activations + the `past_present_share_buffer` KV buffer) needs more than the ~900 MB left after weights. So the usable DML-fp16 ceiling on Series S is set by **weights + working set ≤ 3801 MB**, which in practice caps fp16 at ~360-500 M (e.g. `smollm2-360m-dml-fp16-v2`, ~725 MB weights). Any fp16 model large enough to require the >2 GB external-data path (§8) is ≥~1 B → over this wall. (For **text** models the ceiling is live again: the `-v2` RMSNorm-decomposed asset routes GPU prefill — #91 postmortem.)
 
 **Distinct failure mode — DML EP init `887A0036` in XAML apps** (2026-07-07,
 GPU-truth run, ORT GenAI 0.13.2 / ORT 1.24.4 / DirectML 1.15.4) — **root cause
@@ -533,19 +530,18 @@ Drop `-PatchedGenAI` when an official NuGet release includes #2280.
 
 **Plain ORT DML coexists with the XAML compositor — ✅ MEASURED 2026-07-09.**
 The `887A0036` conflict was measured with **ORT GenAI**, whose DML EP goes
-through the Agility device factory. The diffusion pipeline (`uwp/diffuse.cpp`)
-uses **plain ORT DirectML** (`OrtSessionOptionsAppendExecutionProvider_DML`,
-ORT 1.24.4), and the headless requirement was _inherited_ from the GenAI finding,
-never falsified for plain ORT. `diffuse-inproc.flag` (`App.cpp`) runs
-`run_diffuse()` on a background MTA thread **inside the live XAML process**;
-on console it ran the full SD-Turbo pipeline to a coherent 512×512 PNG **with
-the compositor alive** — no `887A0036`, no OOM (te 1006 ms, UNet 2991 ms, VAE
-1576 ms, **total 5.57 s**, actually faster than the 6.9 s headless run, warm GPU).
+through the Agility device factory. The diffusion pipeline of the time
+(`uwp/diffuse.cpp`, **plain ORT DirectML** via
+`OrtSessionOptionsAppendExecutionProvider_DML`, ORT 1.24.4) ran the full
+SD-Turbo pipeline to a coherent 512×512 PNG **with the compositor alive** —
+no `887A0036`, no OOM (te 1006 ms, UNet 2991 ms, VAE 1576 ms, **total 5.57 s**,
+actually faster than the 6.9 s headless run, warm GPU).
 **Conclusion**: the device conflict is specific to GenAI's Agility factory;
-plain ORT DML shares the compositor's device fine. Image generation can run
-**in-app without the restart flow** — the headless `diffuse.flag` path is no
-longer required for diffusion (kept for bench parity). GPU headroom held:
-compositor + sequential-lifetime weights (~2.4 GB) inside the 3801 MB budget.
+plain ORT DML shares the compositor's device fine. The diffusion lane and its
+`diffuse.flag` / `diffuse-inproc.flag` entries were removed with the legacy
+model lanes; the coexistence finding stands as a platform record. GPU headroom
+held: compositor + sequential-lifetime weights (~2.4 GB) inside the 3801 MB
+budget.
 
 **Diagnosis**: SEH `0xC0000005` in `OgaCreateModel`. WDP minidump (`type=2`) and the `xllama.log` entry `OgaCreateModel failed: ...` confirm the cause.
 
@@ -553,7 +549,7 @@ compositor + sequential-lifetime weights (~2.4 GB) inside the 3801 MB budget.
 `gpustep-inproc.flag`): creates, compiles and runs next to the compositor with
 correct results — no `887A0036`. The compositor shares the GPU: DEFAULT-heap
 GEMV reads 118.7 vs 144.4 GB/s headless and the round-trip p90 triples
-(155 vs 54 µs). Details: [gguf-gpu-decode.md](gguf-gpu-decode.md) D1 result.
+(155 vs 54 µs).
 
 **Source note**: the GPU budget (3801 MB) is measured per-process via
 `QueryVideoMemoryInfo(LOCAL).Budget` with the package designated Game. The historical "~768 MB"
@@ -570,7 +566,7 @@ The `\\?\` long-path prefix does not help: it bypasses MAX_PATH but not the acce
 
 **Fix A (default, ≤2 GB)**: before MSIX packaging, merge `model.onnx.data` into `model.onnx` to produce a self-contained model file. With no external data file, `ValidateExternalDataPath` is never called and `weakly_canonical` is never invoked. Tool: `scripts/merge_onnx_external_data.py`. CI runs this automatically as part of `build-uwp`. **Caps at the 2 GB protobuf single-file ceiling.**
 
-**Fix B (patched ORT DLL, shipping since 1.1.8.0 — console-validated 2026-07-15)**: for models whose `.onnx.data` is >2 GB (un-mergeable), a patched `onnxruntime.dll` applies two AppContainer fixes (`patches/onnxruntime-extdata-appcontainer.patch`). The shipping `build-uwp.yml` installs the pinned DLL from the [`vendor-dlls-v1`](https://github.com/gianlucamazza/xllama/releases/tag/vendor-dlls-v1) release (hash in `vendor/onnxruntime-patched/SHA256SUMS`); full source rebuild is `build-uwp-ort-patched.yml` (1–3 h). See `docs/fp16-extdata-runbook.md`.
+**Fix B (patched ORT DLL, shipping since 1.1.8.0 — console-validated 2026-07-15)**: for models whose `.onnx.data` is >2 GB (un-mergeable), a patched `onnxruntime.dll` applies two AppContainer fixes (`patches/onnxruntime-extdata-appcontainer.patch`). The shipping `build-uwp.yml` installs the pinned DLL from the [`vendor-dlls-v1`](https://github.com/gianlucamazza/xllama/releases/tag/vendor-dlls-v1) release (hash in `vendor/onnxruntime-patched/SHA256SUMS`); full source rebuild is `build-uwp-ort-patched.yml` (1–3 h).
 
 1. **`weakly_canonical` guard** (against the **1.24.4** call sites): use the `std::error_code` overload + lexical fallback so path walk failures do not throw. **Upstream note:** Microsoft landed a related fix on ORT `main` in [#28509](https://github.com/microsoft/onnxruntime/pull/28509) (`GetWeaklyCanonicalPath` + NT-volume AppContainer fallback, 2026-05-15) — **not** present in NuGet DirectML **1.24.4**, which is why the vendor pin still carries our guard.
 2. **`ReadFileIntoBuffer` chunk 1 GB → 16 MB** (`env.cc`): a single ~0.5–1 GB `ReadFile` of a large un-quantized tensor (e.g. 128k-vocab embedding) locks too many pages in the AppContainer → intermittent `errcode 1450` (ERROR_NO_SYSTEM_RESOURCES). **Still open on ORT `main`** (chunk remains 1 GB as of 2026-07); tracked for upstream contribution.
@@ -788,7 +784,7 @@ Phase 16 WS-F needed one fact nobody had measured: does the Xbox AppContainer
 grant a microphone? Measured by the `mic.flag` probe (`run_mic_probe` in
 `uwp/inference-bridge.cpp`, driven by `scripts/probe-mic.sh`) on Developer Mode
 package 1.5.4.897, with `<DeviceCapability Name="microphone"/>` in
-`AppxManifest.xml`. Raw result: [`../bench/results/phase16-mic.json`](../bench/results/phase16-mic.json).
+`AppxManifest.xml`.
 
 ```
 [mic] AudioGraph present=1 MediaCapture present=1
@@ -831,8 +827,7 @@ the evidence. Anyone citing "run twice" is citing this paragraph, not a file.
 **Result 2026-09-30: PASS.** With an Xbox Wireless headset connected and the
 owner speaking into it, the same probe (CI package 1.6.0.1072) returned
 `graph_status = Success`, `input_node_status = Success`, 287 040 samples in
-3 s at 48 kHz stereo, RMS 0.0191 (bar 1e-3) and peak 0.297. Raw result:
-[`../bench/results/2026-09-30-mic.json`](../bench/results/2026-09-30-mic.json).
+3 s at 48 kHz stereo, RMS 0.0191 (bar 1e-3) and peak 0.297.
 An AppContainer app in Developer Mode can capture audio. The chat headset is
 enumerated as the default capture device, and no extra capability or prompt
 is needed beyond `microphone`. The two earlier `DeviceNotAvailable` runs were
@@ -877,20 +872,21 @@ belongs in the release runbook, not in a gate that implies more than it proves.
 
 **Cancelling goes through `OnCancelClick`, and that is load-bearing.** The
 first version of this fix aborted inline — `m_abort.store(true)` plus a
-disabled Cancel button — which reads correctly until you notice that
-`SetRunning()` is called by more than one job: inference and image generation
-(`MainPage.cpp`). So `m_is_running` means "a job is running", not "text is
-running". `m_abort` is read only by the text loop; images cancel through
-`diffuse-cancel.flag`. An inline abort therefore did the one thing worse than
-nothing: it disabled the Cancel button while the image kept running, leaving
-no way to stop the job it claimed to have cancelled.
-`OnCancelClick` already dispatches on both flags, so B routes into it.
+disabled Cancel button — which read correctly until you noticed that
+`SetRunning()` was called by more than one job: inference and image generation
+(`MainPage.cpp`). So `m_is_running` meant "a job is running", not "text is
+running". An inline abort therefore did the one thing worse than nothing: it
+disabled the Cancel button while the image kept running, leaving no way to stop
+the job it claimed to have cancelled. `OnCancelClick` already dispatched on
+both flags, so B routes into it. (The image generation lane was later removed:
+text inference is now the only job behind the Cancel button, and it still goes
+through `OnCancelClick`.)
 
 Two things this does **not** cover, by design:
 
-- **`ContentDialog` consumes B first.** Settings, History and the image viewer
-  are dialogs, and XAML closes the open dialog before the event reaches
-  `BackRequested`. That is the wanted behaviour and needs no code.
+- **`ContentDialog` consumes B first.** Settings and History are dialogs, and
+  XAML closes the open dialog before the event reaches `BackRequested`. That is
+  the wanted behaviour and needs no code.
 - **An `App` designation may want the opposite.** The Xbox back-nav
   guideline for _apps_ (not games) is that back at the top level exits. xllama
   runs designated **Game** in Dev Home and this is a Developer Mode cut, so the suppression stands;
@@ -961,11 +957,10 @@ asset, #91 postmortem) and larger-model bandwidth. A genuinely fused
 low-bit GPU GEMM would be a DirectML-team feature, not an ORT-side PR; treat GPU
 int4 decode **through DirectML** as blocked upstream, not a local TODO. Our own
 D3D12 compute shader is a separate path: the H6.3 Q4_K GEMV reads packed
-weights at 143 GB/s on Series S ([phase15-re-opt.md](phase15-re-opt.md)
-WS-E / H6.3). On that path a ggml backend (`d3d12`) decodes GGUF faster than the
-CPU on 1.2B and 3B models, on by default for those two catalogue entries. The verdicts are in
-[gguf-gpu-decode.md](gguf-gpu-decode.md), and this section's DirectML verdict
-is unchanged.
+weights at 143 GB/s on Series S. On that path a ggml backend (`d3d12`) decodes
+GGUF faster than the CPU on the 1.2B and 3B models measured at the time; those
+two catalogue entries were removed with the legacy lanes. This section's
+DirectML verdict is unchanged.
 
 **Config tests** (`int4_block_size=128`, `int4_accuracy_level=4` variants of
 SmolLM2-360M) were **built but closed inconclusive 2026-07-09** — not console-
@@ -976,6 +971,7 @@ the historical Phase 3.5 / Phase 5 evidence in `CHANGELOG.md` and
 
 ## 13. Training and adapters
 
-The training pillar was removed from this product; the app has no train engine.
-Runtime LoRA adapter load remains an inference feature. Historical platform
-notes stay in git history and in the upstream xllama repository.
+The training pillar was removed from this product; the app has no train engine,
+and runtime LoRA adapter load was removed with it — the catalogue schema no
+longer carries adapter fields. Historical platform notes stay in git history
+and in the upstream xllama repository.

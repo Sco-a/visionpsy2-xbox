@@ -75,9 +75,10 @@ runtime and verifies every file. The first `validated` row is the default
 model, **VisionPsy2-490M** (Q4_K_M main model, ~0.24 GB, plus its
 0.11 GB Q8_0 vision projector, from
 [qvac/VisionPsy2-490M-GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF),
-Apache-2.0). The catalogue also carries other GGUF models (larger and smaller) used for
-testing and benchmarking. Nothing model-sized is ever bundled in the MSIX: a CI gate fails
-the build if a `.gguf` or `.onnx` entry appears in the package.
+Apache-2.0). It is the only catalogue entry — this repository is the home of the
+VisionPsy2 product, not a general engine. Nothing model-sized is ever bundled in
+the MSIX: a CI gate fails the build if a `.gguf` or `.onnx` entry appears in the
+package.
 
 See [docs/model-selection.md](docs/model-selection.md) for the catalogue
 rules and [docs/model-matrix.md](docs/model-matrix.md) for measured status.
@@ -131,21 +132,6 @@ UWP package: use the `build-uwp` GitHub Actions workflow (Windows/MSVC), or
 Issues and pull requests belong to this repository. Never commit
 credentials, certificates or `.env` files. Console credentials live only in
 `~/.config/xllama/xbox-env`. See [SECURITY.md](SECURITY.md) for reporting.
-
-## Citation
-
-If you use this project, cite it. GitHub also shows **Cite this repository**
-from [CITATION.cff](CITATION.cff).
-
-```bibtex
-@software{sco_pithos_visionpsy_2026,
-  author = {Sco},
-  title  = {{Pithos.VisionPsy}: VisionPsy2-490M inference on Xbox One S},
-  year   = {2026},
-  url    = {https://github.com/Sco-a/visionpsy2-xbox},
-  note   = {Independent project built on xllama (Gianluca Mazza) and the Pithos frontend (benmaster82)}
-}
-```
 
 ## Acknowledgements and licence
 

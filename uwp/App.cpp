@@ -360,7 +360,7 @@ void App::OnLaunched(LaunchActivatedEventArgs const&) {
         // LAN HTTP endpoint (OpenAI-compat), opt-in and default OFF: started
         // only when LocalState\api.flag exists. The flag is NOT consumed — the
         // server is persistent and coexists with the live XAML chat UI, unlike
-        // the headless bench/diffuse flags. Runs on a detached MTA thread; the
+        // the headless bench flags. Runs on a detached MTA thread; the
         // Settings UI may later stop or rebind the listener. See api-server.cpp.
         const bool start_persisted_api = !flag_path_if_present(L"api.flag").empty();
         if (start_persisted_api) {

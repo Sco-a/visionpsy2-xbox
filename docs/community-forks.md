@@ -62,7 +62,7 @@ All forks keep the MIT licence.
   describe the Series X results and request queuing. This review covered
   the source diff only. Upstream's LAN admission contract still applies to
   upstream builds.
-- **vetax-by.** The [SSD MoE integration plan](superpowers/plans/2026-11-16-ssd-moe-upstream.md)
+- **vetax-by.** An SSD MoE integration plan
   tracks Stan's contribution at `61bf63a`. His console report covers a
   bounded CPU completion. The plan tracks full-checkpoint numerical parity
   and console GPU correctness separately.
@@ -170,7 +170,7 @@ baking that relies on WARP posing as an AMD GPU.
 once into groupshared memory, which is the fix #313 needs: today's prefill
 re-reads weights per column. It computes in float after dequantizing, though,
 while `main` ships int8 dot products held to rel ≤ 1e-5 against the CPU's q8
-path (Gate A in [gguf-gpu-decode.md](gguf-gpu-decode.md)). Both reviews
+path (Gate A). Both reviews
 recommended a multi-column int8 kernel in `main`'s own shaders, with these
 conditions:
 
@@ -248,7 +248,7 @@ calls none of them demonstrated.
 - [#273] reopens only for a GGUF that runs on the current llama.cpp with no
   fork. This is a port inside llama.cpp's loader and CPU backend, to be carried
   across every pin bump.
-- [ssd-inference-assessment.md](ssd-inference-assessment.md) §5 waits for an
+- The SSD inference assessment waits for an
   upstream streaming engine (llama.cpp PR #25294 or a successor). A private
   port does not meet that condition.
 - No number exists to hold against the gate: peak working set, decode against
@@ -619,8 +619,7 @@ path on a project console.
 **Reproduced on a project console, same day.** The seventeen patches, built
 by this repository's CI and installed in place on a project Series S, gave
 the same turn with both cache profiles: identical tokens, 67.6 / 48.5 s to the
-first token, 0.72 / 1.00 tok/s, 0 / 39330 hits of 112176 requests
-([evidence](research/evidence/2026-11-16-moe-24b-console/README.md)). The
+first token, 0.72 / 1.00 tok/s, 0 / 39330 hits of 112176 requests. The
 author's figures stand; the #273 verdict is still unchanged, for the reasons
 above.
 
@@ -716,9 +715,7 @@ What changed since the passes above:
   only through the
   [Series X acceptance protocol](console-validation-runbook.md#independent-series-x-acceptance-374).
 - **vetax-by:** `codex/ua50-ssd-moe` is at `9b15591`, 56 ahead. It is
-  tracked by the
-  [MoE engineering program](superpowers/plans/2026-11-24-moe-engineering-program.md)
-  and [#479]–[#481], not here.
+  tracked by [#479]–[#481], not here.
 
 The other forks are at the commits recorded above, and their verdicts are
 unchanged.
@@ -750,7 +747,7 @@ One. Reopen if Xbox One becomes a goal, as a separate build lane.
 
 ## Distributed research inventory, 2026-11-27
 
-The [distributed program](research/distributed/README.md) enumerated the repository's [public direct forks](https://api.github.com/repos/gianlucamazza/xllama/forks?per_page=100) and their branch lists: 19 forks, 108 branch entries at inspection. The following heads were compared with [bc53c3d](https://github.com/gianlucamazza/xllama/commit/bc53c3d6dfb202db6a14d780643db6f9f262f8ea). This is a desk review of named branches, commit metadata, comparison files and existing qualification records. It did not execute fork binaries or establish the contents of every commit in every fork.
+A distributed research program enumerated the repository's [public direct forks](https://api.github.com/repos/gianlucamazza/xllama/forks?per_page=100) and their branch lists: 19 forks, 108 branch entries at inspection. The following heads were compared with [bc53c3d](https://github.com/gianlucamazza/xllama/commit/bc53c3d6dfb202db6a14d780643db6f9f262f8ea). This is a desk review of named branches, commit metadata, comparison files and existing qualification records. It did not execute fork binaries or establish the contents of every commit in every fork.
 
 | Fork head                                                                                                                   | Relevance to a distributed experiment                                                                                                                                                                                               |
 | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -62,8 +62,7 @@ _No shipping benchmark rows yet. The catalogue's product model gets a row here a
 <!-- prettier-ignore-end -->
 
 - **2026-11-15 LFM2.5 remeasure (build 1.7.0.1563):** The two LFM2.5 figures
-  were remeasured on package 1.7.0.1563 with a fixed 512-token decode
-  ([campaign README](../bench/results/2026-11-15-remeasure-1563/README.md)).
+  were remeasured on package 1.7.0.1563 with a fixed 512-token decode.
   The earlier 132.4 and 101.6 tok/s came from the 1.6.0 package and from runs
   that stopped after 33 to 273 tokens, where decode is faster. Current
   medians in the table above: LFM2.5-230M **127.1** tok/s / 237 MiB;
@@ -73,8 +72,7 @@ _No shipping benchmark rows yet. The catalogue's product model gets a row here a
   attempt), Gemma-4-E2B Q3_K_S CPU t6, Llama-3.2-3B Q3_K_S CPU t6 (CSV model
   column is now `llama32-3b`), and SmolLM2-360M fp16 DirectML were
   remeasured on build 1.6.0.1163, 3 runs (2026-10-11); new data points, not
-  reproductions of the July rows
-  ([campaign README](../bench/results/2026-10-11-remeasure-1163/README.md)).
+  reproductions of the July rows.
   Current medians (decode / prefill / load ms / peak MiB): 79.92 / 486.11 /
   1219 / 366; 17.85 / 54.93 / 8507 / 1623; 15.30 / 28.45 / 13533 / 2741;
   14.12 / 21.19 / 16775 / 1827; 41.23 / 231.29 / 2878 / 1206. July
@@ -86,8 +84,7 @@ _No shipping benchmark rows yet. The catalogue's product model gets a row here a
   fp16 44.36 / 236.67 / 2729 / 1268 (`phase2-dml.csv`). CPU prefill is not
   comparable with the old rows (pre CPU-repack #155). SmolLM2-360M DirectML
   decode went from 44.36 to 41.23 tok/s on the updated DirectML stack, cause
-  not investigated. One LFM2-2.6B attempt hung once in 16 runs (see the
-  [campaign README](../bench/results/2026-10-11-remeasure-1163/README.md)).
+  not investigated. One LFM2-2.6B attempt hung once in 16 runs.
   The six un-remeasured rows are unchanged.
 - **Phase 14 coding/chat (2026-07-27, Series S):** Qwen2.5-Coder 0.5B/1.5B/3B,
   Qwen3-1.7B, LFM2.5-1.2B-Thinking console-validated (`phase14-console.csv`).
@@ -102,9 +99,9 @@ Notes:
   UD-IQ3_S, 3 runs (`phase15-moe-console.csv`). Decode 14.50 tok/s matches
   the dense Qwen2.5-Coder-3B (14.0, CPU t6, `phase14-console.csv`, n=2)
   at +1437 MiB peak, so H2 is recorded as
-  **FAIL** ([phase7-hypotheses.md §H2](phase7-hypotheses.md)). The model
+  **FAIL**. The model
   stays an experimental catalogue entry and is not a product tier.
-- The **Qwen2.5-Coder-3B** rows above carry the label "benchmark; model under a non-commercial research licence". Its weights are under the [Qwen Research License (non-commercial)](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct/blob/main/LICENSE), so it is **not in the model list** and can't be downloaded in the app or via `/api/pull`. The coding option is Qwen2.5-Coder-1.5B (Apache-2.0). The measured numbers are unchanged.
+- The **Qwen2.5-Coder-3B** rows above carry the label "benchmark; model under a non-commercial research licence". Its weights are under the [Qwen Research License (non-commercial)](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct/blob/main/LICENSE), so it is **not in the model list** and can't be downloaded in the app or via `/api/pull`. The measured numbers are unchanged.
 - **Phase 7 H1 LFM campaign** (2026-07-17): LFM2.5-1.2B is the balanced tier at
   **37.9 tok/s / 811 MiB**; LFM2-2.6B is the quality tier at **18.4 tok/s /
   1623 MiB** (July single-run; the current table is the 2026-10-11 median
@@ -117,7 +114,7 @@ Notes:
   1824 MiB peak (July single-run; the current table is the 2026-10-11 median
   14.12 / 1827 MiB) — similar speed to Gemma-4-E2B Q3 (15.3) with ~900 MiB less RAM.
   Catalogue id **`llama32-3b`** (HF direct, optional advanced; default stays
-  LFM). See [phase7-hypotheses.md](phase7-hypotheses.md).
+  LFM).
 - **Phi-3.5-mini Q3_K_S** (Phase 7 H4 A/B, 2026-07-16): **11.3 tok/s** / 2453 MiB
   peak — clears H4 gates (≥8 tok/s, &lt;3.5 GB) but loses to Llama on both speed
   and RAM (~3.8B vs 3B). **Not** in the shipping catalogue. Harness quant label
@@ -159,7 +156,7 @@ Notes:
 ## Standard benchmarks — informational (#597)
 
 These are public benchmark numbers for a catalogue GGUF. They are
-**informational**: the H9 suite above stays the only promotion gate. The
+**informational**: catalogue promotion follows the measured ladder (host smoke → console bench → catalogue). The
 loglikelihood tasks run on the Linux host through `llama-perplexity`; the
 console cannot run them, because the LAN API returns no logprobs. The
 generative subsets (100 IFEval prompts, 100 GSM8K problems, temperature 0)
@@ -169,7 +166,6 @@ points at the shipped path (template, stops, `max_tokens`), not the model.
 IFEval is a stdlib port of the upstream checks with two documented
 deviations, so it compares across xllama runs, not with published IFEval
 figures. Method and reproduction: [`bench/README.md`](../bench/README.md)
-and the [campaign README](../bench/results/2026-11-26-standard/README.md).
 
 <!-- prettier-ignore-start -->
 <!-- BEGIN GENERATED STANDARD BENCHMARKS -->
@@ -197,24 +193,9 @@ GGUF KV-reuse was previously disabled (llama.cpp recreated the context per turn)
 now enabled and console-measured. Routing (CPU↔GPU) stays ORT-only. GGUF is
 not routed per conversation. Its d3d12 GPU layers come from the catalogue
 entry (on by default for LFM2.5-1.2B since D3), with
-`gguf_gpu_layers.txt` as the operator override
-([gguf-gpu-decode.md](gguf-gpu-decode.md)). The Qwen2.5-Coder-3B GPU numbers are an earlier measurement; that model is under a non-commercial research licence and is no longer in the model list. DirectML still
+`gguf_gpu_layers.txt` as the operator override. The Qwen2.5-Coder-3B GPU numbers are an earlier measurement; that model is under a non-commercial research licence and is no longer in the model list. DirectML still
 rejects continuous
 decoding, so the ORT reuse path is CPU-only.
-
-## Diffusion — SD-Turbo fp16 (on-console, DirectML)
-
-`phase5-diffuse.csv`, 512×512, 1 step:
-
-| Stage         |  Time (ms) |
-| ------------- | ---------: |
-| Text encoder  |     1006.6 |
-| UNet (1 step) |     3328.9 |
-| VAE decode    |     2556.1 |
-| **Total**     | **6891.6** |
-
-TAESD (4.9 MB tiny VAE) targets the 2.6 s VAE stage → ~4.5 s/image (see
-`docs/model-selection.md`).
 
 ## Gemma — on-console (Xbox Series S, MSIX 1.1.6.0, `phase6-gemma.csv`)
 
@@ -417,7 +398,7 @@ decode tok/s × weight bytes, as a share of the device's datasheet peak.
   1834 MiB for Coder-3B (tied embedding included, one copy) and 660 MiB for
   LFM2.5-1.2B.
 - **Kernel-only row:** 13.7 ms of GPU time per Coder-3B decode token, from the
-  FA re-attribution in [gguf-gpu-decode.md](gguf-gpu-decode.md).
+  FA re-attribution.
 - **External rows are published, not measured by us.** They come from the
   [llama.cpp Vulkan scoreboard](https://github.com/ggml-org/llama.cpp/discussions/10879)
   (Llama-2-7B Q4_0, 3.82 GB, `llama-bench` tg128 / pp512), retrieved
@@ -462,7 +443,7 @@ TOPS ≈ 2 × parameters × prefill tok/s, against the int8 dot-product peak
   not the kernels. A Coder-3B token takes 37.5 ms, of which 13.7 ms are GPU
   work. The rest goes to ~218 submissions per token (sync plus CPU q8
   quantize) and to the ops that stay on the CPU. This is the "D2-fused"
-  direction in [gguf-gpu-decode.md](gguf-gpu-decode.md).
+  direction.
 - **Prefill is the largest gap:** ~3–4% of the int8 peak, about Iris Xe level.
   The kernels still re-read the weights once per prompt token (#313).
 - **Extrapolation, not a measurement:** at our 51 GB/s, Llama-2-7B Q4_0 would
@@ -480,35 +461,8 @@ TOPS ≈ 2 × parameters × prefill tok/s, against the int8 dot-product peak
 
 ## Reproducing
 
-### Latest Series S capture (2026-08-26)
-
-The current Dev package was measured on an Xbox Series S after provisioning the
-catalogue model and discarding one cold-start warm-up. The three recorded rows
-are committed in [`phase17-console-2026-08-26.csv`](../bench/results/phase17-console-2026-08-26.csv):
-
-| Model artifact                                                                                                           | Settings                                                                          | Median result                                           | Spread / peak                                                           |
-| ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `LFM2.5-350M-Q4_K_M.gguf`, 229,312,224 bytes, SHA-256 `7e6f72643caafc9a68256686638c4d7916f2cec76d1df478d4c3ddcd95a6aed4` | Q4_K_M, llama.cpp CPU, t6, `n_ctx=2048`, fixed `standard-512` prompt (298 tokens) | 441.04 prefill tok/s; 89.65 decode tok/s; 676.1 ms TTFT | 88.71–90.95 decode tok/s; 675.6–676.7 ms TTFT; 320 MiB peak working set |
-
-Re-run it with:
-
-```bash
-source ~/.config/xllama/xbox-env
-./bench-xbox-ort.sh (upstream) lfm25-350m --hardware xbox-series-s --runs 4 \
-  --prompt bench/prompts/standard-512.txt \
-  --out bench/results/phase17-console-2026-08-26.csv
-```
-
-This capture establishes model identity, quantization, context, TTFT,
-throughput and peak memory. It is not an energy claim: the console run did not
-include an external wattmeter or a documented thermal-equilibrium interval, so
-idle/prefill/sustained-decode watts remain an open measurement gate. Do not
-describe these three short repetitions as thermally equilibrated production
-throughput until a sidecar is produced with `write-benchmark-sidecar.py`.
-
-- **On-console**: `./bench-xbox-ort.sh (upstream) <model> --hardware xbox-series-s --runs 3 --out bench/results/<file>.csv`
-  (model already provisioned). KV bench: drop a `bench_turns.txt`; diffusion:
-  `phase5-diffuse`.
+- **On-console**: `./scripts/bench-xbox-gguf.sh <model-dir-name> --hardware xbox-series-s --runs 3 --out bench/results/<file>.csv`
+  (model already provisioned). KV bench: drop a `bench_turns.txt`.
 - **Host (llama.cpp GGUF only)**: `./build/linux-release/bin/xllama-cli -m <model.gguf>
 -p '<prompt>' -n 128` prints `load / prompt tok/s / decode tok/s`.
 - **Prefill micro-batch sweep**: `./scripts/bench-ubatch-sweep.sh <model.gguf>` runs

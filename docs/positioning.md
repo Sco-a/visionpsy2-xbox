@@ -10,9 +10,9 @@ Release status in [release-readiness.md](release-readiness.md); LAN protocol in
 
 This project is a local inference stack that runs on the Xbox One S in
 Developer Mode. This fork targets the One S; upstream Series S/X figures
-are historical context. It has four
+are historical context. It has three
 parts, described in [architecture.md](architecture.md): the C++ core library,
-the LAN server, the Developer Mode app, and the research report.
+the LAN server, and the Developer Mode app.
 
 The direction is game prototypes (character dialogue, agents) and on-console
 assistants, in Developer Mode.
@@ -21,7 +21,7 @@ Two roles:
 
 1. **In-house inference on the console.** Chat, vision, and LAN API generation
    run on the console. Image generation and the training flows are not part
-   of this fork (the bridge retains device-train code for the CLI).
+   of this fork; both lanes were removed.
 2. **MIT-licensed inference code** a studio could reuse in its own published
    game. xllama is MIT-licensed, so a studio could reuse its inference code in
    its own game. That path isn't built or tested: today xllama runs on the
@@ -40,9 +40,8 @@ exercised without a game runtime. It is not the product thesis.
   — the current integration probe for a PC or tool on the same network. Default OFF. Developer Mode / LAN research
   only. Not a public inbound service.
 - Headless benches (tok/s, memory, disk, GPU probes).
-- Chat and vision on the console; image generation is not part of this fork.
-  Experimental training lanes exist in the bridge but are not exposed in the
-  fork's UI.
+- Chat and vision on the console; image generation is not part of this fork,
+  and the experimental training lanes were removed.
 
 ## Series X
 
@@ -51,8 +50,7 @@ evidence: an independent tester ran package 1.7.0.1495 on a Series X in
 Developer Mode and generated text with `lfm25-350m` and `lfm25-1.2b-instruct`
 through the LAN API
 ([field report](https://github.com/gianlucamazza/xllama/discussions/434),
-raw runs in `bench/results/series-x-2026-11-13.csv` and
-`series-x-end-to-end-2026-11-13.csv`).
+raw runs contributed by the tester).
 
 What that covers and what it does not:
 
@@ -61,8 +59,7 @@ What that covers and what it does not:
   timed runs and a one-hour run with no failed generation.
 - **Later report from the same tester (package 1.7.0.1626, discussion
   #434):** they also ran the GGUF GPU path, image generation, and on-device
-  training on their Series X. Raw files they contributed sit in
-  `bench/results/2026-11-16-series-x-422/`. That is still their work, not a
+  training on their Series X. That is still their work, not a
   project re-measure.
 - **Not project measurements.** The device is operator-declared (rows are
   labelled `xbox-series-x-declared`) and there is no device receipt from the
@@ -82,7 +79,7 @@ What that covers and what it does not:
   guide asks for
   ([#457](https://github.com/gianlucamazza/xllama/issues/457)). Series S App
   versus Game measurements are in [release-readiness.md](release-readiness.md)
-  §6 and `bench/results/store-app-vs-game-2026-11-18.csv`. Those Series S
+  §6. Those Series S
   figures are not compared with the Series X observation above.
 
 ## Honest limits

@@ -54,8 +54,7 @@ console acceptance, keep the existing DLLs and `SHA256SUMS`.
   fork/analyze/fix the DML operator where needed, same vendored pattern as the
   extdata and #2280 patches).
 - **Local #91 experiment:** `ep.dml.disable_metacommands` vendored knob to test
-  whether the broken attention is a driver metacommand
-  ([dml-metacommands-runbook.md](./dml-metacommands-runbook.md)); run on
+  whether the broken attention is a driver metacommand; run on
   console 2026-07-19: **FAIL**, knob-on logits bit-identical to stock — patch
   dropped per its drop condition; next angle is plan B (decomposed-attention
   text model, graph surgery).

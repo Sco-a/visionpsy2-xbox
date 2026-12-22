@@ -122,7 +122,7 @@ jobs:
       - name: Verify logit parity and tensor comparator negative controls
         run: |
           python3 -m pip install 'numpy==2.3.5' 'pyyaml==6.0.2'
-          python3 -m unittest tests/test_cpu_smoke.py tests/test_compare_logits.py tests/test_compare_tensors.py tests/test_control_parity.py tests/test_check_matmul_reference.py tests/test_paired_bench_summary.py tests/test_adr0010_maincoder_declaration.py
+          python3 -m unittest tests/test_cpu_smoke.py tests/test_compare_logits.py tests/test_compare_tensors.py tests/test_control_parity.py tests/test_check_matmul_reference.py tests/test_paired_bench_summary.py
 
       - name: Test SDK chat journey fixture
         run: |

@@ -74,7 +74,7 @@
 #          set, must be refused by the native routes. API_COMPAT_SDKS=1 also
 #          runs the installed `openai` and `ollama` Python packages. Not part
 #          of `all`.
-#   all    spike + chat + embed + budget + tools + prefs + pull (images are manual).
+#   all    spike + health + auth + discovery + chat + stream + admission + embed + budget + tools + framing + pull.
 #
 # Requires: an installed xllama build with the endpoint, a chat model already in
 # LocalState (set MODEL, or seed LocalState\model.txt), and XBOX_IP/USER/PASS.
@@ -1623,7 +1623,7 @@ compat)
 	python3 "${SCRIPT_DIR}/validate-api-compat.py" "$API_URL" "$MODEL" "${compat_args[@]}"
 	;;
 # Every check below, in order: spike, health, auth, discovery, chat, stream,
-# admission, embed, budget, tools, framing, prefs, pull.
+# admission, embed, budget, tools, framing, pull.
 all)
 	rc=0
 	validate_spike || {

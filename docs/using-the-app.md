@@ -4,8 +4,7 @@ Gamepad UI for the on-console **Pithos shell**. The product is the local
 inference stack (games and assistants), not this chat surface — see
 [positioning.md](./positioning.md). For installation see
 [install-release.md](./install-release.md); for recommended models and settings see
-[recommended-config.md](./recommended-config.md); for the engineering background see
-[technical-report.md](./technical-report.md).
+[recommended-config.md](./recommended-config.md).
 
 ## First launch — model download
 
@@ -36,7 +35,6 @@ Type with the on-screen keyboard (or a USB keyboard) and send. The toolbar:
 - **History** — saved conversations: reopen, delete, or start a
   **New conversation**. History persists in `LocalState`.
 - **Settings** — see below.
-- **Image** — image generation, see below.
 
 Generation shows live tok/s; **Cancel** stops a running reply.
 
@@ -59,47 +57,18 @@ Gamepad: **B** cancels a running reply and otherwise does nothing — it does
 **not** leave the app. Use the **Xbox (Guide)** button to quit. **View** clears
 the output, **Y** jumps to the prompt box, and inside a dialog **B** closes it.
 
-Every completed assistant response has **Like**, **Dislike**, and **Correct**
-actions. A correction requires the preferred answer. Each response can be rated
-once; the choice is stored with the conversation and appended to
-`LocalState\training\samples.jsonl`. A cancelled or failed turn keeps any visible answer in history as `[incomplete]`. Feedback is available only for completed replies.
+A cancelled or failed turn keeps any visible answer in history as `[incomplete]`.
 
-## Model tiers: chat, coding, thinking
+## The catalogue
 
-The catalogue is not one model in several sizes. Three kinds behave differently
-in ways you will notice, and the picker does not explain them:
-
-- **Chat** (the default, VisionPsy2-490M Q4_K_M, ~0.24 GB plus its vision
-  projector) — a 4096-token context. This is what a first launch gives you.
-  Other catalogue
-  models (coding tiers, embeddings, smaller GGUFs) are in `models.tsv`.
-- **Coding** (`qwen25-coder-1.5b`, with `qwen25-coder-0.5b` as the fast tier)
-  — the same UI, but the session opens a **4096-token** context, because the
-  point of the tier is pasting real source. That is the only difference you
-  set: there is no separate mode to switch on, the model's catalogue entry
-  carries it. Qwen2.5-Coder-3B is no longer in the model list because its
-  licence is non-commercial.
-- **Thinking** (`lfm25-1.2b-thinking`) — reasons before answering. You **see the
-  reasoning stream on screen while it generates**, and the message that is kept
-  when it finishes holds only the final answer. The chain of thought is not
-  saved to the conversation.
-
-Two consequences of the thinking tier worth knowing before you blame the app:
-
-- If the model spends its whole token budget reasoning and never reaches an
-  answer, the turn is kept and says so:
-  `(reasoning only — the answer did not fit; raise "Max new tokens" in Settings)`.
-  Selecting this model sets **Max new tokens to 1024** (catalogue `n_predict`).
-  Short prompts usually finish under that budget; **hard multi-step questions
-  may still never close the reasoning block** even higher (measured: the
-  “train leaves at 14:05…” prompt spent 768 tokens still inside `<think>`,
-  looping the same arithmetic). Prefer chat or coding tiers unless you want to
-  watch a model reason. Console gate `thinkdone` pins a short happy path.
-- **KV-cache reuse is skipped for thinking models.** The saved conversation holds
-  the stripped answer while the cache holds the full reasoning, so the two can
-  never match on the way back; reusing it would be wrong rather than fast.
-  Returning to a thinking conversation therefore re-reads it, and the first turn
-  after a switch is slower than it would be on a chat model.
+The catalogue holds a single product model: **VisionPsy2-490M Q4_K_M**
+(~0.24 GB plus its vision projector), a chat model that opens a
+**4096-token** context. This is what a first launch gives you. The former
+coding and thinking tiers were removed with the legacy model lanes; the
+catalogue stays extensible — a `LocalState\manifest.json` override or USB
+provisioning adds entries, and each entry's catalogue fields (`n_ctx`,
+`role`) carry its context and behaviour
+(see [model-selection.md](./model-selection.md)).
 
 ## When the context fills up
 
@@ -115,7 +84,7 @@ What happens then is deliberate, and only one half of it is visible:
   the context is nearly full.
 - **A single message longer than the whole context is refused**, not truncated:
   `prompt too long: N tokens exceed n_ctx=M — shorten the message or start a new
-chat`. On a coding session that ceiling is 4096 tokens, roughly 13 KB of dense
+chat`. For the product model that ceiling is 4096 tokens, roughly 13 KB of dense
   source.
 
 ## Settings (`[S]`)
@@ -125,8 +94,6 @@ chat`. On a coding session that ceiling is 4096 tokens, roughly 13 KB of dense
   [model-selection.md](./model-selection.md)). Selecting an entry with a
   download URL fetches it on the spot; entries without one expect USB or
   Device Portal provisioning.
-  The read-only **Runtime LoRA** line shows the selected entry's adapter and
-  scale, or `none`; adapter configuration remains part of the catalogue manifest.
 - **Sampling** — Temperature, Top-p, Top-k, Repetition penalty, Max new tokens.
   Each of the first four shows the value a reply uses and where it comes from:
   _default_, _model's value_ (the selected model's catalogue entry), or _your
@@ -158,9 +125,8 @@ chat`. On a coding session that ceiling is 4096 tokens, roughly 13 KB of dense
   without restarting the app. The port must be 1025–49151 except 11443. The
   status line reports the active listener, with the full base URL, or the bind
   error; the main screen's LAN API panel (above) shows live activity. Besides chat, the
-  endpoint can pull trusted catalogue models, return embedding vectors, and record
-  preferences. Image generation is not available through it
-  (the endpoint answers `501`, like the pad Image dialog). The endpoint **shares the one loaded model
+  endpoint can pull trusted catalogue models and return embedding vectors.
+  The endpoint **shares the one loaded model
   with the chat UI**: a LAN request while you are generating on the pad gets
   a "busy" reply, and a LAN request naming a different model swaps the loaded
   model under your conversation (the next pad turn transparently re-reads the
@@ -179,14 +145,12 @@ works** (persistent `llama_context`; measured ratios in
 [benchmarks.md](benchmarks.md)). Only **EP routing** is greyed out: GGUF models
 are not routed per conversation.
 
-- **LFM2.5-1.2B** runs its matmuls on the GPU by default. The model list
-  says "GGUF · GPU" for it. The Qwen2.5-Coder-3B GPU numbers in the
-  benchmarks are an earlier measurement; that model is no longer in the
-  model list.
+- **VisionPsy2-490M** runs its matmuls on the GPU by default (catalogue
+  `gpu_layers`); the model list says "GGUF · D3D12" for it.
 - **Other GGUF models** run on the CPU.
 - **Operator override:** `gguf_gpu_layers.txt` in LocalState overrides this
-  (`0` forces the CPU; see [gguf-gpu-decode.md](gguf-gpu-decode.md)). There is
-  no Settings option for it. Hybrid prefix snapshots (LFM2 API prefill reuse,
+  (`0` forces the CPU). There is
+  no Settings option for it. Hybrid prefix snapshots (API prefill reuse,
   including a turn that changes only the last few tokens of the previous
   prompt) are on by default; `hybrid-prefix-snapshots.txt` = `0` opts out.
 - **Thread count:** `gguf_n_threads.txt` in LocalState sets llama.cpp threads
@@ -204,5 +168,6 @@ a model switch pays only prompt reading + generation.
 ## Image generation
 
 Not available in this build: the fork ships no diffusion backend and no
-image model in `models.tsv`. The Image dialog says so and downloads
-nothing; `/v1/images/generations` returns 501.
+image model in `models.tsv`, and there is no Image dialog or
+`/v1/images/generations` endpoint — the diffusion lane was removed with
+the legacy model lanes.

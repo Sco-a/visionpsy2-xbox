@@ -2,8 +2,7 @@
 
 Status: Accepted (2026-10-14)
 
-Accepted by the owner's delegation. Promotes audit Proposal B
-([adr-proposals.md](../audit/excellence/adr-proposals.md)) for finding F02.
+Accepted by the owner's delegation. Promotes audit Proposal B for finding F02.
 
 ## Context
 

@@ -5,8 +5,7 @@ Fork settings for the Xbox One S: VisionPsy2-490M is the default model
 inference is llama.cpp only (no ORT/DirectML package). Upstream Series
 S measurements quoted below are historical where they conflict with this.
 Every workload verdict is **measured** unless marked "host-only" or
-"pending console". See
-[technical-report.md](./technical-report.md) for the full story.
+"pending console".
 
 ## Runtime pins (do not drift)
 
@@ -54,7 +53,7 @@ tables are in [benchmarks.md](benchmarks.md) (the perf SSOT).
 
 GGUF thread default: llama.cpp auto-detect is capped at **6** on console
 (`detect_threads_llama` — t6 measured optimum, t7/t8 livelock); explicit
-`--threads` on `bench-xbox-ort.sh` still wins. Since PR #177 the cap applies
+`--threads` on `bench-xbox-gguf.sh` still wins. Since PR #177 the cap applies
 to prefill too (#168): before it the app never set `n_threads_batch`, so
 every GGUF prefill figure published up to build 698 ran on llama.cpp's
 default of 4 prefill threads — measured cost on-console: −12.1% / −10.5% at
@@ -160,17 +159,10 @@ Two caveats on that number, both live:
 
 ## Image generation
 
-| Setting     | Modern                                                      | Obsolete                     |
-| ----------- | ----------------------------------------------------------- | ---------------------------- |
-| Trigger     | `[*] Image` → **Generate** (in-process)                     | App restart + `diffuse.flag` |
-| Model dir   | `sd-turbo-fp16`                                             | —                            |
-| VAE         | TAESD toggle on                                             | Full VAE only (~2.6 s stage) |
-| Steps       | `1` (SD-Turbo)                                              | —                            |
-| TAESD asset | `sd-turbo-fp16_taesd_vae_decoder_model.onnx` on `models-v1` | —                            |
-
-The host-side TAESD export helper was removed with the diffusion toolchain in this fork.
-
-`diffuse.flag` remains for **headless bench/WDP** only.
+Not applicable in this fork: the diffusion lane was removed — no Image dialog,
+no `diffuse.flag` / `diffuse-inproc.flag`, no `sd-turbo-fp16` model and no
+TAESD asset. The host-side TAESD export helper was removed with the diffusion
+toolchain.
 
 ## Linux development
 
@@ -209,8 +201,7 @@ ctest --test-dir build/linux-test --output-on-failure
    runbook preflight).
 2. Provision models AFTER the install — `install-latest-build.sh` always
    uninstalls first, wiping LocalState: `./scripts/provision-models.sh --all-test`
-   (seeds `lfm25-350m`, `smollm2-360m-cpu-int4`, the parity-validated
-   `smollm2-360m-dml-fp16-v2` routing target and `sd-turbo-fp16`).
+   (seeds `visionpsy2-490m`).
 3. Remove `bench.flag` from LocalState if `install-latest-build.sh --bench` left it behind
 4. Run the automated gate:
 

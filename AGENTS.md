@@ -122,8 +122,6 @@ Python checks that CI runs outside ctest:
 ```bash
 python3 scripts/check-coherence.py
 python3 scripts/generate-benchmark-summary.py --check
-python3 scripts/build-research-package.py --check
-python3 scripts/check-release-metadata.py
 # After the linux-test build, reuse the smoke's verified GGUF for the
 # model-backed Session and run_inference failure/recovery cases, as in
 # required Linux CI.
@@ -131,12 +129,11 @@ python3 scripts/run-cpu-smoke.py --build-dir build/linux-test --model build/cpu-
 XLLAMA_TEST_DECODE_FAULT_MODEL="$PWD/build/cpu-smoke/model.gguf" \
   ctest --test-dir build/linux-test --output-on-failure --no-tests=error
 python3 -m unittest tests/test_validate_benchmark.py tests/test_benchmark_sidecar.py \
-  tests/test_research_package.py tests/test_xab_contract.py \
-  tests/test_release_metadata.py tests/test_release_bundle.py \
+  tests/test_xab_contract.py \
   tests/test_make_shape_gguf.py tests/test_bench_run_status.py \
   tests/test_wdp_curl_auth.py tests/test_package_identity.py \
   tests/test_console_run_log.py tests/test_console_temp_chats.py tests/test_console_settings_restore.py \
-  tests/test_console_taesd_result.py tests/test_api_framing_status.py \
+  tests/test_api_framing_status.py \
   tests/test_measure_api_ttfb.py \
   tests/test_catalog_licenses.py tests/test_package_notices.py \
   tests/test_redact_recorded_path.py tests/test_phase16_coding.py \
@@ -153,8 +150,7 @@ The numerical comparator tests need numpy, which CI installs for them:
 ```bash
 python3 -m unittest tests/test_cpu_smoke.py tests/test_compare_logits.py tests/test_compare_tensors.py \
   tests/test_control_parity.py tests/test_check_matmul_reference.py \
-  tests/test_paired_bench_summary.py \
-  tests/test_adr0010_maincoder_declaration.py
+  tests/test_paired_bench_summary.py
 ```
 
 New tests: `TEST_CASE` in `tests/test_<header>.cpp`, include the header under
@@ -168,10 +164,10 @@ part of the Linux CI job. Procedure:
 
 ```bash
 source ~/.config/xllama/xbox-env
-# gates: routing|settings|gguf|longchat|kvsnap|coderpaste|thinkcut|thinkdone|genroom|taesd|store|cleanup|all
+# gates: settings|gguf|longchat|kvsnap|genroom|store|cleanup|all
 # (all excludes store, a separate SKU; cleanup removes the gates' temporary chats)
 ./scripts/validate-console.sh <gate|all>
-./scripts/validate-api.sh <spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all>
+./scripts/validate-api.sh <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all>
 ```
 
 ## Code style
@@ -195,8 +191,8 @@ find . -path ./llama.cpp -prune -o -path ./build -prune -o -path ./build-uwp-tes
 
 - Markdown: **prettier 3.9.6**, `.prettierrc` (`proseWrap: preserve`). It
   formats every tracked `*.md` / `*.markdown` except paths in
-  `.prettierignore` (`llama.cpp/`, `paper/generated/`, build
-  trees).
+  `.prettierignore` (`llama.cpp/`, build trees, the byte-identical
+  `bench/results/` receipts).
 
 ```bash
 npx prettier@3.9.6 --write path/to/file.md
@@ -213,8 +209,7 @@ hand-edit that file or `docs/benchmarks-charts.html`.
 
 ```
 include/xllama/     WinRT-free headers. One concern per header.
-  diffusion/        Image request contract (image surface disabled in this fork)
-src/bridge/         Shared .cpp for Linux and UWP (inference, session, training, probes)
+src/bridge/         Shared .cpp for Linux and UWP (inference, session, probes)
 src/main.cpp        Linux CLI entry point (argument parsing in src/bridge/cli.cpp)
 uwp/                C++/WinRT app, LAN API, headless flags, AppxManifest, vcxproj
   ../models.tsv          Catalogue data (runtime downloads)
@@ -227,7 +222,6 @@ shaders/            HLSL and generated DXIL for the GPU probes and the d3d12 bac
 bench/              Raw results and comparison policy
 demo/               Capture scripts: what the demo video records, reviewable in a PR
 patches/            llama.cpp patches applied by scripts/apply-llama-patches.sh
-paper/              Citable research package
 llama.cpp/          Submodule. Do not edit in place.
 LICENSES/           Upstream licence texts (models-v1 + MSIX runtime notices; SOURCES.md)
 cmake/              CMake helpers
@@ -263,14 +257,11 @@ Load-bearing headers agents usually touch:
 | `reasoning_control.h`                | `decide_reasoning`: per-request reasoning on or off where the template allows it             |
 | `embedding.h`                        | Embedding params and pooling trim                                                            |
 | `api_pull_policy.h`                  | Trusted catalogue pulls and API pull admission                                               |
-| `withdrawn_models.h`                 | Catalogue ids that must not be downloadable                                                  |
 | `model_write.h`                      | Shared writer ownership before model mutation                                                |
 | `api_policy.h`                       | Classifies a tool proposal (no executor); `response_format`, numeric and `num_ctx` checks    |
 | `app_settings.h`                     | settings.json model: parse, format, ranges the dialog uses                                   |
 | `json_utils.h`                       | JSON escape / parse (header-only)                                                            |
 | `local_knob.h`                       | LocalState knob/input files: read, write, strict int parse                                   |
-| `diffusion/request.h`                | Image request contract: steps and seed on every surface                                      |
-| `stability_attribution.h`            | Image-dialog Stability §IV.a credit predicate                                                |
 | `catalog_trust.h`                    | UWP-only catalogue signature types                                                           |
 
 The sampler chain is not a header under `include/`: `src/bridge/sampler_chain.h`
@@ -356,16 +347,16 @@ build them locally.
 If you change a contract, update the owning doc in the same PR
 ([docs/README.md](docs/README.md) ownership table):
 
-| Change                                            | Update                                                                                             |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Product intent / public positioning               | `docs/positioning.md` and `docs/reuse-in-a-game.md`                                                |
-| Module boundaries, routing, session ownership     | `docs/architecture.md`                                                                             |
-| User-facing UI steps                              | `docs/using-the-app.md`                                                                            |
-| LAN routes                                        | `docs/api-endpoint.md`                                                                             |
-| Bench CSV schema or numbers                       | `bench/README.md`, then regenerate `docs/benchmarks.md`                                            |
-| Release behaviour                                 | `CHANGELOG.md` (and `ROADMAP.md` when a phase closes)                                              |
-| Package identity                                  | `docs/install-release.md` and this file's Versioning section                                       |
-| Repo layout agents rely on                        | this file                                                                                          |
+| Change                                        | Update                                                       |
+| --------------------------------------------- | ------------------------------------------------------------ |
+| Product intent / public positioning           | `docs/positioning.md` and `docs/reuse-in-a-game.md`          |
+| Module boundaries, routing, session ownership | `docs/architecture.md`                                       |
+| User-facing UI steps                          | `docs/using-the-app.md`                                      |
+| LAN routes                                    | `docs/api-endpoint.md`                                       |
+| Bench CSV schema or numbers                   | `bench/README.md`, then regenerate `docs/benchmarks.md`      |
+| Release behaviour                             | `CHANGELOG.md` (and `ROADMAP.md` when a phase closes)        |
+| Package identity                              | `docs/install-release.md` and this file's Versioning section |
+| Repo layout agents rely on                    | this file                                                    |
 
 ## Security
 
@@ -382,14 +373,14 @@ If you change a contract, update the owning doc in the same PR
 
 ## Debugging
 
-- Linux: `./build/linux-test/bin/xllama-cli --help`. Training jobs fail
-  closed with `--validate-train-job`. GPU probes (`--gpubw`, `--gpugemv`, `--gpustep`)
-  report `d3d12_ran=false` on Linux; that is expected. `--gpu-layers` falls
-  back to the CPU there (no D3D12 device).
+- Linux: `./build/linux-test/bin/xllama-cli --help`. GPU probes
+  (`--gpubw`, `--gpugemv`, `--gpustep`) report `d3d12_ran=false` on Linux;
+  that is expected. `--gpu-layers` falls back to the CPU there (no D3D12
+  device).
 - Console log: `./scripts/deploy.sh get-log` reads `LocalState\xllama.log`.
   Crash dumps: `./scripts/deploy.sh list-dumps`. Portal details:
   [docs/device-portal.md](docs/device-portal.md).
-- Headless flags (`bench.flag`, `diffuse.flag`, …) replace the
+- Headless flags (`bench.flag`, `gpubw.flag`, …) replace the
   UI process. The registry is in
   [docs/architecture.md](docs/architecture.md). The LAN server does not listen
   while one of those flags is active, because that process exits first.
