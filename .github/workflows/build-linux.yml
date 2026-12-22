@@ -210,7 +210,7 @@ jobs:
       - name: Configure (with tests)
         run: |
           rm -rf build/linux-test
-          cmake --preset linux-test -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-include type_traits" -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_COMPILER_FORCE=ON -DCMAKE_CXX_FLAGS_FORCE=ON -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_FLAGS_FORCE=ON -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_COMPILER_FORCE=ON
+          cmake --preset linux-test -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-include type_traits" -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_COMPILER_FORCE=ON -DCMAKE_CXX_FLAGS_FORCE=ON -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_FLAGS_FORCE=ON -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_COMPILER_FORCE=ON
 
       - name: Build
         run: cmake --build build/linux-test -j$(nproc)
