@@ -26,8 +26,8 @@ project(xllama LANGUAGES CXX C)
 
 # Force-include type_traits before any other headers to work around
 # GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
-# Apply to C++ sources only via generator expression (CMake 3.12+)
-add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-include type_traits>)
+# Set in cache so it persists across subdirectories (llama.cpp)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include type_traits" CACHE STRING "CXX flags" FORCE)
 
 # ------------------------------------------------------------------
 # Options
