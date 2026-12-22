@@ -82,7 +82,9 @@ class ModelsTsv(unittest.TestCase):
             self.assertEqual(row[3], f['sha256'], row[0])
             self.assertTrue(row[6].startswith(e['hf_base_url'].rstrip('/') + '/'), row[0])
             checked += 1
-        self.assertGreaterEqual(checked, 15)
+        # Every runtime row must have a manifest source: the catalogue is
+        # single-model now, so a console-snapshot-only row would be drift.
+        self.assertEqual(checked, len(rows()))
 
     def test_companions_follow_their_base(self):
         seen = set()
