@@ -9,6 +9,10 @@ if(NOT CMAKE_CXX_COMPILER)
     set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
 endif()
 
+# Use libc++ with Clang to avoid GCC libstdc++ bugs entirely
+# Also force-include type_traits to work around GCC 13/14 libstdc++ bugs
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++ -include type_traits")
+
 # Debug: show which compiler is being used
 message(STATUS "C compiler: ${CMAKE_C_COMPILER}")
 message(STATUS "CXX compiler: ${CMAKE_CXX_COMPILER}")
@@ -170,10 +174,8 @@ target_compile_definitions(xllama PUBLIC
     XLLAMA_USE_LLAMA=1
 )
 
-# Force -include type_traits for all C++ TUs in xllama target to work around
-# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
-# xllama target only contains C++ sources, so safe to apply globally.
-target_compile_options(xllama PRIVATE -include type_traits)
+# Link with libc++ when using Clang
+target_link_libraries(xllama PRIVATE c++ c++abi)
 
 # ------------------------------------------------------------------
 # xllama-cli
