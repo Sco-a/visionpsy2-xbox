@@ -6,8 +6,7 @@
 // and the one effective decision that plain chat (chat_format_for_decision)
 // and a tool proposal (the template's enable_thinking) both render. The
 // model's own behaviour stays model_is_thinking (chat_prompt.h); a request
-// overrides it only where the template has both paths, or — for the LFM2.5
-// no-switch family — where the prompt's thinking marker can steer it.
+// overrides it only where the template has both paths.
 // The LAN API reads OpenAI `reasoning_effort` and
 // `chat_template_kwargs.enable_thinking`, and Ollama `think` maps onto them
 // (api_ollama.h). WinRT-free: the GUI can call the same decision.
@@ -27,19 +26,10 @@ namespace xllama {
 // whose template has a thinking path and a no-think path that chat_format_for
 // renders — Qwen3 and Qwen3.5 hybrids (not Qwen3 Coder or Instruct ids, which
 // have no thinking path), MiniCPM5 and SmolLM3. False for a thinking-only model
-// (LFM2.5 Thinking, lfm25-8b-a1b, Ministral 3 Reasoning: no off switch), for a
-// model without reasoning, and for Gemma 4 (plain chat does not split its
-// thought channel).
+// (no off switch), for a model without reasoning, and for Gemma 4 (plain chat
+// does not split its thought channel).
 // /v1/models reports it as capabilities.reasoning_control.
 bool model_supports_reasoning_control(const std::string& model_id);
-
-// True for the LFM2.5 1.2B Instruct ids: they reason but their template has no
-// on/off switch, so C5 steers them through the prompt's thinking marker rather
-// than a template switch. False for the thinking-only ids ("-thinking", "a1b")
-// and for models without reasoning; those keep the legacy 400 on a request
-// that changes their behaviour. Declared here, defined in chat_prompt.cpp next
-// to the templates it drives.
-bool model_supports_additive_reasoning(const std::string& model_id);
 
 // One requested switch, as the JSON parser saw it.
 enum class ReasoningSwitch {
@@ -149,9 +139,8 @@ ReasoningDecision decide_reasoning(const std::string& model_id, const ReasoningF
 // message, and adds the budget with priority:
 //   thinking_budget > enable_thinking:false > reasoning_effort > model_default
 // |model_default| is reasoning.default from the catalogue (kReasoningBudgetUnset
-// when the model has no declaration). A no-switch LFM2.5 Instruct model honours
-// every level through the prompt's thinking marker; every other model keeps the
-// legacy capability refusal. Call before compute admission.
+// when the model has no declaration). A model whose template has no switch keeps
+// the legacy capability refusal. Call before compute admission.
 inline ReasoningDecision decide_reasoning_with_budget(const std::string& model_id,
                                                       const ReasoningFields& fields,
                                                       int model_default) {
@@ -217,15 +206,6 @@ inline ReasoningDecision decide_reasoning_with_budget(const std::string& model_i
 
     ReasoningDecision d;
     d.budget = budget;
-    if (model_supports_additive_reasoning(model_id)) {
-        // The prompt's thinking marker is this family's switch: every level is
-        // honoured, including off. The decode loop enforces the token cap.
-        d.thinking = requested != Switch::Off;
-        if (!d.thinking)
-            d.budget = kReasoningBudgetOff;
-        return d;
-    }
-
     d.thinking = model_is_thinking(model_id);
     if (requested == Switch::Absent || requested == (d.thinking ? Switch::On : Switch::Off)) {
         if (!d.thinking)
@@ -261,11 +241,8 @@ inline bool reasoning_budget_reached(int budget, int reasoning_tokens) {
     return budget > kReasoningBudgetOff && reasoning_tokens >= budget;
 }
 
-// Render the template for an effective decision. For models with a template
-// switch this is chat_format_for(model_id, decision.thinking). For the
-// no-switch LFM2.5 family it prefills the thinking marker: a closed block for
-// off, an open one for on. A decision with budget == kReasoningBudgetUnset
-// keeps the model's historical template. Defined in chat_prompt.cpp.
+// Render the template for an effective decision:
+// chat_format_for(model_id, decision.thinking). Defined in chat_prompt.cpp.
 ChatFormat chat_format_for_decision(const std::string& model_id, const ReasoningDecision& decision);
 
 } // namespace xllama

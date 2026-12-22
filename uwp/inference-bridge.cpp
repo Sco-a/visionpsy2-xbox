@@ -174,7 +174,7 @@ void main_loop() {
 
     // model.txt and prompt.txt are REQUIRED, and their absence aborts the run.
     //
-    // Both used to fall back to a hardcoded default — smollm2-360m-cpu-int4 and a
+    // Both used to fall back to a hardcoded default — a legacy model id and a
     // 58-character prompt. That turns a lost upload into a silent measurement of
     // the wrong thing, and WDP POSTs are documented to fail silently in this
     // project (a POST without X-CSRF-Token returns success and writes nothing).
@@ -262,8 +262,8 @@ void main_loop() {
         }
     }
 
-    // Apply the per-model chat template (ChatML default, required for
-    // SmolLM2-Instruct; Gemma/Qwen get their own format via the model name).
+    // Apply the per-model chat template (ChatML default; other families get
+    // their own format via the model name).
     const ::xllama::ChatFormat fmt = ::xllama::chat_format_for(model_name);
     std::string prompt = fmt.render_prompt("You are a helpful AI assistant.", {}, user_prompt);
 
@@ -351,7 +351,7 @@ void run_logits() {
     if (model_name.empty())
         model_name = ::xllama::read_local_text("model.txt");
     if (model_name.empty())
-        model_name = "smollm2-360m-cpu-int4";
+        model_name = "visionpsy2-490m";
 
     log_output("[xllama] logits model: " + model_name + "\n");
     log_output("[xllama] logits prompt: " + prompt.substr(0, 80) + "\n");

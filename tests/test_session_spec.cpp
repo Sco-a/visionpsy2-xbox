@@ -28,7 +28,7 @@ TEST_CASE("resolve_session_params: one resolver for every surface (ADR 0007)") {
     CatalogueLoad ort;
     ort.found = true;
     ort.n_ctx = 3072;
-    const auto o = resolve_session_params("smollm2", ort, "D:\\m\\smollm2", 4);
+    const auto o = resolve_session_params("some-ort-model", ort, "D:\\m\\some-ort-model", 4);
     CHECK(o.n_ctx == 3072);
     CHECK(o.n_gpu_layers == 0);
     CHECK(o.n_threads == 0);

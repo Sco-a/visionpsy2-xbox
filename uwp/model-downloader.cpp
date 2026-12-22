@@ -919,11 +919,6 @@ std::vector<ManifestEntry> entries_from_catalog(const ModelCatalog& cat,
             if (row.id == "visionpsy2-490m") {
                 e.gpu_layers = 99;
                 e.n_ctx = 4096;
-            } else if (row.id.rfind("ministral-", 0) == 0) {
-                e.gpu_layers = 99;
-                e.n_ctx = 2048;
-                e.sampling.temperature = 0.15f;
-                e.sampling.top_p = 0.95f;
             }
             e.files.push_back({utf8_to_wstring(row.file), url_file_name(row.url), row.bytes,
                                utf8_to_wstring(row.sha256), L""});
@@ -1148,7 +1143,7 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     // 3. Built-in fallback — a hardcoded copy of the default catalogue row,
     // so the app never starts with an empty model list even on a broken
     // deployment. Keep it in lockstep with models.tsv's first validated row
-    // (the old SmolLM2 ONNX entry named a backend this fork does not build).
+    // (the historical entry named a backend this fork does not build).
     log_output("[manifest] WARNING: no catalogue found, using built-in fallback\n");
     ManifestEntry e;
     e.name = L"visionpsy2-490m";

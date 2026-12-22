@@ -28,10 +28,10 @@ ROPE = [(mode + suffix, 128, heads, cols) for mode in ("rope_neox", "rope_norm")
                                     ("_staged", 16, 7), ("", 4, 3))]
 UNAVAILABLE = re.compile(r"^\[xllama\] d3d12: optional (q5_k|iq4_xs|iq3_xxs) "
                          r"t(?:64|128) pipeline unavailable: .+ — type stays on CPU$", re.M)
-# Ministral 3B Q4_K shapes added to the selftest after the 2026-11-24 receipts.
+# Q4_K shapes added to the selftest after the 2026-11-24 receipts.
 # They are validated when present but not required, so historical receipts
 # (and devices running an older build) still pass the same gate.
-MINISTRAL = {
+Q4K_EXTRA = {
     ("q4_k", 3072, 3072, 1),
     ("q4_k", 9216, 3072, 1),
     ("q4_k", 3072, 9216, 1),
@@ -39,7 +39,7 @@ MINISTRAL = {
     ("q4_k", 9216, 3072, 31),
     ("q4_k", 3072, 3072, 64),
 }
-# Prefill profile: ncols=256 GEMM rows in the Ministral production shapes
+# Prefill profile: ncols=256 GEMM rows in the production shapes
 # plus the generic N>1 flash_attn row. Optional (in EXTRA) for receipts
 # predating them; --require-prefill makes the set required. The flash_attn
 # row encodes n=dk, k=n_head, ncols=n_tokens; dk=128, n_head_kv=8, causal
@@ -51,8 +51,8 @@ PREFILL = {
     ("flash_attn", 128, 32, 256),
 }
 # Optional kernels the full selftest emits when their PSOs exist.  They are
-# validated when present, like MINISTRAL, so older receipts stay valid.
-EXTRA = MINISTRAL | PREFILL | {
+# validated when present, like Q4K_EXTRA, so older receipts stay valid.
+EXTRA = Q4K_EXTRA | PREFILL | {
     ("bcast", 576, 64, 1),
     ("bcast", 768, 1024, 1),
     # Production broadcast buffer pairs: weights read, staged CPU input, ADD.

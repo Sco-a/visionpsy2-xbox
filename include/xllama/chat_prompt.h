@@ -15,17 +15,6 @@ namespace xllama {
 inline constexpr const char kDefaultSystemPrompt[] =
     "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
 
-// Ministral 3 Reasoning default system: asks the model for the angle think
-// block. The splitter recognises both the angle and the square family
-// (thinking_split.h), so a reply tagged either way still splits correctly. The
-// Instruct model does not get it.
-inline constexpr const char kMistralReasoningSystem[] =
-    "Você é a Sarah, uma assistente de IA especializada em português brasileiro. Sempre antes de "
-    "responder ao usuário construa seu processo de pensamento (monólogo interno) até que chege na "
-    "resposta. Seu processo de pensamento deve seguir o seguinte formato: <think>Seus "
-    "pensamentos/rascunhos. Seja casual e de tamanho o suficiente para estar confiante de gerar a "
-    "resposta final ao usuário.</think>Aqui, dê a resposta final ao usuário.";
-
 // True for catalogue ids or filenames that refer to a Qwen GGUF chat model.
 bool model_is_qwen(const std::string& model_id);
 
@@ -76,20 +65,15 @@ bool model_is_smollm3(const std::string& model_id);
 // turns are "User: …<end_of_utterance>" and a bare "Assistant:" header.
 bool model_is_smolvlm(const std::string& model_id);
 
-// True for Mistral / Ministral GGUF ids and filenames (basename contains
-// "mistral" or "ministral", case-insensitive). Selects the Mistral-3 template
-// ([INST]/[SYSTEM_PROMPT] turns, square THINK reasoning, EOS closer).
-bool model_is_mistral(const std::string& model_id);
-
 // The one system text a request with no system message gets, for every model
 // and route. |model_id|, |coding| and |reasoning| stay in the signature for
 // the existing callers but no longer select a different prompt.
 std::string default_system_for(const std::string& model_id, bool coding, bool reasoning = true);
 
 // True for models that emit chain-of-thought inside <think>…</think> before the
-// user-visible answer (basename contains "thinking", e.g. lfm25-1.2b-thinking).
-// These keep plain ChatML with no Qwen3 no-think prefill; postprocess strips
-// think blocks for display/persist.
+// user-visible answer (basename contains "thinking"). These keep plain ChatML
+// with no Qwen3 no-think prefill; postprocess strips think blocks for
+// display/persist.
 //
 // The one answer to "does this model reason on a request" (#655). Plain chat
 // (chat_format_for: no-think prefill off, think stripping on), a tool proposal
@@ -148,8 +132,7 @@ enum class ChatFormatKind {
     Granite,
     Olmoe,
     SmolLM3,
-    SmolVLM,
-    Mistral
+    SmolVLM
 };
 
 // How the system prompt is emitted.
@@ -207,9 +190,9 @@ struct ChatFormat {
     // ReasoningTokenCounter read the reply after reasoning_prefill().
     bool reasoning_opened = false;
     // The reasoning delimiters this template uses. Empty = the angle family
-    // (kThinkOpenTag / kThinkCloseTag); Mistral / Ministral set the square
-    // [THINK] / [/THINK] pair, which is also what it must preserve so the
-    // tokens reach the output text instead of being dropped as special.
+    // (kThinkOpenTag / kThinkCloseTag); a template may set a square
+    // [THINK] / [/THINK] pair, which it must also preserve so the tokens reach
+    // the output text instead of being dropped as special.
     std::string reasoning_open_tag;
     std::string reasoning_close_tag;
     std::string_view reasoning_prefill() const {
@@ -224,10 +207,10 @@ struct ChatFormat {
     }
 
     // Special tokens the template emits as text (GenerateParams::
-    // preserved_tokens). Mistral / Ministral mark reasoning with [THINK] and
-    // [/THINK], which the tokenizer treats as special: without preserving
-    // them the decode loop drops them and the reply arrives as one undivided
-    // block. Empty = the model's specials stay dropped.
+    // preserved_tokens). A template that marks reasoning with special tokens
+    // (e.g. a square [THINK] / [/THINK] pair) lists them here: without
+    // preserving them the decode loop drops them and the reply arrives as one
+    // undivided block. Empty = the model's specials stay dropped.
     std::vector<std::string> preserved_tokens;
 
     // Full multi-turn prompt ending with the assistant generation header +

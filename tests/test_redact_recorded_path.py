@@ -22,10 +22,10 @@ SPEC.loader.exec_module(MODULE)
 
 CONSOLE_Q = (
     r"Q:\Users\SomeUser\AppData\Local\Packages\Publisher.App_suffix"
-    r"\LocalState\models\smollm2-360m\model.gguf"
+    r"\LocalState\models\visionpsy2-490m\model.gguf"
 )
 CONSOLE_Q_ESC = CONSOLE_Q.replace("\\", "\\\\")
-EXPECTED_MERGED = "<console-app-data>/models/smollm2-360m/model.gguf"
+EXPECTED_MERGED = "<console-app-data>/models/visionpsy2-490m/model.gguf"
 F01_UBSAN = ROOT / "docs/audit/excellence/evidence/f01-ubsan-ctest.log"
 
 
@@ -70,8 +70,8 @@ class RedactPathTests(unittest.TestCase):
 
     def test_relative_and_empty_unchanged(self):
         self.assertEqual(
-            MODULE.redact_recorded_path("models/smollm2-360m/model.gguf"),
-            "models/smollm2-360m/model.gguf",
+            MODULE.redact_recorded_path("models/visionpsy2-490m/model.gguf"),
+            "models/visionpsy2-490m/model.gguf",
         )
         self.assertEqual(MODULE.redact_recorded_path(""), "")
 

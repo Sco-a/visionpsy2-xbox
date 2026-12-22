@@ -28,7 +28,7 @@ bool d3d12_flash_attn_enabled();
 namespace context_batch {
 
 // Safe defaults when the D3D12 flash-attention path is on: 8k fits 96 MiB of
-// LFM2.5 KV on the device (and another ~96 MiB in host memory), 256 logical
+// KV on the device (and another ~96 MiB in host memory), 256 logical
 // columns submitted 256-wide (measured +6% prefill vs 64-wide submits on the
 // Xbox One; the load-time dry-run still admits or refuses). With FA off the
 // caller's

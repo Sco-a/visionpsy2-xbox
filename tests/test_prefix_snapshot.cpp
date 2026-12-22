@@ -259,8 +259,8 @@ TEST_CASE("prefix checkpoints: positions skip what is already cached") {
 
 TEST_CASE("prefix checkpoints: the grid holds a bounded number of bytes") {
     const size_t mib = 1024u * 1024u;
-    CHECK(prefix_checkpoint_fits(0, 160u * 1024u));                 // LFM2.5-1.2B
-    CHECK(prefix_checkpoint_fits(10 * 160u * 1024u, 160u * 1024u)); // a full LFM2 grid
+    CHECK(prefix_checkpoint_fits(0, 160u * 1024u));                 // a 1.2B reference
+    CHECK(prefix_checkpoint_fits(10 * 160u * 1024u, 160u * 1024u)); // a full grid
     CHECK_FALSE(prefix_checkpoint_fits(0, 55 * mib));               // Granite-4.0-H-Tiny
     CHECK(prefix_checkpoint_fits(0, kPrefixCheckpointGridBytes));
     CHECK_FALSE(prefix_checkpoint_fits(1, kPrefixCheckpointGridBytes));

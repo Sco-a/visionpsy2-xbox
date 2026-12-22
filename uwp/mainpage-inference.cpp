@@ -87,7 +87,7 @@ void MainPageController::SaveKvSnapshotAsync() {
         return;
     // Thinking models: the saved history holds the STRIPPED answer while the KV
     // holds the full <think> stream, so the #170a prefix diff always diverges
-    // inside the first assistant turn on return — and on LFM's hybrid cache a
+    // inside the first assistant turn on return — and on a hybrid cache a
     // tail rewind is refused, collapsing to a full re-prefill. The snapshot
     // would cost tens of MB of writes to buy nothing.
     if (chat_format().strip_thinking_content)
@@ -362,7 +362,7 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
                 ::xllama::apply_resolved_sampling(sampling, gp);
                 gp.abort_flag = &self->m_abort;
                 gp.stop_sequences = fmt.stop_sequences;
-                // Mistral's [THINK] / [/THINK] are special tokens: keep them in
+                // A square [THINK] / [/THINK] pair can be special tokens: keep them in
                 // the text so postprocess_output can separate reasoning.
                 gp.preserved_tokens = fmt.preserved_tokens;
                 gp.reuse_kv = reuse;

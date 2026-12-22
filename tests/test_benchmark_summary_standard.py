@@ -105,11 +105,17 @@ class StandardSummaryTests(unittest.TestCase):
         text = MODULE.standard_markdown(MODULE.resolve_standard(policy))
         self.assertIn("| _chance_ | — | 25 | |", text)
 
-    def test_committed_policy_keeps_h9_as_the_gate(self):
+    def test_committed_policy_is_valid_and_empty_until_product_runs(self):
+        # The legacy-model rows and the H9 quality gate were purged with their
+        # models. The policy stays schema-valid and empty until the product
+        # model earns a console bench; adding a row is a deliberate change
+        # that updates this pin (AGENTS.md: measured is not shipped).
         policy = json.loads((ROOT / "bench/benchmark-summary.json").read_text(encoding="utf-8"))
-        self.assertEqual(policy["quality"]["source"], "2026-09-30-h9-rescore.jsonl")
-        self.assertIn("standard", policy)
-        self.assertNotIn(policy["quality"]["source"], policy["standard"]["generative"]["sources"])
+        self.assertEqual(policy["schema_version"], 1)
+        self.assertEqual(policy["rows"], [])
+        self.assertEqual(policy["quality"], {})
+        self.assertEqual(policy["kv_reuse_sources"], [])
+        self.assertEqual(policy["standard"], {})
 
 
 if __name__ == "__main__":

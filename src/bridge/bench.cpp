@@ -80,11 +80,11 @@ std::string detect_quant_label(const std::string& model_path, bool is_llama) {
     // invented "Q4_K_M" reads as measured fact in the CSV and cannot be told from
     // a real one, while an explicit "unknown" is visible to both a reader and to
     // benchmark-summary.json (which can override it with `quant_label`). This
-    // fallback silently mislabelled the first LFM2.5-8B-A1B run as Q4_K_M — a
+    // fallback silently mislabelled the first bench run as Q4_K_M — a
     // quant whose 5156 MB would not even fit the measured heap ceiling.
     if (is_llama)
         return "unknown";
-    // ORT: dir-name convention smollm2-*-{cpu|dml}-{int4|fp16}
+    // ORT: dir-name convention <model>-{cpu|dml}-{int4|fp16}
     if (lower_path.find("fp16") != std::string::npos)
         return "fp16";
     return "int4";
@@ -153,8 +153,8 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
     strftime(date_buf, sizeof(date_buf), "%Y-%m-%dT%H:%M:%SZ", tm_utc);
 
     // Model label = the basename. Do NOT blind-strip at the last '.': model dir
-    // names contain dots (e.g. "smollm2-1.7b-cpu-int4" was truncated to
-    // "smollm2-1"). Take the basename and strip only a trailing *known model*
+    // names contain dots (e.g. "model-1.7b-cpu-int4" was truncated to
+    // "model-1"). Take the basename and strip only a trailing *known model*
     // extension (.gguf for llama.cpp, .onnx if a file path is passed) — the ORT
     // path passes a directory with no extension, which is left intact.
     std::string model_name = params.model_path;

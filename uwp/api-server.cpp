@@ -1675,16 +1675,10 @@ std::string handle_tool_proposal_locked(JsonObject const& root, ::xllama::ToolRe
     gp.prompt = std::move(fit.rendered.prompt);
     gp.stop_sequences = std::move(fit.rendered.stop_sequences);
     gp.preserved_tokens = std::move(fit.rendered.preserved_tokens);
-    // The template's reasoning tags are special tokens too (Mistral's
+    // The template's reasoning tags are special tokens too (a square-tag
     // [THINK] / [/THINK]); keep them beside the tool markers so the parser
     // sees the reasoning block.
     const ::xllama::ChatFormat tfmt = ::xllama::chat_format_for(model, thinking);
-    // The Ministral Jinja has no enable_thinking variable, so a request that
-    // turns reasoning off pre-fills the closed block itself. The template's
-    // generation prompt ends at [/INST]: appending the closed pair is the
-    // same switch plain chat uses (chat_prompt.cpp).
-    if (!thinking && tfmt.kind == ::xllama::ChatFormatKind::Mistral)
-        gp.prompt += "[THINK][/THINK]\n\n";
     gp.preserved_tokens.insert(gp.preserved_tokens.end(), tfmt.preserved_tokens.begin(),
                                tfmt.preserved_tokens.end());
     gp.reasoning_budget = reasoning_budget;
@@ -1896,11 +1890,6 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
                                      " oldest message(s) to fit vision n_ctx " +
                                      std::to_string(vision_ctx) + "\n");
             vreq.prompt = std::move(fit.rendered.prompt);
-            // The Ministral Jinja has no enable_thinking variable; a request
-            // that turns reasoning off pre-fills the closed block, as the text
-            // tool path does.
-            if (!thinking && vfmt.kind == ::xllama::ChatFormatKind::Mistral)
-                vreq.prompt += "[THINK][/THINK]\n\n";
             // The template's special tokens and tool grammar, exactly as the
             // text proposal passes them: [THINK]/[/THINK] reach the splitter
             // and [TOOL_CALLS]/[ARGS] reach the parser instead of vanishing.
@@ -2156,7 +2145,7 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
     ::xllama::GenerateParams gp;
     gp.stop_sequences = fmt.stop_sequences;
     gp.reuse_kv = false; // OpenAI chat is stateless: messages[] carry full history
-    // Reasoning delimiters the template emits as special tokens (Mistral's
+    // Reasoning delimiters the template emits as special tokens (a square-tag
     // [THINK] / [/THINK]); without them the decode loop drops the tags and the
     // reply cannot be split.
     gp.preserved_tokens = fmt.preserved_tokens;

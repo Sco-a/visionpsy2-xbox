@@ -24,7 +24,7 @@ TEST_CASE("sidecar: licence and notice names, with or without a text extension")
     CHECK(is_catalogue_sidecar(L"README"));
     CHECK(is_catalogue_sidecar(L"docs/COPYING"));
     CHECK_FALSE(is_catalogue_sidecar(L"model.onnx"));
-    CHECK_FALSE(is_catalogue_sidecar(L"LFM2.5-350M-QAD-Q4_0.gguf"));
+    CHECK_FALSE(is_catalogue_sidecar(L"VisionPsy2-490M-Q4_K_M.gguf"));
     CHECK_FALSE(is_catalogue_sidecar(L"genai_config.json"));
     CHECK_FALSE(is_catalogue_sidecar(L"tokenizer.json"));
 }
@@ -141,9 +141,9 @@ TEST_CASE("plan: #370 (b) changed weight hash is caught at download/promotion") 
 }
 
 TEST_CASE("plan: GGUF weights plus new licence sidecar leaves the quant untouched") {
-    Have present{{L"LFM2.5-350M-QAD-Q4_0.gguf", 248512512, {}}};
+    Have present{{L"VisionPsy2-490M-Q4_K_M.gguf", 248512512, {}}};
     Pins expected{
-        {L"LFM2.5-350M-QAD-Q4_0.gguf", 248512512, "ggufhash"},
+        {L"VisionPsy2-490M-Q4_K_M.gguf", 248512512, "ggufhash"},
         {L"LICENSE", 10574, "lic"},
     };
     CHECK(files_needing_fetch(present, expected) == std::vector<std::wstring>{L"LICENSE"});

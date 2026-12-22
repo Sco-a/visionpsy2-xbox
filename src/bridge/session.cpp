@@ -158,7 +158,7 @@ llama_context_params make_context_params(int n_ctx, int n_threads, int n_batch, 
 // llama_get_memory_breakdown reports the bytes every buffer would take. Not
 // common_get_device_memory_data (common/fit.h): it drops buffers whose device is
 // the CPU but that are not host buffers (CPU_REPACK holds most Q4_0 weights on
-// AVX2: 105 of ~700 MB counted for LFM2.5-1.2B) and it swaps the process-wide
+// AVX2: 105 of ~700 MB counted for a 1.2B Q4_0 load) and it swaps the process-wide
 // logger, which install_llama_log sets once. nullopt when the dry run fails;
 // the real load then reports why.
 std::optional<SessionMemory> estimate_session_memory(const std::string& path,
@@ -421,7 +421,7 @@ class LlamaSession final : public Session {
         // passes a TEMPLATED prompt, whose <|im_start|>/<|im_end|> markers must
         // become the special ids the model was trained on. As plain text the
         // model sees an alien template and its next-token distribution goes flat
-        // (LFM2.5: top-2 gap 0.52 vs 3.91 with specials) — flat enough that the
+        // (measured: top-2 gap 0.52 vs 3.91 with specials) — flat enough that the
         // Zen2-vs-desktop kernel jitter (max |Δlogit| ~1.6 measured) flipped the
         // greedy token on-device ("User\n\n<|end|>" instead of a greeting).
         int32_t n_tokens =
@@ -461,7 +461,7 @@ class LlamaSession final : public Session {
         // last message keeps everything before the edit; an unrelated prompt
         // diverges immediately and degrades to the old full clear.
         //
-        // Hybrid caches (LFM2) refuse that tail erase. When the prefix
+        // Hybrid caches refuse that tail erase. When the prefix
         // checkpoint (partial state at n tokens) is a strict prefix of the new
         // prompt and the attention cells [0, n) are still resident, restore
         // the recurrent state, truncate the attention to n and prefill only
@@ -1131,7 +1131,7 @@ class LlamaSession final : public Session {
     // state seq_rm cannot rebuild — the recurrent / conv cells of a hybrid —
     // at the current end of the KV. The attention KV is not copied: it stays
     // resident, and a restore truncates it back to the checkpoint instead.
-    // For LFM2 that is a few hundred KiB instead of a copy of the whole KV.
+    // For hybrid models that is a few hundred KiB instead of a copy of the whole KV.
     // A |head| replaces the previous head and is always taken, so a long
     // conversation holds one head, and a model whose state is too large for
     // the grid keeps the head as it did before #601. A grid checkpoint is

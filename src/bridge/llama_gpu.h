@@ -234,7 +234,7 @@ inline void apply_gguf_gpu_context(int applied_layers, llama_context_params& cpa
 // Persistent CPU threadpools for a context that alternates CPU and d3d12
 // splits. Without one attached, ggml-cpu builds and joins a disposable pool on
 // every graph_compute (ggml-cpu.c) — once per token on a CPU-only graph, but
-// ~50-70 times per token once matmuls run on the GPU: lfm25-350m decoded at
+// ~50-70 times per token once matmuls run on the GPU: a small model decoded at
 // 26.7 tok/s with 6 threads and 66.9 with 1 (D2b smoke, CI 1.6.0.1130). The
 // CPU-only path keeps llama's default so its baseline does not move. Must
 // outlive every context it is attached to (declare it before the context).

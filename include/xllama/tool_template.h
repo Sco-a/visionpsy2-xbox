@@ -21,7 +21,7 @@ struct ToolTemplateResult {
     std::string prompt;
     std::string error;
     std::vector<std::string> stop_sequences;
-    // Special tokens the template's parser reads (LFM2 <|tool_call_start|>,
+    // Special tokens the template's parser reads (e.g. <|tool_call_start|>,
     // ...). The decode must emit them as text or the parser never sees a call.
     std::vector<std::string> preserved_tokens;
     // The template's grammar for this request (ADR 0005); empty when the

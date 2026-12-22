@@ -149,13 +149,6 @@ from [CITATION.cff](CITATION.cff).
 
 ## Acknowledgements and licence
 
-Upstream research package that describes this codebase's origin (not a release
-DOI of this repository):
-
-<!-- XLLAMA_DOI_START -->
-<!-- DOI badge will be added after the first Zenodo deposit. -->
-<!-- XLLAMA_DOI_END -->
-
 - [VisionPsy2-490M](https://huggingface.co/qvac/VisionPsy2-490M-GGUF)
   (Apache-2.0) — the model this product runs.
 - [Pithos](https://github.com/benmaster82/Pithos) (MIT) — frontend and

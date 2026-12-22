@@ -66,8 +66,9 @@ constexpr int kVisionCpuThreads = 6;
 // More than any current model's layer count; llama.cpp clamps to n_layer.
 constexpr int kVisionAllLayers = 1024;
 // A tiny compressed PNG can expand to hundreds of MB of RGB in the decoder.
-// LFM2 tiles at 512 px with at most 10 tiles, so 4096 px and 16 MP keep all
-// usable detail and bound the RGB buffer to 48 MB before preprocessing.
+// Reference vision encoders tile at 512 px with at most 10 tiles, so 4096 px
+// and 16 MP keep all usable detail and bound the RGB buffer to 48 MB before
+// preprocessing.
 constexpr std::size_t kVisionImageMaxBytes = 6u * 1024u * 1024u;
 constexpr int kVisionImageMaxDim = 4096;
 constexpr std::size_t kVisionImageMaxPixels = 16u * 1024u * 1024u;

@@ -78,7 +78,7 @@ TEST_CASE("autopilot: payload-carrying ops reject an empty payload") {
     }
     // ...and accept a non-empty one.
     AutopilotAction m = op("set_model");
-    m.arg = L"lfm25-350m";
+    m.arg = L"visionpsy2-490m";
     CHECK(ok({m}));
 }
 

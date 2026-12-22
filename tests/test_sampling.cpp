@@ -68,7 +68,7 @@ TEST_CASE("sampling: both surfaces project to the same SamplingConfig") {
 TEST_CASE("sampling: temperature 0 is greedy, independently of the greedy flag") {
     // The full chain must not run at temperature 0. The repetition penalty
     // reweighs prompt tokens BEFORE the temp stage's argmax and can flip the top
-    // token — observed on device, where LFM2.5 answered "User\n\n<|end|>" at
+    // token — observed on device, where a model answered "User\n\n<|end|>" at
     // temperature 0 through the endpoint while pure argmax answered "Hello!".
     SamplingConfig sc;
     CHECK_FALSE(sc.is_greedy());

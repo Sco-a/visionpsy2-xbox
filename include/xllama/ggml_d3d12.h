@@ -158,8 +158,8 @@ void d3d12_mmv_emulate(ggml_type t, const std::uint8_t* w, std::size_t w_row_byt
 // input copy on the CPU and duplicates the tensor into D3D12_Weights. With
 // GET_ROWS on the GPU the embedding can live in D3D12_Weights once.
 
-// Embedding types the GET_ROWS kernel dequantizes (the catalogue's tied
-// embeddings are Q6_K: Coder-3B, LFM2.5-1.2B, LFM2.5-350M).
+// Embedding types the GET_ROWS kernel dequantizes (the tied embeddings
+// measured on device are Q6_K).
 bool d3d12_get_rows_type_supported(ggml_type t);
 
 struct D3d12GetRowsDesc {

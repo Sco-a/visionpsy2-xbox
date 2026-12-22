@@ -684,7 +684,7 @@ validate_kvsnap() {
 	# the prompt-token count of the returning turn against the cold one.
 	# One-token greedy replies keep the saved prefix append-only. A completed
 	# reply may be re-tokenized after trimming whitespace, requiring a rewind
-	# that LFM's hybrid state cannot perform; that fallback has a separate cold
+	# that a hybrid state cannot perform; that fallback has a separate cold
 	# reference regression (test_session.cpp and validate-kv-fallback.py).
 	local cid
 	cid=$(register_temp_chat "ap-170b-switch") || return 1

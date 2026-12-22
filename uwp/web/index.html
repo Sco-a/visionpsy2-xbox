@@ -1168,7 +1168,7 @@ function saveSettings() {
 }
 
 /* ---------------- dictation ---------------- */
-/* With an audio model (LFM3-Audio) the server transcribes speech: the browser records the
+/* With an audio model the server transcribes speech: the browser records the
  * microphone, the WAV goes to /v1/audio/transcriptions and the text lands in the message box, to
  * check before sending. The conversation stays text. Browsers give the microphone to pages on
  * localhost or https only. */
@@ -1293,7 +1293,7 @@ async function micStop(discard) {
 }
 
 /* ---------------- voice ---------------- */
-/* Voice mode (LFM3-Audio, which also speaks): the answer is read aloud as it streams, a sentence
+/* Voice mode (an audio model, which also speaks): the answer is read aloud as it streams, a sentence
  * at a time through /v1/audio/speech (the next one is synthesized while one plays), and dictation
  * is sent at once. Hands-free: once the answer has been read, the microphone opens again. */
 const speaker = { text: [], audio: [], el: null, gen: 0, fetching: false, ctrl: null };

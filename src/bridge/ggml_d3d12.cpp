@@ -4168,7 +4168,7 @@ struct Op {
     // Tower48 variant (QT=48, transposed dispatch): wins over fa_tower.
     bool fa_tower48 = false;
     std::uint32_t fa_splits = 0;
-    // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
+    // elem 16: b is a per-token [1,1,N] scale (input attention scale).
     bool bcast_tok = false;
     bool bcast_b_staged = false; // b_off can be zero when this is the first scratch allocation
 };
@@ -4250,7 +4250,7 @@ bool is_bcast_bin(const ggml_tensor* node) {
            (total + kD3d12AddThreads - 1) / kD3d12AddThreads <= kD3d12MaxGroups;
 }
 
-// A [C0,C1,N] * B [1,1,N]: one scalar per token (Ministral inp_attn_scale).
+// A [C0,C1,N] * B [1,1,N]: one scalar per token (input attention scale).
 bool is_bcast_tok(const ggml_tensor* node) {
     if (!node || node->op != GGML_OP_MUL || !node->src[0] || !node->src[1])
         return false;
@@ -9044,7 +9044,7 @@ D3d12SelftestRow run_bcast_inplace_case(ggml_backend_t backend) {
     return row;
 }
 
-// Bilinear UPSCALE of the LFM-VL pos_embd: the source is a [C, IH, IW] table
+// Bilinear UPSCALE of a vision pos_embd: the source is a [C, IH, IW] table
 // permuted to [IW, IH, C], exactly the view clip.cpp interpolates. The shader
 // takes explicit strides, so a mismatch here isolates the constant mapping and
 // the coordinate math from the encoder. ANTIALIAS is accepted because sf >= 1
@@ -9543,7 +9543,7 @@ D3d12SelftestRow run_rope_case(ggml_backend_t backend, int mode, bool staged, in
 }
 
 // FLASH_ATTN F16 generic path (elem == 8; neither split-K, which needs
-// N == 1, nor GQA-vec): the Ministral prefill shape dk=128, 32 Q heads /
+// N == 1, nor GQA-vec): a prefill shape dk=128, 32 Q heads /
 // 8 KV heads, n_tokens = n_kv = 256, causal F16 mask. Row encoding mirrors
 // run_rope_case: n = dk, k = n_head, ncols = n_tokens; the shape
 // parameters come from the caller and n_kv == n_tokens always (the case
@@ -12571,7 +12571,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_bcast_case(backend, "bcast", 768, 1024, false, &kHostBuft, &kHostBuft));
         // Production: the norm weight lives in D3D12_Weights; the text norm
         // input is either a host activation or a CPU tensor the collector
-        // stages. 3072 is the Ministral n_embd, 1152 the clip LayerNorm width.
+        // stages. 3072 is the reference n_embd, 1152 the clip LayerNorm width.
         out->push_back(
             run_bcast_case(backend, "bcast_w", 3072, 1, false, &kWeightsBuft, &kHostBuft));
         out->push_back(
@@ -12607,7 +12607,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q4_0, "q4_0", 2048, 8192, 1},
         {GGML_TYPE_Q4_K, "q4_k", 11008, 2048, 1},
         {GGML_TYPE_Q4_K, "q4_k", 2048, 11008, 1},
-        // Ministral 3B text shapes (Q4_K_M): QKV K=N=3072, FFN 9216x3072,
+        // Reference text shapes (Q4_K_M): QKV K=N=3072, FFN 9216x3072,
         // down 3072x9216, and the 31-token prefill GEMM. None of the older
         // cases covered K=3072 or K=9216.
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 1},
@@ -12625,7 +12625,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q6_K, "q6_k", 3072, 9216, 31},
         // ncols >= kD3d12GemmTile (64) takes the tiled GEMM shader.
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 64},
-        // Prefill ubatch 256 in the production Ministral shapes (tile-64 GEMM):
+        // Prefill ubatch 256 in the production shapes (tile-64 GEMM):
         // QKV/O 3072x3072, gate/up 9216x3072, down 3072x9216.
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 256},
         {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 256},
@@ -12720,7 +12720,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     }
     if (include("get_rows")) {
         out->push_back(run_get_rows_case(backend, 151936, 2048)); // Coder-3B tied token_embd
-        out->push_back(run_get_rows_case(backend, 65536, 1024));  // LFM2.5-350M
+        out->push_back(run_get_rows_case(backend, 65536, 1024));  // a 65536-row embedding
     }
     if (gpu().get_rows_f32_ready && include("get_rows_kv", 2048, 1024, 6)) {
         // F32 rows read from the D3D12 KV buffer (recurrent cache state):

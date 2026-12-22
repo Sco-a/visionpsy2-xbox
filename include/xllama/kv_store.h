@@ -16,7 +16,7 @@ namespace xllama {
 // snapshot costs a re-prefill, nothing else.
 //
 // Size discipline matters here: a snapshot is ~12 KiB per resident token
-// (measured: 17.6 MB for a 1476-token LFM2.5 conversation at n_ctx 2048), and
+// (measured: 17.6 MB for a 1476-token conversation at n_ctx 2048), and
 // Dev Mode ships with ~2.2 GB free (uwp-constraints §9), so the pool is capped
 // both by file count and by total bytes.
 struct KvStore {

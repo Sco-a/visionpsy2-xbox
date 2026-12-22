@@ -32,7 +32,7 @@ std::vector<ChatTurn> make_turns(int n, size_t chars_each) {
 } // namespace
 
 TEST_CASE("fit_prompt: a prompt that fits is returned untouched") {
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     const auto fit =
         fit_prompt(fmt, "sys", make_turns(2, 40), "hello", kDefaultNCtx, 512, fake_count);
     CHECK(fit.fits);
@@ -42,7 +42,7 @@ TEST_CASE("fit_prompt: a prompt that fits is returned untouched") {
 }
 
 TEST_CASE("fit_prompt: drops the oldest turns until the reply fits") {
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     // 40 turns of 400 chars: ~8000 tokens by the fake counter, far past 2048.
     const auto fit =
         fit_prompt(fmt, "sys", make_turns(40, 400), "and now?", kDefaultNCtx, 512, fake_count);
@@ -55,7 +55,7 @@ TEST_CASE("fit_prompt: drops the oldest turns until the reply fits") {
 }
 
 TEST_CASE("fit_prompt: the reserve is floored, not taken at face value") {
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     const auto tiny = fit_prompt(fmt, "sys", make_turns(40, 400), "q", kDefaultNCtx, 1, fake_count);
     REQUIRE(tiny.fits);
     // n_predict=1 must still leave the floor: a low request cannot smuggle a
@@ -72,7 +72,7 @@ TEST_CASE("fit_prompt: the reserve is floored, not taken at face value") {
 }
 
 TEST_CASE("fit_prompt: an oversized single message does not fit and says so") {
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     const std::string huge(40000, 'x'); // ~10000 tokens
     const auto fit =
         fit_prompt(fmt, "sys", make_turns(3, 100), huge, kDefaultNCtx, 512, fake_count);
@@ -89,7 +89,7 @@ TEST_CASE("fit_prompt: an oversized message with NO history still comes back ren
     // chat with one huge paste is exactly that shape — the console gate caught it
     // because the app then generated from an empty prompt instead of reporting
     // "prompt too long".
-    const auto fmt = chat_format_for("qwen25-coder-0.5b");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     const std::string huge(40000, 'x');
     const auto fit = fit_prompt(fmt, "sys", {}, huge, 4096, 128, fake_count);
     CHECK_FALSE(fit.fits);
@@ -99,7 +99,7 @@ TEST_CASE("fit_prompt: an oversized message with NO history still comes back ren
 }
 
 TEST_CASE("fit_prompt: the returned prompt is never empty") {
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     for (int n_turns : {0, 1, 5, 40}) {
         for (const char* user : {"q", "x"}) {
             const auto fit =
@@ -111,7 +111,7 @@ TEST_CASE("fit_prompt: the returned prompt is never empty") {
 }
 
 TEST_CASE("fit_prompt: a larger context keeps more history") {
-    const auto fmt = chat_format_for("qwen25-coder-0.5b");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     const auto small = fit_prompt(fmt, "sys", make_turns(40, 400), "q", 2048, 512, fake_count);
     const auto large = fit_prompt(fmt, "sys", make_turns(40, 400), "q", 4096, 512, fake_count);
     REQUIRE(small.fits);
@@ -122,7 +122,7 @@ TEST_CASE("fit_prompt: a larger context keeps more history") {
 }
 
 TEST_CASE("fit_prompt: drops the MINIMUM number of turns, and counts O(log n) times") {
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     const auto turns = make_turns(60, 300);
     int calls = 0;
     const auto counted = [&calls](const std::string& s) {
@@ -141,7 +141,7 @@ TEST_CASE("fit_prompt: drops the MINIMUM number of turns, and counts O(log n) ti
 }
 
 TEST_CASE("fit_prompt: no counter means no verdict, not an unverified prompt") {
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     const auto fit = fit_prompt(fmt, "sys", make_turns(2, 40), "hello", kDefaultNCtx, 512, nullptr);
     CHECK_FALSE(fit.fits);
     CHECK(fit.n_tokens == -1);
@@ -152,7 +152,7 @@ TEST_CASE("fit_prompt: the rendered prompt is exactly what the format produces")
     // No second rendering path may creep in: whatever survives the drop must be
     // byte-identical to render_prompt on the surviving turns (#169 pins the
     // system prefix byte-for-byte, and a context shift counts on it).
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     auto turns = make_turns(3, 50);
     const auto fit = fit_prompt(fmt, "sys", turns, "last", kDefaultNCtx, 512, fake_count);
     REQUIRE(fit.fits);
@@ -180,7 +180,7 @@ TEST_CASE("budget_fits: 64-bit arithmetic at the boundaries (F01)") {
 
 TEST_CASE("trained context admits short chat replies and preserves explicit limits") {
     const int n_ctx = bound_gguf_n_ctx(kDefaultNCtx, 256);
-    const auto fmt = chat_format_for("smollm2-360m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     const auto count = [](const std::string&) { return 29; };
     CHECK(gui_max_tokens(512, n_ctx) == 128);
     CHECK(gui_max_tokens(32, n_ctx) == 32);
@@ -199,7 +199,7 @@ TEST_CASE("trained context admits short chat replies and preserves explicit limi
 }
 
 TEST_CASE("fit_prompt: an INT_MAX reply does not fit and does not overflow (F01)") {
-    const auto fmt = chat_format_for("lfm25-350m");
+    const auto fmt = chat_format_for("visionpsy2-490m");
     // The audit reproduced signed overflow here under UBSan with a ten-token counter.
     const auto fit =
         fit_prompt(fmt, "", {}, "hi", 2048, INT_MAX, [](const std::string&) { return 10; });

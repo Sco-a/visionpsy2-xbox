@@ -83,7 +83,7 @@ def main():
             {"role": m["role"], "content": m["content"]}
             for m in document["messages"][:-1]
         ]
-        # Swap to another backend/model, then create a genuinely cold LFM Session.
+        # Swap to another backend/model, then create a genuinely cold Session.
         code, _ = console.api(
             "/api/embed", {"model": "embed-bge-m3", "input": "cold reference"}
         )
@@ -91,7 +91,7 @@ def main():
         code, reference = console.api(
             "/v1/chat/completions",
             {
-                "model": "lfm25-350m",
+                "model": "visionpsy2-490m",
                 "messages": messages,
                 "max_tokens": 24,
                 "temperature": 0,

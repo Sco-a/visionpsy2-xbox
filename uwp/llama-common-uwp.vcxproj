@@ -170,7 +170,7 @@
     <ClCompile Include="..\llama.cpp\tools\mtmd\mtmd-helper-gen.cpp" />
     <ClCompile Include="..\llama.cpp\tools\mtmd\clip.cpp" />
     <!-- One TU per projector dialect. Wildcard like ggml-uwp models\*.cpp so a
-         submodule bump cannot drop one; LFM2-VL lands in siglip.cpp. -->
+         submodule bump cannot drop one; the vision encoder lands in siglip.cpp. -->
     <ClCompile Include="..\llama.cpp\tools\mtmd\models\*.cpp" />
     <!-- hash_sha256_hex is called at mtmd-helper.cpp:382; vendor::hash in
          CMakeLists.txt:85. sha256.c needs vendor\hash on the include path. -->

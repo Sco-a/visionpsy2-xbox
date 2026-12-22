@@ -51,12 +51,12 @@ TEST_CASE("manifest merge: new name is appended after base entries") {
 TEST_CASE("manifest merge: unmentioned base entries survive (no whole-catalogue shadow)") {
     // Regression for the 2026-07-10 bug: a single-entry override must not hide
     // the rest of the catalogue.
-    std::vector<Entry> base{{L"sd-turbo-fp16", 1}, {L"gemma3-270m", 2}, {L"gemma4-e2b", 3}};
-    std::vector<Entry> ov{{L"smollm2-360m", 99}};
+    std::vector<Entry> base{{L"visionpsy2-490m", 1}, {L"model-b", 2}, {L"model-c", 3}};
+    std::vector<Entry> ov{{L"model-x", 99}};
     merge_manifest_entries(base, std::move(ov));
     CHECK(base.size() == 4);
-    CHECK(names(base) == std::vector<std::wstring>{L"sd-turbo-fp16", L"gemma3-270m", L"gemma4-e2b",
-                                                   L"smollm2-360m"});
+    CHECK(names(base) == std::vector<std::wstring>{L"visionpsy2-490m", L"model-b", L"model-c",
+                                                   L"model-x"});
 }
 
 TEST_CASE("manifest merge: replace + append in one override, applied in override order") {

@@ -22,7 +22,7 @@
 # Usage:
 #   source ~/.config/xllama/xbox-env
 #   ./scripts/measure-nctx-sweep.sh --hardware <label> <out-dir> \
-#       lfm25-350m:16384:14000 llama32-3b:32768:0 ...
+#       visionpsy2-490m:4096:3000 some-other-model:32768:0 ...
 #
 # Models must already be on the console (scripts/provision-models.sh). The
 # LocalState files the sweep overwrites (manifest.json, model.txt, api.flag) are
@@ -180,7 +180,7 @@ PY
 }
 # Deterministic filler of about <tokens> tokens (numbered sentences), then a
 # short instruction. 3.5 chars per token is calibrated on this text with the
-# LFM2.5 and Llama-3.2 vocabularies (2026-11-25: 5922 chars were 1700 tokens).
+# reference vocabularies (2026-11-25: 5922 chars were 1700 tokens).
 # usage.prompt_tokens records the exact count.
 write_prompt() { # <tokens> <dest>
 	python3 -I - "$1" "$2" <<'PY'

@@ -111,8 +111,8 @@ TEST_CASE("ThinkingStreamSplitter holds a partial tag and releases ordinary text
 }
 
 TEST_CASE("Pithos-style reasoning: a prompt-opened think block stays out of content") {
-    // r64 §2: when the prompt already emitted "<think>" (LFM2.5 off uses an
-    // empty block; other templates open it for on), the whole reply before
+    // r64 §2: when the prompt already emitted "<think>" (some templates
+    // prefill an empty block for off; others open it for on), the whole reply before
     // "</think>" is reasoning even though the stream never saw an opener.
     ThinkingStreamSplitter opened("<think>");
     auto out = opened.push("plan");

@@ -143,7 +143,7 @@ TEST_CASE("ggml_d3d12: supports_op rules for MUL_MAT") {
     t.src0_contiguous = false;
     CHECK_FALSE(d3d12_mm_supported(t));
 
-    // Coder-3B tied lm_head: 151936 rows → 37984 groups, inside the limit.
+    // A tied lm_head: 151936 rows → 37984 groups, inside the limit.
     CHECK(d3d12_mm_supported(decode_desc(GGML_TYPE_Q6_K, 151936, 2048)));
     CHECK_FALSE(d3d12_mm_supported(decode_desc(GGML_TYPE_Q6_K, 4 * 65536, 2048)));
 }
@@ -210,12 +210,12 @@ TEST_CASE("ggml_d3d12: dispatch planner") {
 }
 
 TEST_CASE("ggml_d3d12: kernel width follows K (D2a runs 1 and 2)") {
-    CHECK(d3d12_mm_threads(1024) == 64); // lm_head of LFM2.5-350M
+    CHECK(d3d12_mm_threads(1024) == 64); // a narrow lm_head
     CHECK(d3d12_mm_threads(2048) == 64); // most projections
     CHECK(d3d12_mm_threads(3840) == 64);
     CHECK(d3d12_mm_threads(4096) == 128);  // first width with 16 chunks
-    CHECK(d3d12_mm_threads(8192) == 128);  // LFM2.5-1.2B ffn_down
-    CHECK(d3d12_mm_threads(11008) == 128); // Coder-3B ffn_down
+    CHECK(d3d12_mm_threads(8192) == 128);  // a wide ffn_down
+    CHECK(d3d12_mm_threads(11008) == 128); // a wider ffn_down
 }
 
 TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
@@ -261,7 +261,7 @@ TEST_CASE("ggml_d3d12: kernel emulation matches the CPU backend (q8 activations)
         {GGML_TYPE_IQ3_XXS, 13, 1024},
         // 9 super-blocks: 1890-byte rows, odd rows start 2-byte aligned.
         {GGML_TYPE_Q6_K, 6, 2304},
-        // Coder-3B ffn_down width: 43 super-blocks, 9030-byte rows.
+        // A wide ffn_down: 43 super-blocks, 9030-byte rows.
         {GGML_TYPE_Q6_K, 3, 11008},
         {GGML_TYPE_Q4_0, 5, 2304},
         {GGML_TYPE_Q5_K, 5, 2304},
@@ -492,7 +492,7 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
 }
 
 TEST_CASE("ggml_d3d12: bias ADD rules") {
-    // Qcur = ggml_add(Qcur, wq_b) in build_qkv: Qwen2.5-Coder-3B q_proj, decode.
+    // Qcur = ggml_add(Qcur, wq_b) in build_qkv: a q_proj, decode.
     D3d12AddDesc d;
     d.ne00 = 2048;
     d.ne01 = 1;
@@ -836,7 +836,7 @@ TEST_CASE("d3d12: a requested dispatch profile accounts for unavailable query re
 }
 
 TEST_CASE("ggml_d3d12: ROPE rules") {
-    // Qwen2.5-Coder-3B q after the bias ADD, decode: [128, 16, 1].
+    // q after the bias ADD, decode: [128, 16, 1].
     D3d12RopeDesc d;
     d.ne0 = 128;
     d.ne1 = 16;
@@ -1056,7 +1056,7 @@ void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float fre
 } // namespace
 
 TEST_CASE("ggml_d3d12: ROPE cache + mul/sub matches ggml-cpu rope") {
-    const float kBase = 1000000.0f; // Qwen2.5-Coder
+    const float kBase = 1000000.0f; // an extended-context base
     for (int mode : {kD3d12RopeModeNormal, kD3d12RopeModeNeox}) {
         rope_parity(mode, 128, 16, 1, 128, kBase, 1.0f, 1.0f);    // decode, q
         rope_parity(mode, 128, 2, 1, 128, kBase, 1.0f, 1.0f);     // decode, GQA k
@@ -1066,7 +1066,7 @@ TEST_CASE("ggml_d3d12: ROPE cache + mul/sub matches ggml-cpu rope") {
         rope_parity(mode, 8, 3, 5, 8, 10000.0f, 0.25f, 1.0f);     // freq_scale
         rope_parity(mode, 8, 3, 5, 8, 10000.0f, 1.0f, 1.3f);      // attn_factor
         rope_parity(mode, 2, 1, 3, 2, 10000.0f, 0.5f, 0.9f);      // one pair
-        // Ministral 3 YaRN: ext_factor != 0 adds the ramp and mscale.
+        // YaRN: ext_factor != 0 adds the ramp and mscale.
         rope_parity(mode, 128, 8, 4, 128, 1000000.0f, 0.25f, 1.0f, 1.0f, 32768);
         rope_parity(mode, 128, 8, 4, 128, 10000.0f, 0.5f, 1.0f, 0.5f, 4096, 16.0f, 2.0f);
     }

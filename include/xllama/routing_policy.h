@@ -28,7 +28,7 @@ namespace xllama {
 // estimate_tokens_from_chars sizes a prompt when no tokenizer is resident yet
 // (the UI prompt plan and the KV-reuse overflow guess). Nothing that decides
 // what the model sees uses it: fit_prompt counts tokens. Measured 2026-07-21
-// on the console with the SmolLM2 tokenizer: 7100 chars of English prose ->
+// on the console with a small reference tokenizer: 7100 chars of English prose ->
 // 1329 real tokens = 5.34 chars/token (bench/prompts/standard-512.txt gives
 // 4.84 with its ChatML markup counted).
 //

@@ -10,7 +10,7 @@
 #                                [--max-length N] [--keep-config]
 #
 # Arguments:
-#   model-dir-name   Model directory name in LocalState/models/ (e.g. ministral-3-3b-reasoning-2512-q4km)
+#   model-dir-name   Model directory name in LocalState/models/ (e.g. visionpsy2-490m)
 #   --threads N      Upload genai_config-threads-N.json and tag CSV row with t<N>.
 #                    The device config is backed up and RESTORED on exit (a swap
 #                    left in place would silently affect every later run).
@@ -53,7 +53,7 @@
 #                    XLLAMA_BENCH_TIMEOUT_S). A timeout or in-app stall is
 #                    recorded as a CSV row (host suffix -timeout/-stall/-hung)
 #                    and the campaign exits non-zero — a missing run cannot
-#                    look like a clean OK (2026-10-11 LFM2-2.6B run 4).
+#                    look like a clean OK (2026-10-11 run 4).
 #   --stall-timeout S
 #                    In-app watchdog, uploaded as bench_stall_timeout.txt
 #                    (seconds; 0 disables; default is the in-app 180 s).
@@ -79,7 +79,7 @@
 
 set -euo pipefail
 
-MODEL_NAME="${1:-smollm2-360m-cpu-int4}"
+MODEL_NAME="${1:-visionpsy2-490m}"
 HARDWARE="${XLLAMA_BENCH_HARDWARE:-}"
 N_THREADS=0
 N_CTX=0         # 0 = engine default (2048)
@@ -638,7 +638,7 @@ for ((run = 1; run <= N_RUNS; run++)); do
 		# model.txt reaches the console over WDP, and a WDP POST can report
 		# success while writing nothing (the missing-X-CSRF-Token failure mode
 		# documented in uwp-constraints). A build older than 1.5.2 answered a
-		# missing model.txt by silently benching smollm2-360m-cpu-int4, so a lost
+		# missing model.txt by silently benching a hardcoded default model, so a lost
 		# upload produced a genuine row for the wrong model, appended to the
 		# results file of the run that was requested. Current builds refuse and
 		# write no CSV; this check also covers the older ones, and any future way

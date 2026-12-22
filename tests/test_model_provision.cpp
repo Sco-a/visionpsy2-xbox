@@ -107,17 +107,17 @@ TEST_CASE("model_dir_files_ready: junk-only directories are not servable") {
 }
 
 TEST_CASE("provision: licence pairing requires LICENSE next to the weights") {
-    // LFM / models-v1 entries list LICENSE in files[]; a weights-only dir is stale.
-    WS present{L"LFM2.5-350M-QAD-Q4_0.gguf"};
-    WS expected{L"LFM2.5-350M-QAD-Q4_0.gguf", L"LICENSE"};
+    // Catalogue entries list LICENSE in files[]; a weights-only dir is stale.
+    WS present{L"VisionPsy2-490M-Q4_K_M.gguf"};
+    WS expected{L"VisionPsy2-490M-Q4_K_M.gguf", L"LICENSE"};
     CHECK_FALSE(dir_satisfies_expected_files(present, expected));
     present.push_back(L"LICENSE");
     CHECK(dir_satisfies_expected_files(present, expected));
 }
 
-TEST_CASE("provision: SD-Turbo licence pairing requires LICENSE and NOTICE") {
-    WS present{L"unet/model.onnx", L"LICENSE"};
-    WS expected{L"unet/model.onnx", L"LICENSE", L"NOTICE"};
+TEST_CASE("provision: a NOTICE entry in files[] is required like LICENSE") {
+    WS present{L"VisionPsy2-490M-Q4_K_M.gguf", L"LICENSE"};
+    WS expected{L"VisionPsy2-490M-Q4_K_M.gguf", L"LICENSE", L"NOTICE"};
     CHECK_FALSE(dir_satisfies_expected_files(present, expected));
     present.push_back(L"NOTICE");
     CHECK(dir_satisfies_expected_files(present, expected));
@@ -138,8 +138,7 @@ TEST_CASE("uncatalogued ORT USB imports require a graph beside the config") {
 }
 
 TEST_CASE("catalogued GGUF USB imports need no ORT config") {
-    const std::vector<std::wstring> expected{L"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"};
+    const std::vector<std::wstring> expected{L"VisionPsy2-490M-Q4_K_M.gguf"};
     CHECK(xllama::missing_usb_model_file(expected, expected).empty());
-    CHECK(xllama::missing_usb_model_file({}, expected) ==
-          L"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf");
+    CHECK(xllama::missing_usb_model_file({}, expected) == L"VisionPsy2-490M-Q4_K_M.gguf");
 }
