@@ -186,8 +186,7 @@ TEST_CASE("Ollama: think maps onto the shared reasoning decision (#648)") {
     CHECK(decision(high, "qwen3-4b").thinking);
     CHECK(decision(think("some-model", "false"), "some-model").error.empty());
     CHECK(decision(think("model-x-thinking", "true"), "model-x-thinking").thinking);
-    const ReasoningDecision stop =
-        decision(think("model-x-thinking", "false"), "model-x-thinking");
+    const ReasoningDecision stop = decision(think("model-x-thinking", "false"), "model-x-thinking");
     CHECK(std::string(stop.code) == kReasoningUnsupportedCode);
     CHECK(decision(think("some-model", R"("low")"), "some-model").error.find("does not reason") !=
           std::string::npos);
@@ -272,9 +271,9 @@ TEST_CASE("Ollama: a tool replay without tools still renders through the templat
 
 TEST_CASE("Ollama: the native routes serve GGUF text models with a plain id") {
     CHECK(ollama_chat_model("visionpsy2-490m", true, false));
-    CHECK_FALSE(ollama_chat_model("some-model", false, false));               // not a GGUF model
-    CHECK_FALSE(ollama_chat_model("some-embedding-model", true, true));       // embedding
-    CHECK_FALSE(ollama_chat_model("C:\\models\\x.gguf", true, false));     // a raw path
+    CHECK_FALSE(ollama_chat_model("some-model", false, false));         // not a GGUF model
+    CHECK_FALSE(ollama_chat_model("some-embedding-model", true, true)); // embedding
+    CHECK_FALSE(ollama_chat_model("C:\\models\\x.gguf", true, false));  // a raw path
     CHECK(ollama_model_id("qwen3-4b.Q4_K_M"));
     CHECK_FALSE(ollama_model_id(""));
     CHECK_FALSE(ollama_model_id(".."));

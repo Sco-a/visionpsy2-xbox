@@ -98,10 +98,10 @@ llama_memory_t __wrap_llama_get_memory(const llama_context* ctx) {
 }
 
 TEST_CASE("decode failure reaches the shared result from the decode call site") {
-    for (auto [rc, reason] : {std::pair{1, DecodeTermination::NoKvSlot},
-                              std::pair{2, DecodeTermination::BackendAbort},
-                              std::pair{-1, DecodeTermination::InvalidBatch},
-                              std::pair{-3, DecodeTermination::BackendFailure}}) {
+    for (auto [rc, reason] :
+         {std::pair{1, DecodeTermination::NoKvSlot}, std::pair{2, DecodeTermination::BackendAbort},
+          std::pair{-1, DecodeTermination::InvalidBatch},
+          std::pair{-3, DecodeTermination::BackendFailure}}) {
         CAPTURE(rc);
         script = Script{};
         script.fail_call = 1; // the classic loop's only llama_decode call site

@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
         check_model_load_timing(argv[1]);
         auto result = capture(argv[1]);
         result["turns"] = turns(argv[1]);
-            std::ofstream stream(argv[2]);
+        std::ofstream stream(argv[2]);
         stream.exceptions(std::ios::failbit | std::ios::badbit);
         stream << result.dump(2) << '\n';
         stream.close();

@@ -258,8 +258,7 @@ bool ChatHistory::Save(const Conversation& conv) {
                 const char* role_str = (msg.role == MessageRole::System) ? "system"
                                        : (msg.role == MessageRole::User) ? "user"
                                                                          : "assistant";
-                fprintf(f,
-                        "  {\"role\":\"%s\",\"content\":\"%s\",\"ts\":%lld,\"partial\":%s}%s\n",
+                fprintf(f, "  {\"role\":\"%s\",\"content\":\"%s\",\"ts\":%lld,\"partial\":%s}%s\n",
                         role_str, xllama::json_escape(msg.content).c_str(),
                         static_cast<long long>(msg.ts_unix), msg.partial ? "true" : "false",
                         (i + 1 < conv.messages.size()) ? "," : "");

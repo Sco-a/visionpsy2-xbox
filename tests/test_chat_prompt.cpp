@@ -250,9 +250,8 @@ TEST_CASE("minicpm5 needs both renderer halves, and nothing else gets them") {
 
     // No other catalogue id acquires a template BOS — Gemma and Llama-3 GGUF add
     // it in the tokenizer, so emitting it here would double it.
-    for (const char* id :
-         {"visionpsy2-490m", "qwen35-0.8b", "gemma3-270m", "llama32-3b", "phi35-mini",
-          "granite40-h-tiny"}) {
+    for (const char* id : {"visionpsy2-490m", "qwen35-0.8b", "gemma3-270m", "llama32-3b",
+                           "phi35-mini", "granite40-h-tiny"}) {
         CHECK(chat_format_for(id).bos.empty());
     }
     CHECK_FALSE(model_is_minicpm5("minicpm3-4b")); // MiniCPM3 is a different family
