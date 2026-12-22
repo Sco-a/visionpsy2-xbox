@@ -144,8 +144,6 @@ python3 -m unittest tests/test_validate_benchmark.py tests/test_benchmark_sideca
   tests/test_d3d12_layer_log.py tests/test_d3d12_selftest.py tests/test_bench_kv_driver.py tests/test_eval_standard.py tests/test_hellaswag_token_mean.py \
   tests/test_eval_standard_generative.py tests/test_benchmark_summary_standard.py tests/test_models_tsv.py \
   tests/test_apply_llama_patches.py tests/test_distributed_inference_model.py
-# Pithos parity/state/bench harnesses (separate CI step in build-linux.yml):
-python3 -m unittest tests/pithos_state.py tests/pithos_bench.py tests/pithos_parity.py
 # ASan/UBSan audit (sanitizers.yml):
 python3 -m unittest tests/test_check_sanitizer_build.py
 ```

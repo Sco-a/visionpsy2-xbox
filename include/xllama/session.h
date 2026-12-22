@@ -65,12 +65,6 @@ struct SessionParams {
     // LocalState\hybrid-prefix-snapshots.txt = 0) to opt out.
     bool prefix_snapshots = true;
 
-    // P4: ask for the opt-in Pithos forward path. Session::create ORs this with
-    // LocalState\pithos-backend.flag, then gates on an LFM2.5 Q4_K_M GGUF with
-    // no projector and on a build that actually linked P3. Anything else keeps
-    // the ggml graph. Query pithos_backend()/pithos_backend_reason() on the
-    // result to know which path was chosen.
-    bool pithos_backend = false;
 };
 
 struct GenerateParams {
@@ -193,36 +187,6 @@ struct GenerateParams {
 
 struct Session;
 
-// P4/P3 contract. The forward port (src/bridge/pithos/pithos_forward.*) owns
-// the device, kernels, KV and logits; the Session owns admission, the chat
-// template, the snapshot format and the API surface. Kept deliberately small
-// so P3 can be dropped in without changing any caller. A build without
-// XLLAMA_USE_PITHOS gets the stub in session.cpp, which returns nullptr and
-// makes Session::create keep the ggml graph.
-namespace pithos {
-
-struct Forward {
-    virtual ~Forward() = default;
-    // Load weights from the resolved GGUF file. n_ctx/n_batch/n_ubatch are the
-    // C4-resolved values already used for admission; the forward may chunk
-    // prefill at its own physical tile but must honour n_ctx.
-    virtual bool load(const std::string& gguf_path, int n_ctx, int n_batch, int n_ubatch,
-                      std::string* err) = 0;
-    virtual InferenceResult generate(const GenerateParams& params) = 0;
-    virtual int count_tokens(const std::string& prompt) = 0;
-    // Persistence uses the same v1 blob as the ggml path (C6 sidecars work on
-    // both). A P3 implementation that cannot persist reports false and the
-    // caller falls back to a plain prefill, never a corrupt restore.
-    virtual bool save_state(const std::string& path, std::size_t max_bytes, std::string* err) = 0;
-    virtual bool load_state(const std::string& path, std::string* err) = 0;
-};
-
-// Defined by the P4 adapter when XLLAMA_USE_PITHOS is set; stubbed in
-// session.cpp otherwise. |base| supplies the tokenizer, sampler and snapshot
-// identity so the adapter never duplicates a chat template or a sampler chain.
-std::unique_ptr<Forward> make_forward(Session* base);
-
-} // namespace pithos
 
 // Session owns the loaded model and tokenizer.
 // Thread safety: generate() must not be called concurrently.
@@ -251,58 +215,6 @@ struct Session {
     // epoch. Read it under the same lock that serialises generate().
     uint64_t kv_epoch() const {
         return m_kv_epoch;
-    }
-
-    // P4: which forward path the resident session actually uses. "off" means
-    // the ggml graph, including every fallback (flag off, unsupported model,
-    // vision, no P3 linked, forward refused to load). The reason is a short
-    // operator-facing string, also logged as "pithos_backend=off reason=...".
-    bool pithos_backend() const {
-        return m_pithos_backend;
-    }
-    const std::string& pithos_backend_reason() const {
-        return m_pithos_reason;
-    }
-    // Set by Session::create before the session is handed to SessionHub.
-    void set_pithos_backend(bool on, std::string reason) {
-        m_pithos_backend = on;
-        m_pithos_reason = std::move(reason);
-    }
-
-    // P4 hooks used only by the Pithos adapter. The ggml path never calls them.
-    // Defaults are fail-closed: an adapter whose base does not implement a
-    // hook refuses the turn instead of inventing a tokenizer or a sampler.
-    virtual bool pithos_tokenize(const std::string& prompt, bool add_special,
-                                 std::vector<int32_t>* out) {
-        (void)prompt;
-        (void)add_special;
-        (void)out;
-        return false;
-    }
-    virtual int pithos_sample(const GenerateParams& params, const float* logits, int n_vocab) {
-        (void)params;
-        (void)logits;
-        (void)n_vocab;
-        return -1;
-    }
-    virtual bool pithos_detokenize(int32_t token, std::string* out) {
-        (void)token;
-        (void)out;
-        return false;
-    }
-    virtual std::string pithos_state_fingerprint() const {
-        return {};
-    }
-    virtual bool pithos_write_snapshot_manifest(const std::string& path, std::size_t bytes,
-                                                std::size_t tokens) {
-        (void)path;
-        (void)bytes;
-        (void)tokens;
-        return false;
-    }
-    virtual bool pithos_check_snapshot(const std::string& path) {
-        (void)path;
-        return true;
     }
 
     // Token count for routing/heuristics (encode-only; no generation).
@@ -386,8 +298,6 @@ struct Session {
 
   private:
     uint64_t m_kv_epoch;
-    bool m_pithos_backend = false;
-    std::string m_pithos_reason = "ggml graph (Pithos not requested)";
 };
 
 } // namespace xllama

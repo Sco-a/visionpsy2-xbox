@@ -44,6 +44,16 @@ namespace detail {
 std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err);
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err);
 #endif
+
+// FNV-1a over the given text (KV store manifest hashing).
+inline uint64_t fnv1a_hash(const std::string& text) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned char c : text) {
+        h ^= c;
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
 } // namespace detail
 } // namespace xllama
 
@@ -74,108 +84,6 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
 
 namespace xllama {
 
-// --- P4: opt-in Pithos forward path ----------------------------------------
-// Everything here is host-testable and read-only. The decision is made once,
-// at Session::create, and reported on the Session and in xllama.log. A wrong
-// flag value, a missing P3 build or an unsupported model is never an error:
-// the resident session is the unchanged ggml graph.
-
-namespace detail {
-
-inline std::string pithos_lower(std::string s) {
-    for (char& c : s)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-struct PithosFlag {
-    bool requested = false;
-    std::string reason;
-};
-
-inline PithosFlag pithos_flag() {
-    const std::optional<std::string> raw = read_local_file("pithos-backend.flag");
-    if (!raw)
-        return {false, "pithos-backend.flag absent"};
-    // Hard rollback: an operator can stop using the experimental forward
-    // without deleting the opt-in file. Presence is enough, content is ignored.
-    if (read_local_file("pithos-backend.rollback.flag"))
-        return {false, "rollback flag present"};
-    const std::string value = pithos_lower(normalize_knob_text(*raw));
-    if (value.empty() || value == "1" || value == "on" || value == "true")
-        return {true, "pithos-backend.flag enabled"};
-    if (value == "0" || value == "off" || value == "false" || value == "ggml")
-        return {false, "pithos-backend.flag disabled"};
-    return {false, "invalid pithos-backend.flag value (expected 1/on or 0/off)"};
-}
-
-// LFM2.5 Q4_K_M only. Pithos' kernels are Q4_K/Q6_K; Q4_0 and other families
-// stay on the ggml/D3D12 graph. The check reads the GGUF header, not tensor
-// data, and also refuses a model directory carrying a multimodal projector.
-inline bool pithos_model_supported(const std::string& gguf_path, std::string* reason) {
-    const std::filesystem::path file(gguf_path);
-    const std::string name = pithos_lower(file.filename().string());
-    const bool vision = name.find("vl") != std::string::npos ||
-                        name.find("vision") != std::string::npos ||
-                        name.find("mmproj") != std::string::npos;
-    if (vision) {
-        if (reason)
-            *reason = "vision model: Pithos is text-only";
-        return false;
-    }
-    const std::string parent = file.parent_path().string();
-    if (!parent.empty()) {
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
-            const std::string child = pithos_lower(entry.path().filename().string());
-            if (child.rfind("mmproj", 0) == 0) {
-                if (reason)
-                    *reason = "vision model (mmproj present): Pithos is text-only";
-                return false;
-            }
-        }
-    }
-    if (name.find("q4_k_m") == std::string::npos) {
-        if (reason)
-            *reason = "model is not Q4_K_M (Pithos kernels are Q4_K/Q6_K)";
-        return false;
-    }
-    gguf_init_params gp = {};
-    gp.no_alloc = true;
-    gp.ctx = nullptr;
-    gguf_context* g = gguf_init_from_file(gguf_path.c_str(), gp);
-    if (!g) {
-        if (reason)
-            *reason = "cannot read the GGUF header";
-        return false;
-    }
-    bool ok = false;
-    const int64_t arch = gguf_find_key(g, "general.architecture");
-    if (arch >= 0 && gguf_get_kv_type(g, arch) == GGUF_TYPE_STRING) {
-        const std::string a = pithos_lower(gguf_get_val_str(g, arch));
-        const int64_t embd = gguf_find_tensor(g, "token_embd.weight");
-        // P3 dequantizes embedding rows for both types and P2 has MM kernels
-        // for both; LFM2.5-1.2B Q4_K_M ships a Q6_K token_embd with the output
-        // tensor tied to it, so Q4_K-only would reject the shipped quant.
-        const int et = embd >= 0 ? static_cast<int>(gguf_get_tensor_type(g, embd)) : -1;
-        ok = a == "lfm2" && (et == GGML_TYPE_Q4_K || et == GGML_TYPE_Q6_K);
-    }
-    gguf_free(g);
-    if (!ok && reason)
-        *reason = "model is not LFM2.5 with Q4_K/Q6_K embeddings";
-    return ok;
-}
-
-inline uint64_t pithos_fnv1a(const std::string& text) {
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (unsigned char c : text) {
-        h ^= c;
-        h *= 0x100000001b3ull;
-    }
-    return h;
-}
-
-} // namespace detail
 
 // Log the D3D12 counters accumulated by one generation phase. The backend
 // resets them on read, so the prefill call must happen before decode starts.
@@ -313,11 +221,6 @@ class LlamaSession final : public Session {
     // from ORT's whole-sequence penalty — see sampling.h.
     LlamaSamplerPtr m_sampler;
     SamplingConfig m_sampler_cfg;
-    // P4: the Pithos adapter samples through this same chain (no second
-    // sampler). The grammar sampler follows the same per-turn lifecycle.
-    LlamaSamplerPtr m_pithos_grammar;
-    std::string m_pithos_sample_sig;
-
     // #170a: the tokens whose KV is currently resident (prefilled + generated,
     // in position order). A full-prompt turn diffs its tokenization against
     // this and rewinds only the divergent tail (llama_memory_seq_rm) instead
@@ -1057,139 +960,6 @@ class LlamaSession final : public Session {
         return -n;
     }
 
-    // --- P4 hooks for the Pithos forward adapter --------------------------
-    // The forward has logits but no ggml context, so it borrows this session's
-    // tokenizer with the same special-token rules and its sampler chain.
-
-    bool pithos_tokenize(const std::string& prompt, bool add_special,
-                         std::vector<int32_t>* out) override {
-        if (!out)
-            return false;
-        const llama_vocab* vocab = llama_model_get_vocab(m_model.get());
-        int32_t n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                                   nullptr, 0, add_special, true);
-        if (n == INT32_MIN)
-            return false;
-        n = -n;
-        out->resize(static_cast<size_t>(n));
-        n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                           reinterpret_cast<llama_token*>(out->data()), n, add_special, true);
-        if (n < 0) {
-            out->clear();
-            return false;
-        }
-        out->resize(static_cast<size_t>(n));
-        return true;
-    }
-
-    int pithos_sample(const GenerateParams& gp, const float* logits, int n_vocab) override {
-        if (!logits || n_vocab <= 0)
-            return -1;
-        const llama_vocab* vocab = llama_model_get_vocab(m_model.get());
-        const SamplingConfig sc = gp.sampling();
-        // Greedy is a single first-wins argmax with a null accept callback. Skipping
-        // the 65,536-entry token_data array is bit-identical; a grammar needs the chain.
-        // Static so the knob is read once, not once per token.
-        static const bool greedy_fast = read_local_text("pithos-greedy-slow.txt").empty();
-        if (greedy_fast && sc.is_greedy() && gp.grammar.empty()) {
-            int best = 0;
-            for (int i = 1; i < n_vocab; ++i)
-                if (logits[i] > logits[best])
-                    best = i;
-            return best;
-        }
-        // One chain per sampling+grammar signature, rebuilt only on change.
-        std::string sig = std::to_string(sc.temperature) + "," + std::to_string(sc.top_p) + "," +
-                          std::to_string(sc.top_k) + "," + std::to_string(sc.repetition_penalty) +
-                          "," + std::to_string(sc.seed) + "|" + gp.grammar.gbnf + "|" +
-                          (gp.grammar.lazy ? "1" : "0") + "|";
-        for (const std::string& s : gp.grammar.trigger_patterns)
-            sig += s + ";";
-        for (int32_t t : gp.grammar.trigger_tokens)
-            sig += std::to_string(t) + ";";
-        if (sig != m_pithos_sample_sig) {
-            const llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
-            m_sampler.reset(llama_sampler_chain_init(sparams));
-            add_sampler_stages(m_sampler.get(), sc, vocab);
-            m_sampler_cfg = sc;
-            m_pithos_grammar.reset();
-            if (!gp.grammar.empty()) {
-                m_pithos_grammar.reset(make_grammar_sampler(vocab, gp.grammar));
-                if (!m_pithos_grammar ||
-                    (!gp.grammar.lazy && !prefill_grammar(m_pithos_grammar.get(), vocab,
-                                                          gp.grammar.generation_prompt))) {
-                    m_pithos_grammar.reset();
-                    m_pithos_sample_sig.clear();
-                    return -1;
-                }
-            }
-            m_pithos_sample_sig = sig;
-        }
-        std::vector<llama_token_data> cur(static_cast<size_t>(n_vocab));
-        auto fill = [&]() {
-            for (int i = 0; i < n_vocab; ++i)
-                cur[static_cast<size_t>(i)] = llama_token_data{i, logits[i], 0.0f};
-            return llama_token_data_array{cur.data(), cur.size(), -1, false};
-        };
-        llama_token_data_array all = fill();
-        llama_sampler_apply(m_sampler.get(), &all);
-        if (all.selected < 0 || all.selected >= static_cast<int32_t>(all.size))
-            return -1;
-        llama_token id = all.data[all.selected].id;
-        if (m_pithos_grammar) {
-            llama_token_data one_data{id, 1.0f, 0.0f};
-            llama_token_data_array one{&one_data, 1, -1, false};
-            llama_sampler_apply(m_pithos_grammar.get(), &one);
-            if (one.data[0].logit == -INFINITY) {
-                all = fill();
-                llama_sampler_apply(m_pithos_grammar.get(), &all);
-                llama_sampler_apply(m_sampler.get(), &all);
-                if (all.selected < 0 || all.selected >= static_cast<int32_t>(all.size))
-                    return -1;
-                id = all.data[all.selected].id;
-            }
-            llama_sampler_accept(m_pithos_grammar.get(), id);
-        }
-        llama_sampler_accept(m_sampler.get(), id);
-        return id;
-    }
-
-    bool pithos_detokenize(int32_t token, std::string* out) override {
-        if (!out)
-            return false;
-        const llama_vocab* vocab = llama_model_get_vocab(m_model.get());
-        char buf[256] = {};
-        int n = llama_token_to_piece(vocab, static_cast<llama_token>(token), buf, sizeof(buf) - 1,
-                                     0, false);
-        if (n < 0) {
-            // The piece is longer than the stack buffer: retry with its size.
-            std::string big(static_cast<size_t>(-n), '\0');
-            n = llama_token_to_piece(vocab, static_cast<llama_token>(token), big.data(),
-                                     static_cast<int>(big.size()), 0, false);
-            if (n <= 0) {
-                out->clear();
-                return true;
-            }
-            out->assign(big.data(), static_cast<size_t>(n));
-            return true;
-        }
-        // n == 0 is a special token with an empty piece (chat markers, BOS):
-        // a valid token, just not text. The old code failed the whole turn.
-        out->assign(buf, static_cast<size_t>(n));
-        return true;
-    }
-
-    std::string pithos_state_fingerprint() const override {
-        return state_fingerprint();
-    }
-    bool pithos_write_snapshot_manifest(const std::string& path, std::size_t bytes,
-                                        std::size_t tokens) override {
-        write_snapshot_manifest(path, bytes, tokens);
-        return true; // fail-soft by contract: the .blob is already committed
-    }
-    bool pithos_check_snapshot(const std::string& path) override {
-        return c6_snapshot_usable(path);
-    }
 
     EmbeddingResult embed(const EmbeddingParams& params) override {
         EmbeddingResult result;
@@ -1528,8 +1298,8 @@ class LlamaSession final : public Session {
         KvStore store{p.parent_path().string()};
         KvStore::Manifest m;
         m.key = id;
-        m.model_hash = detail::pithos_fnv1a(m_model_path);
-        m.fingerprint_hash = detail::pithos_fnv1a(state_fingerprint());
+        m.model_hash = detail::fnv1a_hash(m_model_path);
+        m.fingerprint_hash = detail::fnv1a_hash(state_fingerprint());
         m.state_bytes = n_state;
         m.n_tokens = n_tokens;
         if (!m_checkpoints.empty()) {
@@ -1801,72 +1571,6 @@ class LlamaSession final : public Session {
     }
 };
 
-// P4: the resident session when the opt-in Pithos forward is active. The ggml
-// load stays resident for admission, the chat template and embedding requests,
-// but generate() never builds a ggml graph. State files belong to the forward,
-// which owns the KV; a forward that cannot persist says so instead of handing
-// back a snapshot it cannot restore.
-class PithosSession final : public Session {
-  public:
-    PithosSession(std::unique_ptr<Session> base, std::unique_ptr<pithos::Forward> forward)
-        : m_base(std::move(base)), m_forward(std::move(forward)) {
-        set_pithos_backend(true, "pithos forward active");
-    }
-
-    InferenceResult generate(const GenerateParams& gp) override {
-        if (!gp.reset_kv && gp.reuse_kv && gp.expected_kv_epoch != 0 &&
-            gp.expected_kv_epoch != kv_epoch()) {
-            InferenceResult res;
-            res.retry_full_prompt = true;
-            res.error_msg = "the resident context changed since the last turn";
-            return res;
-        }
-        InferenceResult res = m_forward->generate(gp);
-        // Only a full-prompt turn replaces the resident KV (same rule as the
-        // ggml Session); a continuation keeps the epoch, so the hub's snapshot
-        // guard still means "this is the context I left".
-        // A failed forward resets the Pithos context, so the KV is no longer the
-        // one the caller left either; bump on failure as ggml's invalidate does.
-        if (!res.success || gp.reset_kv || !gp.reuse_kv)
-            touch_kv();
-        return res;
-    }
-
-    int count_tokens(const std::string& prompt) override {
-        return m_forward->count_tokens(prompt);
-    }
-    EmbeddingResult embed(const EmbeddingParams& params) override {
-        return m_base->embed(params);
-    }
-    int context_length() const override {
-        return m_base->context_length();
-    }
-    int batch_size() const override {
-        return m_base->batch_size();
-    }
-    int ubatch_size() const override {
-        return m_base->ubatch_size();
-    }
-    bool can_context_shift() const override {
-        return m_base->can_context_shift();
-    }
-    const void* resident_llama_model() const override {
-        return m_base->resident_llama_model();
-    }
-    bool save_state(const std::string& path, std::string* err, std::size_t max_bytes) override {
-        return m_forward->save_state(path, max_bytes, err);
-    }
-    bool load_state(const std::string& path, std::string* err) override {
-        const bool ok = m_forward->load_state(path, err);
-        if (ok)
-            touch_kv();
-        return ok;
-    }
-
-  private:
-    std::unique_ptr<Session> m_base;
-    std::unique_ptr<pithos::Forward> m_forward;
-};
 
 namespace detail {
 // Everything a GGUF load is decided from, built once for both the load and
@@ -1893,21 +1597,7 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
         return std::nullopt;
     }
     plan.mparams = llama_model_default_params();
-    // The console rejects a second D3D12 device while the base llama model owns
-    // one (Pithos init fails with DXGI_ERROR_DEVICE_RESET). When the Pithos
-    // forward is going to load, the base session is only the tokenizer/sampler,
-    // so keep its weights on the CPU and let Pithos own the GPU.
-    int base_layers = sp.n_gpu_layers;
-    {
-        const detail::PithosFlag flag = detail::pithos_flag();
-        std::string preason;
-        if ((flag.requested || sp.pithos_backend) &&
-            detail::pithos_model_supported(plan.path, &preason)) {
-            base_layers = 0;
-            log_output("[xllama] Session: Pithos forward enabled; base model on CPU\n");
-        }
-    }
-    plan.gpu_layers = apply_gguf_gpu_layers(base_layers, plan.mparams, plan.path);
+    plan.gpu_layers = apply_gguf_gpu_layers(sp.n_gpu_layers, plan.mparams, plan.path);
     plan.n_threads = sp.n_threads > 0 ? sp.n_threads : detect_threads_llama();
     // #570: the model's trained context bounds n_ctx; memory is the
     // admission's decision (admit_memory, below in create_llama).
@@ -2005,38 +1695,6 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         sp.prefix_snapshots, gpu_layers, abs_path, mparams,
         need ? &*need : nullptr);
 
-    // P4: one decision, at load time. The LocalState flag and an explicit
-    // SessionParams request are ORed; every other gate falls back to the ggml
-    // graph that was already built above (no reload, no partial state).
-    const PithosFlag flag = pithos_flag();
-    const bool want = flag.requested || sp.pithos_backend;
-    std::string reason;
-    bool use_pithos = false;
-    std::unique_ptr<pithos::Forward> forward;
-    if (!want) {
-        reason = flag.reason;
-    } else if (!pithos_model_supported(abs_path, &reason)) {
-        // reason set by the gate
-    } else {
-        forward = pithos::make_forward(session.get());
-        if (!forward) {
-            reason = "P3 forward not compiled (XLLAMA_USE_PITHOS off)";
-        } else if (!forward->load(abs_path, n_ctx, sp.n_batch, sp.n_ubatch, &reason)) {
-            forward.reset();
-            if (reason.empty())
-                reason = "P3 forward refused to load";
-        } else {
-            use_pithos = true;
-        }
-    }
-    if (use_pithos) {
-        log_output("[xllama] pithos_backend=on reason=" + reason + "\n");
-        return std::make_unique<PithosSession>(std::move(session), std::move(forward));
-    }
-    if (reason.empty())
-        reason = "ggml graph";
-    session->set_pithos_backend(false, reason);
-    log_output("[xllama] pithos_backend=off reason=" + reason + "\n");
     return session;
 }
 } // namespace detail
@@ -2054,18 +1712,6 @@ namespace {
 // Process-wide so an epoch is never reused by a later Session instance.
 std::atomic<uint64_t> g_next_kv_epoch{1};
 } // namespace
-
-#if !defined(XLLAMA_USE_PITHOS)
-namespace pithos {
-// P3 owns the real definition once its sources are linked in. Until then the
-// integration point exists, is compiled and always declines, so the ggml path
-// is the only reachable one and no call site has to change later.
-std::unique_ptr<Forward> make_forward(Session* base) {
-    (void)base;
-    return nullptr;
-}
-} // namespace pithos
-#endif
 
 Session::Session() : m_kv_epoch(g_next_kv_epoch.fetch_add(1, std::memory_order_relaxed)) {}
 

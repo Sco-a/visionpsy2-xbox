@@ -25,9 +25,7 @@ precedence, the TV screen's hierarchy/palette/log-follow behaviour, and the
 idea of one WinRT-free chat dispatcher shared by HTTP and the TV. The TV mark
 design is by the same author; this project keeps its own name and assets. The full
 MIT text is reproduced here because this attribution lives in the repository
-root; no **prebuilt** Pithos binary is shipped. Pithos source adapted into
-`src/bridge/pithos/` (P1/P2) and the bytecode generated from
-`shaders/pithos/*.hlsl` are covered by this same MIT notice.
+root; no **prebuilt** Pithos binary is shipped.
 
 Adapted (idea, not copied code): the in-process `server_local_chat` pattern
 becomes a local dispatcher over the existing `SessionHub`; the `PCache`
@@ -36,12 +34,6 @@ conversation cache maps onto `KvStore` + `prefix_snapshot`; `--api-key` becomes
 `ReasoningDecision`; the persistent-state UAV, causal gather and two-pass
 prefill idea informed the fused shortconv in the ggml/D3D12 path (C8), whose
 state layout stays ggml's `[canal][k]`.
-
-**Ported from Pithos under this MIT notice (P1/P2):** the D3D12 forward path
-and Q4_K/Q6_K kernels now live in `src/bridge/pithos/` as a parity backend,
-opt-in behind `LocalState\pithos-backend.flag`; the ggml `supports_op` path
-remains the default fallback. This supersedes the earlier note that said the
-Pithos D3D12 path and kernels were not copied.
 
 **Not copied:** Pithos's Winsock listener and blocking mutex, its permissive
 CORS, its audio/voice paths, its `pithos_main` process entry, and
