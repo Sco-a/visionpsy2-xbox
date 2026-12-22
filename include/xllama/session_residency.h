@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <type_traits>
 #include <optional>
 
 namespace xllama {

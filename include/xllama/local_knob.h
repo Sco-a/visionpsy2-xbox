@@ -24,6 +24,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <type_traits>
 #include <optional>
 #include <string>
 #include <string_view>

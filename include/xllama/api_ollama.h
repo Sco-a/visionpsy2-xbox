@@ -10,6 +10,7 @@
 #pragma once
 
 #include <chrono>
+#include <type_traits>
 #include <optional>
 #include <string>
 #include <string_view>
