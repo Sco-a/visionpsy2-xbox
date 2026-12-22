@@ -9,9 +9,10 @@ if(NOT CMAKE_CXX_COMPILER)
     set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
 endif()
 
-# Use libc++ with Clang to avoid GCC libstdc++ bugs entirely
-# Also force-include type_traits to work around GCC 13/14 libstdc++ bugs
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++ -include type_traits")
+# Force-include type_traits before any other headers to work around
+# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
+# This must be set before project() so it applies to all targets including llama.cpp subdirectory
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include type_traits")
 
 # Debug: show which compiler is being used
 message(STATUS "C compiler: ${CMAKE_C_COMPILER}")
@@ -173,9 +174,6 @@ target_compile_definitions(xllama PUBLIC
     XLLAMA_LINUX=1
     XLLAMA_USE_LLAMA=1
 )
-
-# Link with libc++ when using Clang
-target_link_libraries(xllama PRIVATE c++ c++abi)
 
 # ------------------------------------------------------------------
 # xllama-cli
