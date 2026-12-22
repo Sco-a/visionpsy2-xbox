@@ -152,7 +152,6 @@ int gguf_n_threads_knob() {
     return ::xllama::read_local_int("gguf_n_threads.txt", ::xllama::kGgufNThreadsKnobAbsent);
 }
 
-
 int kv_q8_knob() {
     // q8_0 SET_ROWS has no CPU implementation (ggml-cpu aborts on a quantized
     // destination), so the GPU KV ops must be on or the first decode dies.
@@ -282,7 +281,7 @@ void main_loop() {
     params.n_ubatch = bench_ubatch;   // #172: 0 = llama default (512)
     params.kv_q8 = bench_kvq8 != 0;   // #171: q8_0 KV + flash attention
     params.flash_attn = (bench_flash_attn == 0 || bench_flash_attn == 1) ? bench_flash_attn : -1;
-    params.n_gpu_layers = bench_gpu_layers;          // D2b: 0 = CPU
+    params.n_gpu_layers = bench_gpu_layers; // D2b: 0 = CPU
     params.greedy = bench_greedy;
     params.stop_sequences = fmt.stop_sequences; // clean stop for Gemma's <end_of_turn>
     params.run_index = bench_run_index;         // W1.1: echo into CSV (0 = single-run)

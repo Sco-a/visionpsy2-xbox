@@ -412,7 +412,7 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             // Completion means execution finished; the host must still check
             // every numerical CSV row / compare the fresh binary distributions.
             log_output("[autopilot] " + a.op + ": ui-process complete\n");
-                } else if (a.op == "mark") {
+        } else if (a.op == "mark") {
             if (!not_running())
                 throw std::runtime_error("action " + std::to_string(i) + " mark: busy");
             rendezvous(::xllama::wstring_to_utf8(a.label), a.timeout);
