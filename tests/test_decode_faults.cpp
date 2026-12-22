@@ -104,6 +104,7 @@ TEST_CASE("decode failure reaches the shared result from the decode call site") 
           std::pair{-3, DecodeTermination::BackendFailure}}) {
         CAPTURE(rc);
         script = Script{};
+        real_model = false;
         script.fail_call = 1; // the classic loop's only llama_decode call site
         script.rc = rc;
         DecodeLoopParams p;
@@ -128,6 +129,7 @@ TEST_CASE("decode failure reaches the shared result from the decode call site") 
 
 TEST_CASE("decode natural stops keep the classic path consistent") {
     script = Script{};
+    real_model = false;
     DecodeLoopParams p;
     p.n_predict = 3;
     std::vector<std::string> stops;
