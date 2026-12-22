@@ -1,4 +1,14 @@
 cmake_minimum_required(VERSION 3.22)
+
+# Force Clang to avoid GCC 13 libstdc++ internal symbol leak (__and_, etc.)
+# This must be set BEFORE project() so CMake uses the right compiler.
+if(NOT CMAKE_C_COMPILER)
+    set(CMAKE_C_COMPILER "clang" CACHE STRING "C compiler" FORCE)
+endif()
+if(NOT CMAKE_CXX_COMPILER)
+    set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
+endif()
+
 project(xllama LANGUAGES CXX C)
 
 # ------------------------------------------------------------------
