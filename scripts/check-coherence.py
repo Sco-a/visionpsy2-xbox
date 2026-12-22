@@ -251,7 +251,6 @@ def main() -> int:
     api_doc = (ROOT / "docs/api-endpoint.md").read_text(encoding="utf-8")
     for path in (
         "/v1/chat/completions",
-        "/v1/preferences",
         "/v1/models",
         "/api/tags",
         "/api/catalog",

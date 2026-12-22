@@ -16,7 +16,7 @@ namespace {
 constexpr std::array<const char*, 18> kOps = {
     "send",         "new_chat",       "load_chat",    "set_model", "set_api",
     "set_sampling",   "set_kv_reuse", "set_system_prompt",
-    "wait_idle",      "mark",         "show_pane",      "rate",
+    "wait_idle",      "mark",         "show_pane",
     "gpu_selftest", "dump_logits",    "quit"};
 
 // Panes show_pane can open. Each is a ContentDialog with an existing coroutine
@@ -60,7 +60,7 @@ bool validate_autopilot_script(const std::vector<AutopilotAction>& actions, bool
         }
 
         if (a.op == "send" || a.op == "load_chat" || a.op == "set_model" ||
-            a.op == "dump_logits" || a.op == "rate") {
+            a.op == "dump_logits") {
             // Every one of these carries its payload in the same slot, and an
             // empty one is never meaningful: an empty send generates from
             // nothing, an empty model name clears the selection, an empty chat

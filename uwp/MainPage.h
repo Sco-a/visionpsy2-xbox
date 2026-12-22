@@ -107,11 +107,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // stays for history load and feedback-driven edits.
     void FinalizeStreamedTurn(const std::string& output_text);
     void AddUserParagraph(std::wstring const& text);
-    void AppendFeedbackControls(winrt::Windows::UI::Xaml::Documents::Paragraph const& paragraph,
-                                size_t assistant_index);
-    bool SubmitFeedback(size_t assistant_index, const std::string& label,
-                        const std::string& preferred_assistant = {}, std::string* err = nullptr);
-    winrt::fire_and_forget ShowCorrectionDialog(size_t assistant_index);
+
     // Everything a turn needs to build its prompt: the whole conversation. The
     // worker decides what fits, once, with the tokenizer of the model that will
     // generate (xllama::fit_prompt); nothing here drops a turn. The estimates

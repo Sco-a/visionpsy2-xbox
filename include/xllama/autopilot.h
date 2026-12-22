@@ -20,9 +20,9 @@ namespace xllama {
 // WinRT-free so validation and tests need neither XAML nor a console.
 struct AutopilotAction {
     std::string op;   // send|new_chat|load_chat|set_model|set_api|set_sampling|
-                      // set_kv_reuse|set_system_prompt|wait_idle|mark|show_pane|rate|
+                      // set_kv_reuse|set_system_prompt|wait_idle|mark|show_pane|
                       // gpu_selftest|dump_logits|quit
-    std::wstring arg; // text / id / model or pane name / rate label
+    std::wstring arg; // text / id / model or pane name
     // The name the host waits for at a rendez-vous, kept in its own slot rather
     // than sharing `arg`. show_pane carries BOTH a pane name and a label, and
     // the parser's single payload slot fills from the first key it finds with

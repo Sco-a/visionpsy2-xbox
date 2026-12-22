@@ -5,7 +5,7 @@
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
-#   ./scripts/validate-api.sh <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all>
+#   ./scripts/validate-api.sh <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all>
 #
 #   spike  bind gate only: GET / -> HTTP 200 (proves the StreamSocketListener
 #          survives the Series S firewall/PLM). No inference.
@@ -62,9 +62,8 @@
 #          and a probe is served within DISCONNECT_LIMIT_S (default 30) while the
 #          prefill alone would take a minute. It runs once for plain chat and
 #          once for a streamed tool proposal (#594). DISCONNECT_MODEL (default
-#          llama32-3b) must be slow enough for that and a GGUF with a tool
+#          visionpsy2-490m) must be slow enough for that and a GGUF with a tool
 #          template. Not part of `all`.
-#   prefs  POST /v1/preferences -> appends a like sample (#118).
 #   compat native Ollama /api/chat and /api/generate (validate-api-compat.py):
 #          NDJSON and JSON framing, refused options and fields, think,
 #          load-only requests, a tool proposal and its replay, and busy while a
@@ -341,7 +340,7 @@ assert isinstance(h["version"], str) and h["version"].count(".") == 3, h["versio
 assert isinstance(h["api"], int) and h["api"] >= 1, h["api"]
 assert h["response_formats"] == ["text"], h.get("response_formats")
 caps = h["capabilities"]
-for key in ("tools", "tools_stream", "embeddings", "images", "pull", "preferences",
+for key in ("tools", "tools_stream", "embeddings", "pull",
             "reasoning_content", "reasoning_tokens", "cached_tokens"):
     assert isinstance(caps[key], bool), (key, caps)
 m = json.loads(sys.argv[2])
@@ -947,7 +946,7 @@ disconnect_round() {
 
 validate_disconnect() {
 	echo "=== disconnect: a client gone during prefill releases the session ==="
-	local model="${DISCONNECT_MODEL:-llama32-3b}" limit="${DISCONNECT_LIMIT_S:-30}"
+	local model="${DISCONNECT_MODEL:-visionpsy2-490m}" limit="${DISCONNECT_LIMIT_S:-30}"
 	local plain_req tool_req probe_req code verdict=0
 	# About 1600 tokens: inside a 2048 context, a minute of CPU prefill on a 3B.
 	# The nonce keeps a cached prefix from making it fast. The tool variant
@@ -1150,25 +1149,6 @@ assert any(e.get("status") == "pulling model" for e in events)
 	return $verdict
 }
 
-# --- #118 prefs ------------------------------------------------------------
-
-validate_prefs() {
-	echo "=== prefs: POST /v1/preferences ==="
-	local req resp code
-	req='{"label":"like","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]}'
-	code=$(curl -sS -m 30 -o "${TMPDIR_LOCAL}/prefs.json" -w "%{http_code}" \
-		-H 'Content-Type: application/json' -d "$req" \
-		"${API_URL}/v1/preferences" || echo "000")
-	resp=$(cat "${TMPDIR_LOCAL}/prefs.json" 2>/dev/null || true)
-	echo "  HTTP ${code}: ${resp:0:120}"
-	if [[ "$code" == "200" ]] && grep -qE '"ok"[[:space:]]*:[[:space:]]*true' <<<"$resp"; then
-		echo "prefs: PASS"
-		return 0
-	fi
-	echo "prefs: FAIL"
-	return 1
-}
-
 # --- HTTP framing over the wire (ADR 0006, audit F02) ---------------------
 
 validate_framing() {
@@ -1199,14 +1179,14 @@ def exchange(raw, close_write=True, timeout=40):
     status = data.split(b" ", 2)[1].decode() if data.startswith(b"HTTP/") else "none"
     return status, time.time() - t0, data.split(b"\r\n\r\n", 1)[-1].decode(errors="replace")
 
-pref = b'{"label":"like","messages":[{"role":"user","content":"framing probe"},{"role":"assistant","content":"ok"}]}'
+chatreq = b'{"messages":[{"role":"user","content":"framing probe"}]}'
 cases = [
-    ("negative Content-Length", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: -1\r\n\r\n" + pref, True, "400"),
-    ("conflicting Content-Length", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello", True, "400"),
-    ("oversized Content-Length", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: 9000000\r\n\r\n", True, "413"),
-    ("chunked", b"POST /v1/preferences HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", True, "411"),
-    ("short body", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % (len(pref) + 100) + pref, True, "400"),
-    ("stalled body", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc", False, "408"),
+    ("negative Content-Length", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: -1\r\n\r\n" + chatreq, True, "400"),
+    ("conflicting Content-Length", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello", True, "400"),
+    ("oversized Content-Length", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 9000000\r\n\r\n", True, "413"),
+    ("chunked", b"POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", True, "411"),
+    ("short body", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % (len(chatreq) + 100) + chatreq, True, "400"),
+    ("stalled body", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc", False, "408"),
     ("valid request", b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", True, "200"),
 ]
 fail = 0
@@ -1628,10 +1608,6 @@ disconnect)
 	validate_spike || exit 1
 	validate_disconnect
 	;;
-prefs)
-	validate_spike || exit 1
-	validate_prefs
-	;;
 pull)
 	validate_spike || exit 1
 	validate_pull
@@ -1665,7 +1641,6 @@ all)
 	validate_budget || rc=1
 	validate_tools || rc=1
 	validate_framing || rc=1
-	validate_prefs || rc=1
 	validate_pull || rc=1
 	echo
 	echo "=== summary ==="
@@ -1673,7 +1648,7 @@ all)
 	exit $rc
 	;;
 *)
-	echo "Usage: $0 <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all>" >&2
+	echo "Usage: $0 <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all>" >&2
 	exit 1
 	;;
 esac

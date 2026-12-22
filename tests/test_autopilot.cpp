@@ -46,7 +46,7 @@ AutopilotAction send(const wchar_t* text) {
 TEST_CASE("autopilot: the op table matches what the driver implements") {
     for (const char* name :
          {"send", "new_chat", "load_chat", "set_model", "set_api", "set_sampling",
-          "set_kv_reuse", "set_system_prompt", "wait_idle", "mark", "show_pane", "rate",
+          "set_kv_reuse", "set_system_prompt", "wait_idle", "mark", "show_pane",
           "gpu_selftest", "dump_logits", "quit"})
         CHECK(autopilot_op_known(name));
 
@@ -72,7 +72,7 @@ TEST_CASE("autopilot: an unknown op is caught before anything runs") {
 
 TEST_CASE("autopilot: payload-carrying ops reject an empty payload") {
     for (const char* name :
-         {"send", "load_chat", "set_model", "dump_logits", "rate"}) {
+         {"send", "load_chat", "set_model", "dump_logits"}) {
         CAPTURE(name);
         CHECK_FALSE(ok({op(name)}));
     }

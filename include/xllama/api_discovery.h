@@ -84,7 +84,6 @@ struct ApiCapabilities {
     bool embeddings = false;        // /api/embed, /api/embeddings, /v1/embeddings
     bool vision = false;            // image_url parts on /v1/chat/completions (mtmd)
     bool pull = false;              // /api/pull
-    bool preferences = false;       // /v1/preferences
     bool reasoning_content = false; // message.reasoning_content on chat replies
     bool reasoning_tokens = false;  // usage.completion_tokens_details.reasoning_tokens
     bool cached_tokens = false;     // usage.prompt_tokens_details.cached_tokens

@@ -259,11 +259,9 @@ bool ChatHistory::Save(const Conversation& conv) {
                                        : (msg.role == MessageRole::User) ? "user"
                                                                          : "assistant";
                 fprintf(f,
-                        "  {\"role\":\"%s\",\"content\":\"%s\",\"ts\":%lld,\"partial\":%s,"
-                        "\"feedback_label\":\"%s\"}%s\n",
+                        "  {\"role\":\"%s\",\"content\":\"%s\",\"ts\":%lld,\"partial\":%s}%s\n",
                         role_str, xllama::json_escape(msg.content).c_str(),
                         static_cast<long long>(msg.ts_unix), msg.partial ? "true" : "false",
-                        xllama::json_escape(msg.feedback_label).c_str(),
                         (i + 1 < conv.messages.size()) ? "," : "");
             }
             fputs("]}\n", f);
@@ -356,7 +354,6 @@ Conversation ChatHistory::Load(const std::string& id) const {
             if (!read_history_integer(item, "ts", msg.ts_unix))
                 return {};
             msg.partial = item.value("partial", false);
-            msg.feedback_label = item.value("feedback_label", std::string{});
             conv.messages.push_back(std::move(msg));
         }
         return conv;

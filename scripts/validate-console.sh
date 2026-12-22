@@ -919,7 +919,7 @@ PYROOM
 # --- settings ops (sampling / KV-reuse / system_prompt) ---------------------
 
 # The Settings dialog is unreachable in Dev Mode (no text input, #117), so the
-# only way to prove the preference writers work end-to-end is to drive them
+# only way to prove the settings writers work end-to-end is to drive them
 # through the autopilot and read back the persisted settings.json.
 validate_settings() {
 	echo "=== settings ops (sampling / kv_reuse / system_prompt) ==="
