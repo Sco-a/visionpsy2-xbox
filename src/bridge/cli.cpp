@@ -1,12 +1,12 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 
-#include <type_traits>
 #include <cstdint>
+#include <type_traits>
 
-#include "xllama/cli.h"
 #include "xllama/api_policy.h"   // validate_api_number
 #include "xllama/api_sampling.h" // find_api_sampling_field
+#include "xllama/cli.h"
 #include "xllama/local_knob.h"   // parse_knob_i64
 #include "xllama/session_spec.h" // kGgufNThreadsMax
 

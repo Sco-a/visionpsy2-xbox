@@ -1,11 +1,11 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 
-#include <type_traits>
 #include <cstdint>
+#include <type_traits>
 
-#include "xllama/inference.h"
 #include "xllama/chat_prompt.h"
+#include "xllama/inference.h"
 #include "xllama/logit_dump.h"
 #include "xllama/path_utils.h"
 #include "xllama/platform.h"

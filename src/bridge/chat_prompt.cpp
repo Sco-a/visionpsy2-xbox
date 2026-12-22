@@ -1,8 +1,8 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 
-#include <type_traits>
 #include <cstdint>
+#include <type_traits>
 
 #include "xllama/chat_prompt.h"
 

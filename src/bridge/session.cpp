@@ -4,10 +4,9 @@
 // ORT GenAI path (UWP): model + tokenizer loaded once, reused per generate().
 // llama.cpp path (Linux): model kept alive; context rebuilt per generate().
 
-#include <type_traits>
 #include <cstdint>
+#include <type_traits>
 
-#include "xllama/session.h"
 #include "xllama/chat_prompt.h"
 #include "xllama/context_shift.h"
 #include "xllama/inference_params.h"
@@ -18,6 +17,7 @@
 #include "xllama/prefix_snapshot.h"
 #include "xllama/prompt_budget.h"
 #include "xllama/routing_policy.h"
+#include "xllama/session.h"
 #include "xllama/session_hub.h"
 #include "xllama/utf8_utils.h"
 #include "xllama/vision_bridge.h"
