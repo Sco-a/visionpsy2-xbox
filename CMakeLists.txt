@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
-# Force Clang to avoid GCC 13 libstdc++ internal symbol leak (__and_, etc.)
-# This must be set BEFORE project() so CMake uses the right compiler.
+# Force Clang to avoid GCC 13/14 libstdc++ internal symbol leak (__and_, etc.)
+# Must be set BEFORE project() so CMake uses the right compiler.
 if(NOT CMAKE_C_COMPILER)
     set(CMAKE_C_COMPILER "clang" CACHE STRING "C compiler" FORCE)
 endif()
@@ -9,7 +9,15 @@ if(NOT CMAKE_CXX_COMPILER)
     set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
 endif()
 
+# Debug: show which compiler is being used
+message(STATUS "C compiler: ${CMAKE_C_COMPILER}")
+message(STATUS "CXX compiler: ${CMAKE_CXX_COMPILER}")
+
 project(xllama LANGUAGES CXX C)
+
+# Force -include type_traits for all C++ TUs in xllama target to work around
+# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
+target_compile_options(xllama PRIVATE $<$<CXX_LANGUAGE:1>:-include type_traits>)
 
 # ------------------------------------------------------------------
 # Options
@@ -145,11 +153,6 @@ if(XLLAMA_BUILD_PROBES)
 endif()
 
 target_compile_features(xllama PUBLIC cxx_std_17)
-
-# Workaround for GCC 13 libstdc++ internal symbol leak (__and_, etc.).
-# Force include type_traits at the start of every C++ TU to ensure std symbols
-# are properly declared before optional/utility are included.
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include type_traits")
 
 target_include_directories(xllama PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # The d3d12 ggml backend implements ggml-backend-impl.h, which ggml keeps internal.
