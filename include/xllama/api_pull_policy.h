@@ -45,8 +45,6 @@ inline bool api_pull_model_allowed(const PullModelDescriptor& model) {
         return false;
     if (model.kind != "gguf" && model.kind != "ort-genai")
         return false;
-    if (model.role == "diffusion" || model.role == "image")
-        return false;
     if (model.role == "embedding" && model.kind != "gguf")
         return false;
     if (!model.role.empty() && model.role != "coding" && model.role != "embedding")

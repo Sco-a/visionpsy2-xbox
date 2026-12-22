@@ -117,8 +117,33 @@ start_sampler() { # max PrivateWorkingSet (MB) of the app process -> $1
 		while true; do
 			mb=$(curl "${CURL_AUTH[@]}" --max-time "$SAMPLE_S" \
 				"${BASE_URL}/api/resourcemanager/processes" 2>/dev/null |
-				python3 -I "${REPO_ROOT}/scripts/console_taesd_result.py" private-ws \
-					--package-family "$PACKAGE_FAMILY") || true
+				python3 -I -c '
+import json, sys
+family = sys.argv[1]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+procs = (data.get("Processes") or []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+best = None
+for p in procs:
+    if not isinstance(p, dict):
+        continue
+    parts = str(p.get("PackageFullName", "")).rsplit("_", 4)
+    if len(parts) != 5 or f"{parts[0]}_{parts[4]}" != family:
+        continue
+    for k, v in p.items():
+        if str(k).lower() == "privateworkingset" and v not in (None, ""):
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                break
+            if n >= 0:
+                best = n // (1024 * 1024) if best is None else max(best, n // (1024 * 1024))
+            break
+if best is not None:
+    print(best)
+' "$PACKAGE_FAMILY") || true
 			if [[ "$mb" =~ ^[0-9]+$ ]]; then
 				prev=$(tr -d '[:space:]' <"$1")
 				if [[ -z "$prev" ]] || ((mb > prev)); then printf '%s\n' "$mb" >"$1"; fi

@@ -251,37 +251,6 @@ exit 0
         self.assertFalse(exists)
         self.assertNotIn(CID + '.json', files)
 
-    def test_common_exit_keeps_vae_restore_and_cleanup(self):
-        action = r'''
-VAE_RESTORE_PENDING=1
-VAE_CACHE="$TMPDIR_LOCAL/vae-cache"
-upload_file() { printf '%s\n' "$*" >"$REMOTE/vae-restored"; }
-exit 0
-'''
-        result, files, pending, _, _ = self.run_cleanup(action=action, with_exit=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(pending, '')
-        self.assertIn(b'full_vae.onnx', files['vae-restored'])
-        self.assertNotIn(CID + '.json', files)
-
-    def test_failed_vae_restore_retry_hint_mentions_provision(self):
-        action = r'''
-VAE_RESTORE_PENDING=1
-VAE_CACHE="$TMPDIR_LOCAL/vae-cache"
-mkdir -p "$VAE_CACHE"
-printf 'full' >"$VAE_CACHE/full_vae.onnx"
-upload_file() { return 1; }
-exit 0
-'''
-        result, files, pending, _, exists = self.run_cleanup(action=action, with_exit=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(pending, '')
-        self.assertTrue(exists)
-        self.assertIn('provision-models.sh sd-turbo-fp16', result.stderr)
-        self.assertIn('re-upload', result.stderr)
-        self.assertIn('full_vae.onnx', result.stderr)
-        self.assertNotIn(CID + '.json', files)
-
     def test_successful_cleanup_retry_removes_original_recovery_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

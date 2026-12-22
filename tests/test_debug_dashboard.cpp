@@ -212,10 +212,6 @@ TEST_CASE("debug dashboard admission uses existing busy signals only") {
     gui.gui_generating = true;
     CHECK(compose_debug_dashboard(gui).admission.value == DebugAdmissionState::Busy);
 
-    DebugDashboardInputs diffuse;
-    diffuse.gui_diffusing = true;
-    CHECK(compose_debug_dashboard(diffuse).admission.value == DebugAdmissionState::Busy);
-
     ApiActivity activity;
     auto ticket = activity.begin("chat");
     DebugDashboardInputs api;

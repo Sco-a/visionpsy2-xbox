@@ -79,8 +79,8 @@
 #
 # Requires: an installed xllama build with the endpoint, a chat model already in
 # LocalState (set MODEL, or seed LocalState\model.txt), and XBOX_IP/USER/PASS.
-# The app must NOT be running a headless flag (bench/diffuse) — those exit the
-# process and never bind the socket.
+# The app must NOT be running a headless flag (bench) — it exits the
+# process and never binds the socket.
 
 set -euo pipefail
 
@@ -98,7 +98,7 @@ DEPLOY="${SCRIPT_DIR}/deploy.sh"
 BASE_URL="https://${XBOX_IP}:11443"
 
 PORT="${API_PORT:-11434}"
-MODEL="${MODEL:-lfm25-350m}"
+MODEL="${MODEL:-visionpsy2-490m}"
 API_URL="http://${XBOX_IP}:${PORT}"
 
 CSRF_TOKEN=$(curl "${CURL_AUTH[@]}" "${BASE_URL}/" -o /dev/null -D - 2>/dev/null |
@@ -275,7 +275,7 @@ start_endpoint() {
 	printf '%s' "$MODEL" >"${TMPDIR_LOCAL}/model.txt"
 	[[ "$PORT" != "11434" ]] && printf '%s' "$PORT" >"${TMPDIR_LOCAL}/api-port.txt"
 	delete_file "bench.flag" # a stale headless flag would exit before binding
-	delete_file "diffuse.flag"
+
 	upload_file "${TMPDIR_LOCAL}/api.flag"
 	upload_file "${TMPDIR_LOCAL}/model.txt"
 	[[ "$PORT" != "11434" ]] && upload_file "${TMPDIR_LOCAL}/api-port.txt"
@@ -353,7 +353,7 @@ for entry in m["data"]:
         assert isinstance(entry["capabilities"][key], bool), entry
     if caps.get("reasoning_control"):
         assert isinstance(entry["capabilities"]["reasoning_control"], bool), entry
-    chat = entry["role"] != "embedding" and entry.get("kind") != "diffusion"
+    chat = entry["role"] != "embedding"
     if caps.get("model_sampling") and chat:
         s = entry["sampling"]
         for key in ("temperature", "top_p", "top_k", "repetition_penalty"):
@@ -633,7 +633,7 @@ sys.exit(0 if json.load(sys.stdin)["capabilities"].get("reasoning_control") else
 import json, sys
 wanted = sys.argv[1]
 chat = [e for e in json.load(sys.stdin)["data"]
-        if e["role"] != "embedding" and e.get("kind") != "diffusion"]
+        if e["role"] != "embedding"]
 on = [e["id"] for e in chat if e["capabilities"].get("reasoning_control")]
 if wanted:
     on = [i for i in on if i == wanted] or ["missing:" + wanted]
@@ -1087,7 +1087,7 @@ validate_embed() {
 # --- Ollama model pull -----------------------------------------------------
 
 validate_pull() {
-	local pull_model="${PULL_MODEL:-lfm25-350m}" pull_kind="${PULL_MODEL_KIND:-chat}"
+	local pull_model="${PULL_MODEL:-visionpsy2-490m}" pull_kind="${PULL_MODEL_KIND:-chat}"
 	local req code verdict=0
 	echo "=== pull: /api/pull (${pull_model}) ==="
 	req=$(python3 -c 'import json,sys; print(json.dumps({"model":sys.argv[1]}))' "$pull_model")

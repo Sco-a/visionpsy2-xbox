@@ -20,8 +20,6 @@ xllama::AppSettings MainPageController::CurrentSettings() const {
     s.model = ::xllama::wstring_to_utf8(std::wstring(m_model_filename));
     s.kv_reuse = m_kv_reuse;
     s.debug_dashboard = m_debug_dashboard;
-    s.routing = m_routing;
-    s.gpu_model = m_gpu_model;
     s.sampling = m_sampling;
     s.n_predict = m_n_predict;
     return s;
@@ -40,8 +38,6 @@ void MainPageController::LoadSettings() {
             m_model_filename = ::xllama::utf8_to_wstring(s.model);
         m_kv_reuse = s.kv_reuse;
         m_debug_dashboard = s.debug_dashboard;
-        m_routing = s.routing;
-        m_gpu_model = s.gpu_model;
         m_sampling = s.sampling;
         m_n_predict = s.n_predict;
     }
@@ -89,8 +85,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     std::vector<std::wstring> model_lora_status; // read-only adapter status per entry
     int model_sel = 0;
     for (auto const& e : manifest) {
-        if (e.kind == L"diffusion")
-            continue; // image models belong to the Image dialog, not the chat picker
         if (::xllama::role_is_embedding(::xllama::wstring_to_utf8(e.role)))
             continue; // embedding models are LAN-API only; not for chat
         modelBox.Items().Append(winrt::box_value(winrt::hstring(e.display)));
@@ -243,16 +237,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     debugToggle.OffContent(winrt::box_value(L"Off"));
     debugToggle.IsOn(m_debug_dashboard);
 
-    // --- EP routing ComboBox (experimental; needs the DML fp16 model on device) ---
-    winrt::Windows::UI::Xaml::Controls::ComboBox routingBox;
-    routingBox.Header(winrt::box_value(L"EP routing (per conversation)"));
-    routingBox.FontSize(16);
-    routingBox.HorizontalAlignment(HorizontalAlignment::Stretch);
-    routingBox.Items().Append(winrt::box_value(L"CPU only (default)"));
-    routingBox.Items().Append(winrt::box_value(L"GPU only (DML)"));
-    routingBox.Items().Append(winrt::box_value(L"Auto (long prompts → GPU)"));
-    routingBox.SelectedIndex(m_routing >= 0 && m_routing <= 2 ? m_routing : 0);
-
     #ifndef XLLAMA_STORE_SKU
     const bool api_enabled = std::filesystem::exists(local_wpath(L"api.flag"));
     // The port the server binds (api-server.h), not the raw file text.
@@ -303,16 +287,10 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     }
     #endif // !XLLAMA_STORE_SKU
 
-    // GGUF models run stateless on CPU-only llama.cpp: KV-reuse and EP routing do
-    // not apply, so grey them out whenever a GGUF entry is selected (and restore
-    // them for ORT entries). Wired live on the model ComboBox.
-    auto sync_backend_toggles = [kvToggle, routingBox, loraStatus, model_is_gguf,
-                                 model_lora_status](int idx) {
-        bool gguf = idx >= 0 && idx < (int)model_is_gguf.size() && model_is_gguf[idx];
-        // KV reuse works on GGUF now (persistent llama_context); only EP routing
-        // stays ORT-only (the llama.cpp UWP build is CPU-only).
+    // KV reuse works on every catalogue model (persistent llama_context).
+    // Wired live on the model ComboBox.
+    auto sync_backend_toggles = [kvToggle, loraStatus, model_lora_status](int idx) {
         kvToggle.IsEnabled(true);
-        routingBox.IsEnabled(!gguf);
         if (idx >= 0 && idx < static_cast<int>(model_lora_status.size()))
             loraStatus.Text(model_lora_status[static_cast<size_t>(idx)]);
     };
@@ -410,13 +388,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
         }
     }
     #endif
-    int ri = routingBox.SelectedIndex();
-    self->m_routing = (ri >= ::xllama::settings_limits::kRoutingMin &&
-                       ri <= ::xllama::settings_limits::kRoutingMax)
-                          ? ri
-                          : 0;
-    // Routing is per-conversation: a change applies from the next new/loaded chat
-    // (m_active_model stays fixed for the conversation in progress).
     self->SaveSettings();
     #ifndef XLLAMA_STORE_SKU
     self->ApplyApiSettings(apiToggle.IsOn(), selected_api_port);

@@ -56,57 +56,6 @@ def main() -> int:
         for n, e in cat.items()
     }
 
-    # Re-hosted models-v1 builds must ship a pinned licence file (LFM pattern).
-    # sha256 must equal the exact bytes committed under LICENSES/.
-    license_dir = ROOT / "LICENSES"
-    license_by_sha = {}
-    if license_dir.is_dir():
-        for p in license_dir.iterdir():
-            if p.is_file() and p.name != "SOURCES.md":
-                license_by_sha[hashlib.sha256(p.read_bytes()).hexdigest()] = p.name
-    models_v1 = "https://github.com/gianlucamazza/xllama/releases/download/models-v1"
-    hosted = [n for n, e in cat.items() if e.get("hf_base_url") == models_v1]
-    expect_hosted = {
-        "smollm2-360m-cpu-int4",
-        "smollm2-360m-dml-fp16-v2",
-        "smollm2-1.7b-cpu-int4",
-        "qwen35-0.8b",
-        "sd-turbo-fp16",
-    }
-    if set(hosted) != expect_hosted:
-        err(f"models-v1 catalogue set {sorted(hosted)} != {sorted(expect_hosted)}")
-    for name in hosted:
-        file_list = cat[name].get("files", [])
-        files = {f.get("filename"): f for f in file_list}
-        lic = files.get("LICENSE")
-        if not lic:
-            err(f"manifest {name} missing LICENSE files[] entry")
-            continue
-        if not file_list or file_list[0].get("filename") != "LICENSE":
-            err(f"manifest {name} LICENSE must be first in files[]")
-        if (lic.get("role") or "") != "licence":
-            err(f"manifest {name} LICENSE files[].role must be licence")
-        sha = lic.get("sha256") or ""
-        if sha not in license_by_sha:
-            err(f"manifest {name} LICENSE sha256 not in LICENSES/")
-        remote = lic.get("remote") or lic.get("filename")
-        if remote == "LICENSE":
-            err(f"manifest {name} LICENSE remote must be a unique models-v1 asset")
-        notice = files.get("NOTICE")
-        if not notice:
-            err(f"manifest {name} missing NOTICE files[] entry")
-        elif (notice.get("sha256") or "") not in license_by_sha:
-            err(f"manifest {name} NOTICE sha256 not in LICENSES/")
-        elif len(file_list) < 2 or file_list[1].get("filename") != "NOTICE":
-            err(f"manifest {name} NOTICE must follow LICENSE in files[]")
-        elif (notice.get("role") or "") != "notice":
-            err(f"manifest {name} NOTICE files[].role must be notice")
-        else:
-            remote_n = notice.get("remote") or notice.get("filename")
-            if remote_n == "NOTICE":
-                err(f"manifest {name} NOTICE remote must be a unique models-v1 asset")
-    if hosted and license_by_sha:
-        good("models-v1 licence files pinned to LICENSES/")
 
     # Every LICENSE / NOTICE pin must declare files[].role so verification is
     # data-driven (#370). Other filenames may omit role (documented default).
@@ -167,23 +116,6 @@ def main() -> int:
         good(f"ORT-only default={m2.group(1)}")
 
     mh = (ROOT / "uwp/MainPage.h").read_text(encoding="utf-8")
-    mg = re.search(r'm_gpu_model\{"([^"]+)"\}', mh)
-    if mg:
-        if mg.group(1) not in cat:
-            err(f"m_gpu_model {mg.group(1)} not in manifest")
-        else:
-            good(f"m_gpu_model={mg.group(1)}")
-
-    rp = (ROOT / "include/xllama/routing_policy.h").read_text(encoding="utf-8")
-    if 'gpu_model == "smollm2-360m-dml-fp16-v2"' not in rp:
-        err("dml_text_model_ok must allow only -v2")
-    else:
-        good("dml allowlist = smollm2-360m-dml-fp16-v2")
-    mth = re.search(r"token_threshold\s*=\s*(\d+)", rp)
-    if not mth or int(mth.group(1)) != 1550:
-        err(f"token_threshold expected 1550, got {mth.group(1) if mth else None}")
-    else:
-        good("token_threshold=1550")
 
     # --- pins ---
     pins = dict(
@@ -320,7 +252,6 @@ def main() -> int:
     for path in (
         "/v1/chat/completions",
         "/v1/preferences",
-        "/v1/images/generations",
         "/v1/models",
         "/api/tags",
         "/api/catalog",
@@ -474,7 +405,7 @@ def main() -> int:
             "console-validation-runbook.md: the sentence introducing the gate list moved"
         )
     section_text = section.group(1) if section else ""
-    # `gguf` is written "GGUF chat" and `taesd` "TAESD", so match case-insensitively
+    # `gguf` is written "GGUF chat", so match case-insensitively
     # on the bolded lead word rather than requiring the shell identifier verbatim.
     documented = {
         m.lower() for m in re.findall(r"^- \*\*([A-Za-z]+)", section_text, re.M)
@@ -687,7 +618,7 @@ def main() -> int:
     # policy fields that change behaviour (role, n_ctx).
     if mm_path.exists():
         mm_text = mm_path.read_text(encoding="utf-8")
-        text_models = {n: e for n, e in cat.items() if e.get("kind") != "diffusion"}
+        text_models = dict(cat)
         # Rows mentioning each id, so the field checks look only where the id is.
         rows_for: dict[str, list[str]] = {n: [] for n in text_models}
         for line in mm_text.splitlines():
@@ -800,44 +731,11 @@ def main() -> int:
             tsv_sizes[_f[0]] = int(_f[2])
     for name, claimed_mb in [
         ("visionpsy2-490m", 244),
-        ("ministral-3-3b-reasoning-2512-q4km", 2146),
-        ("lfm25-350m", 219),
-        ("lfm25-1.2b-instruct", 696),
-        ("qwen35-0.8b", 533),
     ]:
         actual = tsv_sizes[name] / 1e6
         if abs(actual - claimed_mb) > 1.0:
             err(f"models.tsv {name}={actual:.1f} MB vs claimed ~{claimed_mb}")
 
-    # --- evidence files ---
-    h9: dict[str, list[bool]] = defaultdict(list)
-    # 2026-09-30 (#243): the canonical H9 source is the full re-run with the
-    # corrected grounded_qa scorer; phase7-h9.jsonl stays as raw history.
-    with (ROOT / "bench/results/2026-09-30-h9-rescore.jsonl").open(encoding="utf-8") as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            h9[row["model"]].append(bool(row["pass"]))
-    expect_h9 = {
-        "lfm25-1.2b-instruct": (6, 8),
-        "lfm2-2.6b": (7, 8),
-        "lfm25-350m": (4, 8),
-        "llama32-3b": (5, 8),
-        "gemma4-e2b": (6, 8),
-        # Phase 16 (2026-08-10): measured into bench/results/phase7-h9.jsonl,
-        # which is the canonical combined source this check reads.
-        "lfm25-230m": (1, 8),
-        "lfm25-230m-qad": (1, 8),
-        "gemma3-270m": (3, 8),
-        # 2026-09-30 catalogue gates (#268): phi4-mini T3 H9.
-        "phi4-mini": (6, 8),
-    }
-    for model, (a, b) in expect_h9.items():
-        s, n = sum(h9[model]), len(h9[model])
-        if (s, n) != (a, b):
-            err(f"H9 {model}={s}/{n} expected {a}/{b}")
-    good("H9 scores match docs")
 
     # #597: standard benchmarks are informational. H9 stays the quality source
     # and the published section says so; generate-benchmark-summary.py --check

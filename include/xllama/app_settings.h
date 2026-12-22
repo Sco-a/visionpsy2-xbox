@@ -45,8 +45,6 @@ inline constexpr int kTopKMin = 1;
 inline constexpr int kTopKMax = 200;
 inline constexpr int kNPredictMin = 16;
 inline constexpr int kNPredictMax = 2048;
-inline constexpr int kRoutingMin = 0; // RoutingMode::CpuOnly
-inline constexpr int kRoutingMax = 2; // RoutingMode::Auto
 // C4: context/batch are choices, not ranges. 0 means "auto" (the backend picks
 // from the flash-attention state); anything else must be one of these values.
 inline constexpr int kNCtxMin = 2048;
@@ -63,7 +61,6 @@ inline constexpr int kBatchChoices[] = {64, 128, 256, 512};
 } // namespace settings_limits
 
 inline constexpr int kDefaultNPredict = 512;
-inline constexpr const char kDefaultGpuModel[] = "";
 inline constexpr const char kSettingsFileName[] = "settings.json";
 // Written as "schema"; 2 = sampling holds only the user's own values,
 // 3 = adds the context (n_ctx/n_batch/n_ubatch) object.
@@ -74,8 +71,6 @@ struct AppSettings {
     std::string model; // UTF-8 catalogue id; empty = not chosen (caller falls back)
     bool kv_reuse = true;
     bool debug_dashboard = false;
-    int routing = 0; // RoutingMode as int
-    std::string gpu_model = kDefaultGpuModel;
     SamplingOverrides sampling; // the user's own values; unset = the model's
     int n_predict = kDefaultNPredict;
     // C4: stored under settings.json "context"; 0 = auto (backend decides from

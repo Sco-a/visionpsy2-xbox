@@ -102,12 +102,12 @@ echo "  model  : $MODEL"
 echo "  prompt : ${PROMPT:0:60}"
 
 # Seed config + trigger the headless dump. Clear stale flags/markers first so a
-# leftover bench/diffuse flag can't preempt logits.flag, and the poll can't read
+# leftover bench flag can't preempt logits.flag, and the poll can't read
 # a previous run's marker.
 printf '%s' "$PROMPT" >"${TMPDIR_LOCAL}/prompt.txt"
 printf '%s' "$MODEL" >"${TMPDIR_LOCAL}/model.txt"
 printf 'go' >"${TMPDIR_LOCAL}/logits.flag"
-for f in bench.flag diffuse.flag api.flag logits.done logits.bin logits.bin.json; do
+for f in bench.flag api.flag logits.done logits.bin logits.bin.json; do
 	delete_file "$f"
 done
 upload_file "${TMPDIR_LOCAL}/prompt.txt"

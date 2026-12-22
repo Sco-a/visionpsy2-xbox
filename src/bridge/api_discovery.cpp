@@ -82,7 +82,6 @@ std::string health_json(const std::string& version, const ApiCapabilities& caps,
     out += "\"tools\":" + std::string(boolean(caps.tools));
     out += ",\"tools_stream\":" + std::string(boolean(caps.tools_stream));
     out += ",\"embeddings\":" + std::string(boolean(caps.embeddings));
-    out += ",\"images\":" + std::string(boolean(caps.images));
     out += ",\"vision\":" + std::string(boolean(caps.vision));
     out += ",\"pull\":" + std::string(boolean(caps.pull));
     out += ",\"preferences\":" + std::string(boolean(caps.preferences));

@@ -15,13 +15,13 @@ namespace {
 // belong together; check-coherence.py asserts the documentation side.
 constexpr std::array<const char*, 18> kOps = {
     "send",         "new_chat",       "load_chat",    "set_model", "set_api",
-    "set_routing",  "set_sampling",   "set_kv_reuse", "set_taesd", "set_system_prompt",
-    "wait_idle",    "generate_image", "mark",         "show_pane", "rate",
+    "set_sampling",   "set_kv_reuse", "set_system_prompt",
+    "wait_idle",      "mark",         "show_pane",      "rate",
     "gpu_selftest", "dump_logits",    "quit"};
 
 // Panes show_pane can open. Each is a ContentDialog with an existing coroutine
 // behind it; the op reuses those rather than rebuilding any UI.
-constexpr std::array<const char*, 3> kPanes = {"settings", "history", "image"};
+constexpr std::array<const char*, 2> kPanes = {"settings", "history"};
 
 // The pane name is an ASCII keyword, so a byte-wise narrowing is enough and
 // keeps this header-free of platform string helpers.
@@ -60,7 +60,7 @@ bool validate_autopilot_script(const std::vector<AutopilotAction>& actions, bool
         }
 
         if (a.op == "send" || a.op == "load_chat" || a.op == "set_model" ||
-            a.op == "generate_image" || a.op == "dump_logits" || a.op == "rate") {
+            a.op == "dump_logits" || a.op == "rate") {
             // Every one of these carries its payload in the same slot, and an
             // empty one is never meaningful: an empty send generates from
             // nothing, an empty model name clears the selection, an empty chat
@@ -83,14 +83,9 @@ bool validate_autopilot_script(const std::vector<AutopilotAction>& actions, bool
             const std::string pane = wide_to_narrow_ascii(a.arg);
             if (std::find_if(kPanes.begin(), kPanes.end(),
                              [&](const char* k) { return pane == k; }) == kPanes.end()) {
-                err = where(i, a.op) + "'name' must be one of settings|history|image";
+                err = where(i, a.op) + "'name' must be one of settings|history";
                 return false;
             }
-        }
-
-        if (a.op == "set_routing" && (a.routing < 0 || a.routing > 2)) {
-            err = where(i, a.op) + "'routing' must be 0..2";
-            return false;
         }
 
         if (a.op == "set_sampling") {
@@ -112,7 +107,7 @@ bool validate_autopilot_script(const std::vector<AutopilotAction>& actions, bool
 
         // 'enabled' defaulting to false would make a missing key mean "disable",
         // so an op that silently did nothing would still be reported as applied.
-        if ((a.op == "set_kv_reuse" || a.op == "set_taesd") && !a.has_enabled) {
+        if (a.op == "set_kv_reuse" && !a.has_enabled) {
             err = where(i, a.op) + "'enabled' is required";
             return false;
         }
@@ -126,11 +121,6 @@ bool validate_autopilot_script(const std::vector<AutopilotAction>& actions, bool
 
         if (a.op == "set_api" && store_sku) {
             err = where(i, a.op) + "LAN API not available in Store SKU";
-            return false;
-        }
-
-        if (a.op == "generate_image" && a.steps < 1) {
-            err = where(i, a.op) + "'steps' must be >= 1";
             return false;
         }
 

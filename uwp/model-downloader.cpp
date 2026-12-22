@@ -966,7 +966,7 @@ bool dir_has_ort_or_gguf(const std::filesystem::path& dir) {
 }
 
 // Directory-relative paths of every regular file under `dir` (recursive, so
-// diffusion subdir files like unet/model.onnx are seen). The .complete marker is
+// subdir files like mmproj/*.gguf are seen). The .complete marker is
 // bookkeeping, not a model file — omit it. Empty if the dir is absent.
 std::vector<std::wstring> list_relative_files(const std::filesystem::path& dir) {
     std::vector<std::wstring> out;
@@ -1132,8 +1132,8 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     // merged PER ENTRY: a same-name entry replaces the bundled one, a new name
     // is appended. The override no longer hides bundled entries it does not
     // mention — a stale override used to shadow the whole catalogue (found
-    // 2026-07-10: an Exp-2-era single-entry override made sd-turbo-fp16 and
-    // the GGUF entries invisible after the catalogue grew).
+    // 2026-07-10: a single-entry override made the other catalogue entries
+    // invisible after the catalogue grew).
     std::vector<ManifestEntry> override_entries;
     if (include_local_override) {
         auto local = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();

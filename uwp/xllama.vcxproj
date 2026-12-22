@@ -411,7 +411,7 @@
     <ClCompile Include="..\src\bridge\vision_session.cpp" />
     <ClCompile Include="inference-bridge.cpp" />
     <ClCompile Include="native_capture.cpp" />
-    <ClCompile Include="diffuse.cpp" />
+
   </ItemGroup>
 
   <!-- xllama UWP app -->
@@ -425,7 +425,7 @@
     <ClCompile Include="mainpage-autopilot.cpp" />
     <ClCompile Include="mainpage-debug.cpp" />
     <ClCompile Include="mainpage-history.cpp" />
-    <ClCompile Include="mainpage-image.cpp" />
+
     <ClCompile Include="mainpage-inference.cpp" />
     <ClCompile Include="mainpage-model.cpp" />
     <ClCompile Include="mainpage-settings.cpp" />

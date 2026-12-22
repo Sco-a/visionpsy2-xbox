@@ -2932,23 +2932,6 @@ std::string handle_preferences(const std::string& body, const char*& status) {
     return winrt::to_string(ok.Stringify());
 }
 
-// POST /v1/images/generations — image generation is not part of this fork
-// (no diffusion backend, no image model in the catalogue): validate the
-// shape, then fail 501 without writing knobs or releasing the resident model.
-std::string handle_images_locked(const std::string& body, const char*& status) {
-    JsonObject root{nullptr};
-    if (!JsonObject::TryParse(winrt::to_hstring(body), root) || root == nullptr) {
-        status = "400 Bad Request";
-        return error_json("invalid JSON body");
-    }
-    if (winrt::to_string(root.GetNamedString(L"prompt", L"")).empty()) {
-        status = "400 Bad Request";
-        return error_json("missing 'prompt'");
-    }
-    status = "501 Not Implemented";
-    return error_json("image generation is not available in this build");
-}
-
 bool same_pull_manifest_entry(const ::xllama::ManifestEntry& a, const ::xllama::ManifestEntry& b) {
     if (a.name != b.name || a.kind != b.kind || a.role != b.role ||
         a.hf_base_url != b.hf_base_url || a.n_ctx != b.n_ctx || a.files.size() != b.files.size())
@@ -3616,47 +3599,6 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
                 status = failure.status;
                 json = error_json(failure.message);
             }
-            write_response(socket, status, json);
-            return;
-        }
-
-        // #118: image generation — shares compute admission and the hub slot.
-        if (req.method == "POST" && req.path == "/v1/images/generations") {
-            auto compute_permit = acquire_compute_job_or_busy();
-            if (!compute_permit) {
-                activity().busy();
-                write_response(socket, ::xllama::kApiBusyStatus, error_json("busy"));
-                return;
-            }
-            std::unique_lock<std::mutex> lk = acquire_hub_or_busy();
-            if (!lk.owns_lock()) {
-                activity().busy();
-                write_response(socket, ::xllama::kApiBusyStatus, error_json("busy"));
-                return;
-            }
-            bool active = false;
-            {
-                std::lock_guard<std::mutex> state_lock(g_state_mtx);
-                active = g_status.state == ServerState::Running && generation == g_generation;
-            }
-            if (!active) {
-                write_response(socket, "503 Service Unavailable", error_json("server stopped"));
-                return;
-            }
-            auto ticket = activity().begin("images");
-            const char* status = "200 OK";
-            std::string json;
-            try {
-                json = handle_images_locked(req.body, status);
-            } catch (...) {
-                const ::xllama::ApiFailureReply failure = reply_for_current_exception(
-                    "images", "malformed request body", "image generation failed");
-                status = failure.status;
-                json = error_json(failure.message);
-            }
-            // Record before writing: a client that disconnects makes
-            // write_response throw, and the request was still served.
-            record_outcome(ticket, status, json);
             write_response(socket, status, json);
             return;
         }

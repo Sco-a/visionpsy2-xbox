@@ -13,7 +13,6 @@ using nlohmann::json;
 TEST_CASE("health_json keeps the original fields first and adds version, api, capabilities") {
     xllama::ApiCapabilities caps;
     caps.tools = true;
-    caps.images = false;
     caps.vision = true;
     const std::string body = xllama::health_json("1.8.1.1805", caps, "d812350");
     CHECK(body.rfind("{\"status\":\"ok\",\"service\":\"xllama\",", 0) == 0);
@@ -21,7 +20,6 @@ TEST_CASE("health_json keeps the original fields first and adds version, api, ca
     CHECK(j["version"] == "1.8.1.1805");
     CHECK(j["api"] == xllama::kApiContractVersion);
     CHECK(j["capabilities"]["tools"] == true);
-    CHECK(j["capabilities"]["images"] == false);
     CHECK(j["capabilities"]["vision"] == true);
     CHECK(j["capabilities"]["reasoning_content"] == false);
     CHECK(j["capabilities"]["reasoning_tokens"] == false);
@@ -61,9 +59,6 @@ TEST_CASE("build_api_capabilities follows the compiled backends") {
 #ifdef XLLAMA_USE_LLAMA
     CHECK(caps.tools);
     CHECK(caps.embeddings);
-#endif
-#ifndef XLLAMA_USE_ORT
-    CHECK_FALSE(caps.images);
 #endif
 #ifndef XLLAMA_USE_MTMD
     CHECK_FALSE(caps.vision);

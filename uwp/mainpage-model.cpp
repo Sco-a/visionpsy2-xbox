@@ -121,41 +121,8 @@ bool MainPageController::SelectModel(const std::wstring& name) {
 
 // ---------------------------------------------------------------------------
 // Model provisioning — catalogue / USB / bundled. EnsureModelAsync loads the
-// selected chat model; EnsureGpuModelIfNeeded queues gpu_model when routing≠0.
+// selected chat model.
 // ---------------------------------------------------------------------------
-
-void MainPageController::EnsureGpuModelIfNeeded() {
-    // #91/#95: if the configured gpu_model is not a parity-validated DML text
-    // asset, routing can never pick it — don't background-download 725 MB that
-    // cannot be used.
-    if (!::xllama::dml_text_model_ok(m_gpu_model))
-        return;
-    if (m_routing == 0)
-        return;
-    const std::wstring gpu = ::xllama::utf8_to_wstring(m_gpu_model);
-    // Expected-aware so a stale-quant GPU model is upgraded like the chat model
-    // (EnsureModelNamedAsync would otherwise be short-circuited here). Empty
-    // expected → loose fallback. Names alone are not enough: a LocalState
-    // GPU dir with every filename but no `.complete` still needs a write.
-    std::vector<std::wstring> gpu_expected;
-    {
-        auto manifest = ::xllama::LoadModelManifest();
-        if (const auto* e = ::xllama::FindManifestEntry(manifest, gpu))
-            for (const auto& f : e->files)
-                gpu_expected.push_back(f.filename);
-    }
-    auto local_folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
-    const std::wstring local_gpu_dir =
-        std::wstring(local_folder.Path().c_str()) + L"\\models\\" + gpu;
-    const bool names_present = ::xllama::IsModelProvisioned(gpu, gpu_expected);
-    const bool marker = ::xllama::ModelDownloader::IsComplete(local_gpu_dir);
-    if (!::xllama::gpu_needs_provision(names_present, marker))
-        return;
-    log_output(
-        ("[xllama] EnsureModel: gpu_model '" + m_gpu_model + "' missing — background provision\n")
-            .c_str());
-    EnsureModelNamedAsync(gpu, false);
-}
 
 fire_and_forget MainPageController::EnsureModelAsync() {
     auto self = shared_from_this();
@@ -208,7 +175,6 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                 self->SetStatus(L"Ready", StatusKind::Success);
                 self->m_runButton.IsEnabled(true);
                 self->m_model_ready.store(true);
-                self->EnsureGpuModelIfNeeded();
                 self->PreloadSessionAsync();
             }
             co_return;
@@ -280,15 +246,9 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                                                    .c_str());
                                 else
                                     log_output("[xllama] EnsureModel: sidecar fetch complete\n");
-                                if (set_app_ready)
-                                    self->EnsureGpuModelIfNeeded();
                             },
                             std::move(publish));
-                    } else if (set_app_ready) {
-                        self->EnsureGpuModelIfNeeded();
                     }
-                } else if (set_app_ready) {
-                    self->EnsureGpuModelIfNeeded();
                 }
                 co_return;
             }

@@ -72,9 +72,6 @@ class PithosTvView : public std::enable_shared_from_this<PithosTvView> {
     Button SettingsButton() const {
         return m_settingsButton;
     }
-    Button ImageButton() const {
-        return m_imageButton;
-    }
     Button StopServerButton() const {
         return m_stopButton;
     }
@@ -148,7 +145,7 @@ class PithosTvView : public std::enable_shared_from_this<PithosTvView> {
     Button m_newButton{nullptr};
     Button m_historyButton{nullptr};
     Button m_settingsButton{nullptr};
-    Button m_imageButton{nullptr};
+
     Button m_stopButton{nullptr};
     TextBox m_input{nullptr};
     RichTextBlock m_assistantBody{nullptr};

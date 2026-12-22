@@ -37,27 +37,27 @@ TEST_CASE("provision: ort-genai full set present -> true") {
     CHECK(dir_satisfies_expected_files(present, expected));
 }
 
-TEST_CASE("provision: ort-genai missing model.onnx -> false") {
-    WS present{L"genai_config.json", L"tokenizer.json", L"tokenizer_config.json"};
-    WS expected{L"genai_config.json", L"tokenizer.json", L"tokenizer_config.json", L"model.onnx"};
+TEST_CASE("provision: a missing expected file -> false") {
+    WS present{L"config.json", L"tokenizer.json", L"tokenizer_config.json"};
+    WS expected{L"config.json", L"tokenizer.json", L"tokenizer_config.json", L"weights.gguf"};
     CHECK_FALSE(dir_satisfies_expected_files(present, expected));
 }
 
-TEST_CASE("provision: diffusion multi-subdir set present -> true") {
-    WS present{L"text_encoder/model.onnx", L"unet/model.onnx", L"vae_decoder/model.onnx"};
-    WS expected{L"text_encoder/model.onnx", L"unet/model.onnx", L"vae_decoder/model.onnx"};
+TEST_CASE("provision: multi-subdir set present -> true") {
+    WS present{L"model.gguf", L"mmproj/model.gguf", L"extra/sidecar.json"};
+    WS expected{L"model.gguf", L"mmproj/model.gguf", L"extra/sidecar.json"};
     CHECK(dir_satisfies_expected_files(present, expected));
 }
 
 TEST_CASE("provision: native backslash present vs forward-slash expected -> true") {
-    WS present{L"unet\\model.onnx", L"vae_decoder\\model.onnx"};
-    WS expected{L"unet/model.onnx", L"vae_decoder/model.onnx"};
+    WS present{L"mmproj\\model.gguf", L"extra\\sidecar.json"};
+    WS expected{L"mmproj/model.gguf", L"extra/sidecar.json"};
     CHECK(dir_satisfies_expected_files(present, expected));
 }
 
 TEST_CASE("provision: case-insensitive filename match -> true") {
-    WS present{L"model.onnx"};
-    WS expected{L"Model.ONNX"};
+    WS present{L"model.gguf"};
+    WS expected{L"Model.GGUF"};
     CHECK(dir_satisfies_expected_files(present, expected));
 }
 
@@ -77,14 +77,14 @@ TEST_CASE("provision: present is a strict superset of expected -> true") {
     CHECK(dir_satisfies_expected_files(present, expected));
 }
 
-TEST_CASE("provision: diffusion with one required subdir file missing -> false") {
-    WS present{L"text_encoder/model.onnx", L"unet/model.onnx"};
-    WS expected{L"text_encoder/model.onnx", L"unet/model.onnx", L"vae_decoder/model.onnx"};
+TEST_CASE("provision: one required subdir file missing -> false") {
+    WS present{L"model.gguf", L"mmproj/model.gguf"};
+    WS expected{L"model.gguf", L"mmproj/model.gguf", L"extra/sidecar.json"};
     CHECK_FALSE(dir_satisfies_expected_files(present, expected));
 }
 
 TEST_CASE("provision: normalize_model_path lowercases and unifies separators") {
-    CHECK(normalize_model_path(L"UNet\\Model.ONNX") == L"unet/model.onnx");
+    CHECK(normalize_model_path(L"MMproj\\Model.GGUF") == L"mmproj/model.gguf");
 }
 
 TEST_CASE("model_dir_files_ready: base GGUF counts, bare adapter does not") {

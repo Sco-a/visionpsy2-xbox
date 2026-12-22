@@ -18,7 +18,8 @@ inline constexpr int kComputePreloadWaitAttempts = 150;
 inline constexpr int kComputePreloadWaitSliceMs = 100;
 
 // A single-slot gate for compute work that competes for console resources but
-// does not necessarily use the resident Session (for example, diffusion). Permit destruction may
+// does not necessarily use the resident Session (for example, the GPU probes
+// and the selftest). Permit destruction may
 // happen on a different thread from acquisition; the shared token keeps the lease alive across
 // async callbacks.
 class ComputeJobAdmission {

@@ -77,12 +77,11 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     bool SelectModel(const std::wstring& name);
     winrt::fire_and_forget EnsureModelAsync();
     // Provision one catalogue/USB/bundled model dir. When |set_app_ready| is true
-    // (chat model), enables Run on success and may queue gpu_model download.
+    // (chat model), enables Run on success.
     winrt::fire_and_forget EnsureModelNamedAsync(std::wstring model_name,
                                                  bool set_app_ready = false);
-    void EnsureGpuModelIfNeeded();
-    // Load (and, for DML models, warm up — #130 §5e) the resident session
-    // ahead of the first turn, so the first send pays prefill+decode only.
+    // Load the resident session ahead of the first turn, so the first send
+    // pays prefill+decode only.
     // Call on the UI thread right after the model becomes Ready; the load
     // claims hub.preloading and the process-wide compute permit. A concurrent
     // first send waits (bounded, same window as the LAN API) instead of
@@ -116,10 +115,9 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // Everything a turn needs to build its prompt: the whole conversation. The
     // worker decides what fits, once, with the tokenizer of the model that will
     // generate (xllama::fit_prompt); nothing here drops a turn. The estimates
-    // only bound work before a model is chosen: `chars_per_token` sizes the
-    // prompt for routing (routing_prompt_tokens) and `estimated_tokens` (message
-    // text only) predicts whether a backend that cannot shift its context would
-    // overflow on a KV-reuse attempt.
+    // only bound work before a model is chosen: `chars_per_token` sizes
+    // `estimated_tokens` (message text only), which predicts whether a backend
+    // that cannot shift its context would overflow on a KV-reuse attempt.
     struct PromptPlan {
         std::string prompt;
         std::vector<xllama::ChatTurn> turns;
@@ -148,9 +146,6 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     void StartApiPanel();
     void RefreshApiPanel();
     #endif
-    // Image generation UX: currently reports unavailable (no diffusion
-    // backend in this fork); kept as the entry point for a future backend.
-    winrt::fire_and_forget ShowImageDialog();
     bool SaveCurrentConversation(bool partial = false);
     // #170b: hand the KV of the conversation we are leaving to disk, off the UI
     // thread. Call BEFORE the switch clears m_kv_valid / m_active_model.
@@ -197,7 +192,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::Button m_newChatButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_historyButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::Button m_settingsButton{nullptr};
-    winrt::Windows::UI::Xaml::Controls::Button m_imageButton{nullptr};
+
     winrt::Windows::UI::Xaml::DispatcherTimer m_flush_timer{nullptr};
     winrt::event_token m_flush_tick_token{};
 
@@ -229,14 +224,8 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     std::mutex m_kv_save_mutex;
     std::future<void> m_kv_save_future;
 
-    // Per-conversation CPU/GPU routing (Stage 3). The GPU (DML fp16) EP wins the
-    // prefill of long prompts; the CPU EP wins decode. Routing is decided at a
-    // conversation's first turn and sticky for its lifetime (the KV cache is
-    // per-EP). m_routing: 0 = CPU only (default = current behaviour), 1 = GPU
-    // only, 2 = auto (route by first-prompt length). m_active_model holds the
-    // routed model dir for the current conversation.
-    int m_routing{0};
-    std::string m_gpu_model{::xllama::kDefaultGpuModel};
+    // The catalogue model for the current conversation (sticky: set on the
+    // first turn, cleared on new/loaded chat).
     std::wstring m_active_model;
 
     // Model-catalogue cache: LoadModelManifest re-reads and parses JSON from
@@ -297,7 +286,6 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
 
     std::atomic<bool> m_abort{false};
     std::atomic<bool> m_is_running{false};
-    std::atomic<bool> m_diffuse_running{false};
     // A ContentDialog is on screen. XAML allows exactly one, and opening a
     // second throws inside a fire_and_forget — whose unhandled_exception()
     // calls std::terminate(). That is a silent process death with no
@@ -308,8 +296,6 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // Set once EnsureModelAsync lands a usable chat model (any source); the
     // autopilot driver gates its first action on this.
     std::atomic<bool> m_model_ready{false};
-    winrt::Windows::UI::Xaml::DispatcherTimer m_diffuse_timer{nullptr};
-    winrt::event_token m_diffuse_tick_token{};
     std::wstring m_model_filename;
 };
 

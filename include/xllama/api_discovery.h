@@ -82,7 +82,6 @@ struct ApiCapabilities {
     bool tools = false;             // tool proposals on /v1/chat/completions
     bool tools_stream = false;      // the same, with "stream": true
     bool embeddings = false;        // /api/embed, /api/embeddings, /v1/embeddings
-    bool images = false;            // /v1/images/generations (diffusion)
     bool vision = false;            // image_url parts on /v1/chat/completions (mtmd)
     bool pull = false;              // /api/pull
     bool preferences = false;       // /v1/preferences
@@ -97,8 +96,7 @@ struct ApiCapabilities {
     bool catalog = false;           // /api/catalog
 };
 
-// The capabilities of the compiled build: GGUF paths need XLLAMA_USE_LLAMA,
-// images need the ORT diffusion pipeline (XLLAMA_USE_ORT).
+// The capabilities of the compiled build: GGUF paths need XLLAMA_USE_LLAMA.
 ApiCapabilities build_api_capabilities();
 
 // The llama.cpp commit this build compiles (common/build-info.h); empty
@@ -109,8 +107,8 @@ std::string build_llama_cpp();
 
 // {"status":"ok","service":"xllama","version":…,"api":…,"capabilities":{…},
 //  "sampling":[…],"runtime":{"llama_cpp":…,"patches":[…]}}. The first two
-// fields are the original body and stay first. "images" is diffusion image
-// generation; "vision" is image input on chat (mtmd). "sampling" lists the
+// fields are the original body and stay first. "vision" is image input on
+// chat (mtmd). "sampling" lists the
 // chat fields of api_sampling.h (#609). "runtime" (#611) names the llama.cpp
 // pin and the patches applied to it (llama_patches.h); it is left out when
 // |llama_cpp| is empty (a build without llama.cpp).

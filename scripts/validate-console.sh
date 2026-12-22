@@ -4,28 +4,19 @@
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
-#   ./scripts/validate-console.sh <routing|settings|gguf|longchat|kvsnap|coderpaste|thinkcut|thinkdone|genroom|taesd|store|all>
+#   ./scripts/validate-console.sh <settings|gguf|longchat|kvsnap|genroom|store|all>
 #   XLLAMA_CHAT_JOURNAL=/path/to/chat-cleanup.pending ./scripts/validate-console.sh cleanup
 #
 # cleanup retries verified removal of chats listed in XLLAMA_CHAT_JOURNAL
 # (the retained chat-cleanup.pending from a failed gate). It does not run a gate.
 #
 # Requires: an installed xllama build with the autopilot (>= 1.1.3.0; the
-# settings ops need >= 1.4.0.606), the relevant models already in LocalState.
-# The routing gate needs BOTH smollm2-360m-cpu-int4 and smollm2-360m-dml-fp16-v2
-# — #91 was root-caused and GPU text routing is live again for the -v2
-# parity-validated asset, so the old "dml model not needed" note no longer holds.
-# settings needs smollm2-360m-cpu-int4; gguf needs lfm25-350m; taesd needs
-# sd-turbo-fp16. Plus XBOX_IP/USER/PASS env. Seed with scripts/provision-models.sh.
+# settings ops need >= 1.4.0.606) and visionpsy2-490m already in LocalState.
+# Plus XBOX_IP/USER/PASS env. Seed with scripts/provision-models.sh.
 #
-# taesd waits until the app is idle before generate_image (launch preload of
-# the last chat model holds the compute slot and the busy guard rejects the
-# image). Override the wait with XLLAMA_TAESD_READY_TIMEOUT_S (default 120).
 # The wait_idle op polls every 250 ms and requires three consecutive idle
-# reads. A diffuse-result.csv row is accepted only when it was written during
-# this run; a stale last row is a FAIL. max_sampled_private_ws_mb is the max
-# of PrivateWorkingSet sampled every XLLAMA_TAESD_WS_SAMPLE_S seconds
-# (default 5), matched by package family from the installed PFN (override
+# reads. max_sampled_private_ws_mb is the max of PrivateWorkingSet sampled
+# every 5 seconds, matched by package family from the installed PFN (override
 # XLLAMA_PACKAGE_FAMILY). It is not a peak.
 #
 # Contract per subcommand: upload chats/autopilot.json + autopilot.flag,
@@ -66,19 +57,9 @@ PFN=$("${DEPLOY}" pfn 2>/dev/null)
 	exit 1
 }
 
-# Single source of truth for the routing threshold: read it from the header that
-# decide_routing() actually uses. Hardcoding it here is what broke this gate when
-# the constant was retuned 600 -> 1550 in #129.
-ROUTING_THRESHOLD=$(sed -n 's/.*int token_threshold = \([0-9]\+\);.*/\1/p' \
-	"${REPO_ROOT}/include/xllama/routing_policy.h" | head -n1)
-if ! [[ "$ROUTING_THRESHOLD" =~ ^[0-9]+$ ]]; then
-	echo "Error: could not read token_threshold from include/xllama/routing_policy.h" >&2
-	exit 1
-fi
-# The decoy must clear the routing threshold in REAL tokens while staying under
-# the context trimmer's budget in ESTIMATED tokens — BuildPrompt runs first and
-# drops any turn over budget, which is #133. Both constants come from the same
-# header so the decoy tracks a retune of either.
+# The long-context payloads must stay under the context trimmer's budget in
+# ESTIMATED tokens — BuildPrompt runs first and drops any turn over budget.
+# Both constants come from the same header so the payloads track a retune.
 TRIM_BUDGET=$(sed -n 's/.*kMaxPromptTokens = \([0-9]\+\);.*/\1/p' \
 	"${REPO_ROOT}/include/xllama/routing_policy.h" | head -n1)
 EST_CHARS_PER_TOK=$(sed -n 's/.*kEstimatedCharsPerToken = \([0-9.]\+\);.*/\1/p' \
@@ -124,8 +105,6 @@ if [[ -n "${XLLAMA_EXPECTED_PFN:-}" && "$PFN" != "$XLLAMA_EXPECTED_PFN" ]]; then
 fi
 
 TMPDIR_LOCAL=$(mktemp -d)
-VAE_CACHE="" # set by validate_taesd; read by the common EXIT handler
-VAE_RESTORE_PENDING=0
 # set by backup_user_settings before the first gate; read by restore_user_settings
 SETTINGS_BACKUP="${TMPDIR_LOCAL}/settings.user.json"
 SETTINGS_USER_ABSENT=0
@@ -159,21 +138,10 @@ console_exit() {
 			settings_failed=1
 		}
 	fi
-	if ((VAE_RESTORE_PENDING)); then
-		echo "  restoring full VAE decoder ..." >&2
-		upload_file "${VAE_CACHE}/full_vae.onnx" "models\\sd-turbo-fp16\\vae_decoder" "model.onnx" || {
-			rc=1
-			preserve=1
-			vae_failed=1
-		}
-	fi
 	if ((preserve)); then
 		printf '1\n' >"${TMPDIR_LOCAL}/.xllama-console-recovery" || true
 		echo "  FAIL: cleanup incomplete; recovery files retained in ${TMPDIR_LOCAL}" >&2
 		echo "  Retry: XLLAMA_CHAT_JOURNAL=${CHAT_JOURNAL} $0 cleanup" >&2
-		if ((vae_failed)); then
-			echo "  VAE restore still pending; recover with ./scripts/provision-models.sh sd-turbo-fp16 or re-upload ${VAE_CACHE}/full_vae.onnx" >&2
-		fi
 		if ((settings_failed)); then
 			if ((SETTINGS_USER_ABSENT)); then
 				echo "  settings.json restore still pending; the user had none: delete LocalState\\settings.json" >&2
@@ -325,7 +293,7 @@ try:
     s = json.load(open(sys.argv[1]))
 except Exception:
     sys.exit(1)
-keys = ("schema", "sampling", "model", "system_prompt", "routing")
+keys = ("schema", "sampling", "model", "system_prompt")
 sys.exit(0 if isinstance(s, dict) and any(k in s for k in keys) else 1)
 PY
 			echo "  FAIL: could not back up settings.json; no gate runs" >&2
@@ -381,21 +349,14 @@ restore_user_settings() {
 #     fault; for this class the log is the evidence and the frames are a bonus.
 #
 # Which gates take frames DURING the run, and why it is a list rather than a
-# rate. Exactly one gate asserts a duration — taesd, on a VAE decode under
-# 1000 ms — and a screenshot is GPU work on the same SoC. Sampling less often
-# everywhere would not remove that collision, only make it rarer while also
-# halving the evidence for the eight gates that time nothing. So: every poll for
-# the gates with no timing assertion, and none mid-run for taesd.
-#
-# What taesd gives up is nothing it needed. Its two failures are an image
-# generation error, which leaves the app on screen and takes the autopilot
-# "error:" path where the end-of-run frame is the right one anyway; and the
-# vae_ms assertion, whose evidence is a number already in the log that no
-# screenshot improves.
+# rate. A gate that asserts a device-side duration while a screenshot is GPU
+# work on the same SoC belongs here: mid-run capture would collide with the
+# measurement. No current gate asserts a device-side duration, so the list is
+# empty and every gate polls for frames.
 #
 # XLLAMA_GATE_SHOTS=0 disables capture entirely.
 SHOTS_DIR="${XLLAMA_GATE_SHOTS_DIR:-${TMPDIR:-/tmp}/xllama-gate-shots}"
-GATES_NO_MIDRUN_SHOTS=" taesd "
+GATES_NO_MIDRUN_SHOTS=""
 RING_MIDRUN=1
 
 grab_screenshot() {
@@ -508,7 +469,6 @@ run_autopilot() {
 	# too long" from the prior gate invocation counted against the next one).
 	stop_app || return 1
 	delete_file "autopilot-done.txt"
-	delete_file "diffuse-progress.txt"
 	# Never unlink the log: a delayed DELETE can race the next launch.
 	snapshot_run_log || return 1
 	# Accept the first-run disclaimer on the app's behalf, byte-for-byte what
@@ -533,19 +493,9 @@ run_autopilot() {
 	wait_autopilot_done "$timeout_s"
 }
 
-# --- §2 routing A/B --------------------------------------------------------
+# --- Shared provisioning helpers --------------------------------------------
 
-model_provisioned() {
-	local model="$1"
-	local path_param="%5CLocalState%5Cmodels%5C${model//\\/%5C}"
-	local code
-	code=$(curl "${CURL_AUTH[@]}" -o /dev/null -w "%{http_code}" \
-		"${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&filename=genai_config.json&packagefullname=${PFN}&path=${path_param}" 2>/dev/null || echo "000")
-	[[ "$code" == "200" ]]
-}
-
-# model_provisioned probes genai_config.json, which a GGUF entry does not have:
-# check the .gguf named in the bundled manifest instead.
+# Checks the .gguf named in the bundled manifest is present in LocalState.
 model_provisioned_gguf() {
 	local model="$1" file
 	file=$(
@@ -568,196 +518,6 @@ PY
 	[[ "$code" == "200" ]]
 }
 
-validate_routing() {
-	echo "=== §2 routing A/B ==="
-	# #91 lifted for the rmsfix asset (dml_text_model_ok, routing_policy.h):
-	# routing=auto must send the >ROUTING_THRESHOLD-token turn to the GPU model and the short
-	# turns to CPU. Both models are preconditions now.
-	local m
-	for m in smollm2-360m-cpu-int4 smollm2-360m-dml-fp16-v2; do
-		if ! model_provisioned "$m"; then
-			echo "  FAIL: $m is not in LocalState\\models\\"
-			echo "  Seed it first:  ./scripts/provision-models.sh $m"
-			echo "§2 routing: FAIL"
-			return 1
-		fi
-	done
-	# Routing=auto is emitted only when settings.json has "routing": 2; seed it
-	# (the whole point is that no human could set it via the dialog). Schema
-	# mirrors SaveSettings (MainPage.cpp).
-	cat >"${TMPDIR_LOCAL}/settings.json" <<'JSON'
-{
-  "system_prompt": "You are a helpful AI assistant.",
-  "model": "smollm2-360m-cpu-int4",
-  "kv_reuse": true,
-  "routing": 2,
-  "gpu_model": "smollm2-360m-dml-fp16-v2",
-  "diffuse_taesd_vae": false,
-  "sampling": {"temperature": 0.8, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.1, "n_predict": 256}
-}
-JSON
-	upload_file "${TMPDIR_LOCAL}/settings.json"
-
-	# Build the long decoy conversation from long-1k.txt, stripping the ChatML
-	# wrapper so the stored user content is plain prose. Merge it into the
-	# device's existing chat index rather than clobbering it.
-	#
-	# The decoy is squeezed between two constants pulling opposite ways:
-	#   - it must exceed ROUTING_THRESHOLD in REAL tokens, or routing stays on CPU;
-	#   - it must stay under TRIM_BUDGET in ESTIMATED tokens, or BuildPrompt drops
-	#     the whole turn before routing ever counts it (#133 — and because a single
-	#     oversized turn is dropped entirely, the prompt collapses to ~22 tokens).
-	# Size it just under the trimmer's ceiling and let the assertion below check,
-	# against the console's own tokenizer, that it landed above the threshold.
-	# This gate broke once already (threshold retuned 600 -> 1550 in #129 while the
-	# decoy stayed fixed), so every number here derives from the header.
-	#
-	# The estimate here is ROUTING's heuristic, deliberately optimistic: it decides
-	# an EP, and the context budget is not its job. The budget is enforced once, in
-	# the worker, with the tokenizer of the model that will generate
-	# (prompt_budget.h) — which can only drop MORE turns than this estimate did, so
-	# a decoy sized against it cannot be trimmed away behind routing's back.
-	local esca_id
-	esca_id=$(register_temp_chat "ap-routing-longctx") || return 1
-	fetch_chat_index "${TMPDIR_LOCAL}/existing-index.json" || return 1
-	# n_predict is pinned at the SHIPPING default (512) in the autopilot below: a
-	# gate that picks a convenient value can be green over a dead feature, which is
-	# exactly what hid the ceiling-under-threshold bug.
-	python3 - "$REPO_ROOT" "$TMPDIR_LOCAL" "$esca_id" "$ROUTING_THRESHOLD" \
-		"$(trim_ceiling "$DEFAULT_N_CTX")" "$EST_CHARS_PER_TOK" <<'PY'
-import json, re, sys
-repo, tmp, cid = sys.argv[1], sys.argv[2], sys.argv[3]
-threshold, trim_budget, est_cpt = int(sys.argv[4]), int(sys.argv[5]), float(sys.argv[6])
-body = open(f"{repo}/bench/prompts/long-1k.txt").read()
-m = re.search(r'<\|im_start\|>user\n(.*?)(?:<\|im_end\|>|$)', body, re.S)
-user = (m.group(1) if m else body).strip()
-# Real chars-per-token measured on console with the SmolLM2 tokenizer: 7100
-# chars -> 1329 tokens.
-REAL_CPT = 5.34
-# The reachable band in REAL tokens is bounded below by the routing threshold and
-# above by whatever survives the trimmer. Aim at its MIDPOINT rather than near
-# either edge — with the shipping constants the band is only ~135 tokens wide, so
-# there is no comfortable side to hug. That narrowness is itself a finding: see
-# #133 and the pending threshold re-derivation in #130.
-lo = threshold
-hi = trim_budget * est_cpt / REAL_CPT
-target_chars = int((lo + hi) / 2 * REAL_CPT)
-words = user.split()
-while len(" ".join(words)) < target_chars:
-    words = words * 2
-user = " ".join(words)[:target_chars]
-est = int(len(user) / est_cpt)
-if est >= trim_budget:
-    sys.exit(f"  decoy estimate {est} >= trimmer budget {trim_budget} — would be dropped")
-if int(len(user) / 5.34) <= threshold:
-    sys.exit(f"  decoy cannot clear threshold {threshold} without exceeding the "
-             f"trimmer budget {trim_budget} — see #133")
-ts = 1
-conv = {"id": cid, "title": "routing A/B (long context)", "messages": [
-    {"role": "user", "content": user, "ts": ts, "partial": False},
-    {"role": "assistant", "content": "Understood; ready to continue.", "ts": ts+1, "partial": False},
-]}
-open(f"{tmp}/{cid}.json", "w").write(json.dumps(conv, ensure_ascii=False))
-entry = {"id": cid, "title": conv["title"], "last_modified": ts+1, "n_messages": 2}
-idx = []
-try:
-    idx = json.load(open(f"{tmp}/existing-index.json"))
-    if not isinstance(idx, list):
-        idx = []
-except Exception:
-    idx = []
-idx = [e for e in idx if e.get("id") != cid]
-idx.insert(0, entry)
-open(f"{tmp}/index.json", "w").write(json.dumps(idx, ensure_ascii=False))
-print(f"  decoy: {len(user)} chars, trimmer estimate {est} tok (budget {trim_budget}), "
-      f"~{int(len(user)/5.34)} real tok (threshold {threshold}); index entries: {len(idx)}")
-PY
-	upload_file "${TMPDIR_LOCAL}/${esca_id}.json" "chats"
-	upload_file "${TMPDIR_LOCAL}/index.json" "chats"
-
-	local marker
-	marker=$(
-		run_autopilot 1300 <<JSON
-{"total_timeout_s": 900, "actions": [
-  {"op": "set_sampling", "n_predict": 512, "temperature": 0.7},
-  {"op": "load_chat", "id": "${esca_id}"},
-  {"op": "send", "text": "continue", "timeout_s": 300},
-  {"op": "send", "text": "ok", "timeout_s": 120},
-  {"op": "new_chat"},
-  {"op": "send", "text": "hello", "timeout_s": 120},
-  {"op": "quit"}
-]}
-JSON
-	) || true
-	echo "  autopilot: ${marker}"
-	local log
-	log=$(fetch_log) || return 1
-
-	local verdict=0
-	if [[ "$marker" != "ok" ]]; then
-		echo "  FAIL: autopilot did not finish ok"
-		verdict=1
-	fi
-	# The routing log line uses "auto -> gpu"/"auto -> cpu" (ASCII arrow in the
-	# C++ is "→"; match on the tok field to be encoding-robust).
-	#
-	# #91 lifted for the rmsfix -v2 asset (dml_text_model_ok): the pre-#91
-	# assertions are back — the long decoy turn (>ROUTING_THRESHOLD tok) must route auto→gpu
-	# and the fresh short turn auto→cpu.
-	local gpu_line cpu_line
-	gpu_line=$(grep -aE 'routing: auto .* gpu \([0-9]+ tok' "$log" | head -1 || true)
-	cpu_line=$(grep -aE 'routing: auto .* cpu \([0-9]+ tok' "$log" | head -1 || true)
-	if [[ -z "$gpu_line" ]]; then
-		echo "  FAIL: no 'auto -> gpu' routing line — long turn did not route to the DML model"
-		# Diagnose the #133 failure mode specifically: if the decoy turn was
-		# trimmed, the CPU line reports a token count far below the decoy's size
-		# and there is a "context trimmed" line. Without this, the symptom
-		# ("no gpu line") points at routing when the cause is the trimmer.
-		if grep -aq 'context trimmed' "$log"; then
-			echo "  cause: BuildPrompt trimmed the decoy turn before routing saw it (#133)"
-			grep -a 'context trimmed' "$log" | tail -1 | sed 's/^/    /'
-		elif [[ -n "$cpu_line" ]]; then
-			echo "  the long turn was counted as: ${cpu_line}"
-		fi
-		verdict=1
-	else
-		local gtok
-		gtok=$(sed -n 's/.*(\([0-9]\+\) tok.*/\1/p' <<<"$gpu_line")
-		if ((gtok <= ROUTING_THRESHOLD)); then
-			echo "  FAIL: GPU-routed turn at ${gtok} tok (threshold is ${ROUTING_THRESHOLD}): ${gpu_line}"
-			verdict=1
-		else
-			echo "  ok: long turn routed to GPU (${gtok} tok)"
-		fi
-	fi
-	if [[ -z "$cpu_line" ]]; then
-		echo "  FAIL: no 'auto -> cpu' routing line (short turns never ran on CPU)"
-		verdict=1
-	else
-		local ntok
-		ntok=$(sed -n 's/.*(\([0-9]\+\) tok.*/\1/p' <<<"$cpu_line")
-		if ((ntok > ROUTING_THRESHOLD)); then
-			echo "  FAIL: CPU-routed turn above threshold (${ntok} tok): ${cpu_line}"
-			verdict=1
-		else
-			echo "  ok: short turn routed to CPU (${ntok} tok)"
-		fi
-	fi
-	if grep -aq '887A0036' "$log"; then
-		echo "  FAIL: 887A0036 present — patched GenAI DLL did not take"
-		verdict=1
-	else
-		echo "  ok: no 887A0036 (patched DLL works in XAML)"
-	fi
-	# Remove the decoy chat so "Understood; ready to continue." does not linger in
-	# the History list after a validation run.
-	remove_chat "${esca_id}"
-	echo "  ok: removed decoy chat ${esca_id}"
-
-	[[ $verdict -eq 0 ]] && echo "§2 routing: PASS" || echo "§2 routing: FAIL"
-	return $verdict
-}
-
 # --- GGUF chat -------------------------------------------------------------
 
 validate_gguf() {
@@ -766,7 +526,7 @@ validate_gguf() {
 	marker=$(
 		run_autopilot 900 <<'JSON'
 {"total_timeout_s": 300, "actions": [
-  {"op": "set_model", "name": "lfm25-350m"},
+  {"op": "set_model", "name": "visionpsy2-490m"},
   {"op": "new_chat"},
   {"op": "send", "text": "Say hello in one short sentence.", "timeout_s": 180},
   {"op": "quit"}
@@ -782,7 +542,7 @@ JSON
 	}
 	# The interactive llama.cpp session logs a distinct marker on load.
 	if grep -aq 'GGUF model loaded via llama.cpp' "$log"; then
-		echo "  ok: lfm25-350m loaded via llama.cpp (persistent session)"
+		echo "  ok: visionpsy2-490m loaded via llama.cpp (persistent session)"
 	else
 		echo "  FAIL: no llama.cpp GGUF session load in the log"
 		verdict=1
@@ -870,7 +630,7 @@ PY
 	marker=$(
 		run_autopilot 900 <<JSON
 {"total_timeout_s": 800, "actions": [
-  {"op": "set_model", "name": "lfm25-350m", "timeout_s": 300},
+  {"op": "set_model", "name": "visionpsy2-490m", "timeout_s": 300},
   {"op": "set_kv_reuse", "enabled": true},
   {"op": "set_sampling", "n_predict": 256, "temperature": 0.7},
   {"op": "load_chat", "id": "${cid}"},
@@ -968,7 +728,7 @@ PY
 	marker=$(
 		run_autopilot 900 <<JSON
 {"total_timeout_s": 800, "actions": [
-  {"op": "set_model", "name": "lfm25-350m", "timeout_s": 300},
+  {"op": "set_model", "name": "visionpsy2-490m", "timeout_s": 300},
   {"op": "set_kv_reuse", "enabled": true},
   {"op": "set_sampling", "n_predict": 1, "temperature": 0.0},
   {"op": "load_chat", "id": "${cid}"},
@@ -1051,268 +811,6 @@ sys.stdout.write("\n".join(out)[:target])
 PYGEN
 }
 
-_json_str() { python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'; }
-
-validate_coderpaste() {
-	echo "=== #193 long paste on a coding session (n_ctx 4096, chunked prefill) ==="
-	# The regression this pins: the prefill submitted the whole prompt as ONE
-	# logical batch, and llama_decode ASSERTS n_tokens <= n_batch (GGML_ABORT,
-	# Release included). n_batch defaults to min(n_ctx, 2048), so on a coding
-	# session (n_ctx 4096) a paste of a few thousand tokens killed the process.
-	# Two regimes, two runs — an abort in either never writes autopilot-done.txt:
-	#   A. past n_batch, inside n_ctx -> chunked prefill, a normal answer;
-	#   B. past n_ctx                 -> "prompt too long", app alive.
-	local model="qwen25-coder-0.5b"
-	if ! model_provisioned_gguf "$model"; then
-		echo "  FAIL: ${model} not on the device"
-		echo "  Seed:  ./scripts/provision-models.sh ${model}"
-		echo "#193 coding paste: FAIL"
-		return 1
-	fi
-	# Sized against this C++'s real density (~3.2 chars/token), not the estimator:
-	# the point is to land the REAL count between n_batch (2048) and n_ctx (4096).
-	# The assertions below check where it actually landed.
-	local verdict=0 fits over marker log
-	fits=$(_fake_source 8600)
-	over=$(_fake_source 24000)
-
-	echo "  -- A: ~8.6 KB paste (past the 2048 logical batch, inside n_ctx)"
-	marker=$(
-		run_autopilot 900 <<JSON
-{"total_timeout_s": 800, "actions": [
-  {"op": "set_model", "name": "${model}", "timeout_s": 400},
-  {"op": "set_kv_reuse", "enabled": true},
-  {"op": "set_sampling", "n_predict": 128, "temperature": 0.7},
-  {"op": "new_chat"},
-  {"op": "send", "text": $(printf 'Review this code and name one bug in one sentence.\n\n%s' "$fits" | _json_str), "timeout_s": 480},
-  {"op": "quit"}
-]}
-JSON
-	) || true
-	echo "  autopilot: ${marker}"
-	log=$(fetch_log) || return 1
-	[[ "$marker" == "ok" ]] || {
-		echo "  FAIL: autopilot did not finish ok (an abort never writes the done file)"
-		verdict=1
-	}
-	if grep -aq 'prompt too long' "$log"; then
-		echo "  FAIL: a paste meant to fit was rejected — shrink the payload or check n_ctx"
-		grep -a 'prompt too long' "$log" | sed 's/^/    /'
-		verdict=1
-	fi
-	python3 - "$log" <<'PYGEN' || verdict=1
-import re, sys
-toks = [int(m) for m in re.findall(r"session generate: .*?\((\d+) tok\)",
-                                  open(sys.argv[1], errors="ignore").read())]
-if not toks:
-    sys.exit("  FAIL: no llama prefill line in the log")
-big = max(toks)
-print(f"  prefills: {toks}")
-if big <= 2048:
-    sys.exit(f"  FAIL: regime not reached — largest prefill {big} tok <= n_batch 2048; "
-             "grow the payload, do not relax this check")
-print(f"  ok: {big} tok prefilled in chunks past the 2048 logical batch, no abort")
-PYGEN
-
-	echo "  -- B: ~24 KB paste (past n_ctx): must be refused, not fatal"
-	marker=$(
-		run_autopilot 900 <<JSON
-{"total_timeout_s": 800, "actions": [
-  {"op": "set_model", "name": "${model}", "timeout_s": 400},
-  {"op": "set_sampling", "n_predict": 128, "temperature": 0.7},
-  {"op": "new_chat"},
-  {"op": "send", "text": $(printf 'Review this code.\n\n%s' "$over" | _json_str), "timeout_s": 480},
-  {"op": "quit"}
-]}
-JSON
-	) || true
-	echo "  autopilot: ${marker}"
-	log=$(fetch_log) || return 1
-	# The send is EXPECTED to fail here; what must not happen is the app dying,
-	# which is exactly what a missing done-marker would mean.
-	if [[ -z "$marker" ]]; then
-		echo "  FAIL: no done marker — the app died on the oversized prompt"
-		verdict=1
-	else
-		echo "  ok: the app survived and reported the failure (${marker})"
-	fi
-	if grep -aq 'prompt too long' "$log"; then
-		echo "  ok: refused with the actionable 'prompt too long' error"
-	else
-		echo "  FAIL: no 'prompt too long' in the log — it failed for another reason"
-		verdict=1
-	fi
-	[[ $verdict -eq 0 ]] && echo "#193 coding paste: PASS" || echo "#193 coding paste: FAIL"
-	return $verdict
-}
-
-# --- PR #193 B: a thinking turn whose reasoning is cut off ------------------
-
-validate_thinkcut() {
-	echo "=== #193 truncated reasoning keeps the turn ==="
-	# A thinking model that spends its whole budget reasoning postprocesses to an
-	# EMPTY answer. The turn used to vanish: no message saved, the streamed chain
-	# of thought orphaned on screen, status "Done". Contract now: the log says so
-	# and the conversation keeps an assistant turn.
-	local model="lfm25-1.2b-thinking"
-	if ! model_provisioned_gguf "$model"; then
-		echo "  FAIL: ${model} not on the device"
-		echo "  Seed:  ./scripts/provision-models.sh ${model}"
-		echo "#193 truncated reasoning: FAIL"
-		return 1
-	fi
-	local cid
-	cid=$(register_temp_chat "ap-193-thinkcut") || return 1
-	fetch_chat_index "${TMPDIR_LOCAL}/existing-index.json" || return 1
-	python3 - "$TMPDIR_LOCAL" "$cid" <<'PY'
-import json, sys
-tmp, cid = sys.argv[1], sys.argv[2]
-turns = [{"role": "user", "content": "Hello.", "ts": 1, "partial": False},
-         {"role": "assistant", "content": "Hi.", "ts": 2, "partial": False}]
-conv = {"id": cid, "title": "#193 truncated reasoning", "messages": turns}
-open(f"{tmp}/{cid}.json", "w").write(json.dumps(conv, ensure_ascii=False))
-entry = {"id": cid, "title": conv["title"], "last_modified": 2, "n_messages": len(turns)}
-try:
-    idx = json.load(open(f"{tmp}/existing-index.json"))
-    if not isinstance(idx, list):
-        idx = []
-except Exception:
-    idx = []
-idx = [e for e in idx if e.get("id") != cid]
-idx.insert(0, entry)
-open(f"{tmp}/index.json", "w").write(json.dumps(idx, ensure_ascii=False))
-PY
-	upload_file "${TMPDIR_LOCAL}/${cid}.json" "chats"
-	upload_file "${TMPDIR_LOCAL}/index.json" "chats"
-	# 24 tokens cannot hold a chain of thought AND an answer: the reasoning block
-	# is guaranteed to be cut mid-flight.
-	local marker
-	marker=$(
-		run_autopilot 900 <<JSON
-{"total_timeout_s": 700, "actions": [
-  {"op": "set_model", "name": "${model}", "timeout_s": 400},
-  {"op": "set_sampling", "n_predict": 24, "temperature": 0.7},
-  {"op": "load_chat", "id": "${cid}"},
-  {"op": "send", "text": "A train leaves at 09:14 and takes 3h47m. When does it arrive? Think it through.", "timeout_s": 300},
-  {"op": "quit"}
-]}
-JSON
-	) || true
-	echo "  autopilot: ${marker}"
-	local log verdict=0
-	log=$(fetch_log) || return 1
-	[[ "$marker" == "ok" ]] || {
-		echo "  FAIL: autopilot did not finish ok"
-		verdict=1
-	}
-	if grep -aq 'postprocess left no answer' "$log"; then
-		echo "  ok: the empty-after-postprocess path fired"
-	else
-		echo "  FAIL: the reasoning block was not truncated — n_predict too generous," \
-			"or this model does not emit <think> at all (which would make the" \
-			"whole strip a no-op: investigate, do not relax this gate)"
-		verdict=1
-	fi
-	# The turn must survive on disk, not just in the log.
-	fetch_file "${cid}.json" "${TMPDIR_LOCAL}/after.json" "chats"
-	python3 - "${TMPDIR_LOCAL}/after.json" <<'PY' || verdict=1
-import json, sys
-conv = json.load(open(sys.argv[1], encoding="utf-8"))
-msgs = conv.get("messages", [])
-if len(msgs) < 4:
-    sys.exit(f"  FAIL: the turn was lost — {len(msgs)} messages, expected 4")
-last = msgs[-1]
-if last.get("role") != "assistant":
-    sys.exit(f"  FAIL: last message is {last.get('role')}, not an assistant turn")
-if "reasoning only" not in last.get("content", ""):
-    sys.exit(f"  FAIL: assistant turn is not the stand-in: {last.get('content')!r:.80}")
-print("  ok: the conversation kept an explicit 'reasoning only' assistant turn")
-PY
-	remove_chat "${cid}"
-	[[ $verdict -eq 0 ]] && echo "#193 truncated reasoning: PASS" || echo "#193 truncated reasoning: FAIL"
-	return $verdict
-}
-
-# --- #223: a short thinking turn completes (happy path) ---------------------
-
-validate_thinkdone() {
-	echo "=== #223 thinking turn completes (short prompt) ==="
-	# thinkcut pins the degraded path only. This pins that a short, easy prompt
-	# with the catalogue n_predict (1024) produces a closed <think> block and a
-	# non-empty answer after strip — the evidence gap #223 filed.
-	local model="lfm25-1.2b-thinking"
-	if ! model_provisioned_gguf "$model"; then
-		echo "  FAIL: ${model} not on the device"
-		echo "  Seed:  ./scripts/provision-models.sh ${model}"
-		echo "#223 thinking complete: FAIL"
-		return 1
-	fi
-	local marker
-	marker=$(
-		run_autopilot 900 <<JSON
-{"total_timeout_s": 800, "actions": [
-  {"op": "set_model", "name": "${model}", "timeout_s": 400},
-  {"op": "set_sampling", "n_predict": 1024, "temperature": 0.0},
-  {"op": "new_chat"},
-  {"op": "send", "text": "What is 2+2? Answer with only the number after reasoning.", "timeout_s": 600},
-  {"op": "quit"}
-]}
-JSON
-	) || true
-	echo "  autopilot: ${marker}"
-	local log verdict=0
-	log=$(fetch_log) || return 1
-	[[ "$marker" == "ok" ]] || {
-		echo "  FAIL: autopilot did not finish ok"
-		verdict=1
-	}
-	if grep -aq 'postprocess left no answer' "$log"; then
-		echo "  FAIL: reasoning still truncated at n_predict 1024 on a short prompt"
-		verdict=1
-	else
-		echo "  ok: no truncated-reasoning stand-in in the log"
-	fi
-	# Latest conversation on disk: assistant content is a real answer.
-	fetch_file "index.json" "${TMPDIR_LOCAL}/thinkdone-index.json" "chats"
-	python3 - "${TMPDIR_LOCAL}" <<'PY' || verdict=1
-import json, sys, pathlib
-tmp = pathlib.Path(sys.argv[1])
-idx = json.load(open(tmp / "thinkdone-index.json", encoding="utf-8"))
-if not idx:
-    sys.exit("  FAIL: chats index empty after thinkdone")
-cid = idx[0]["id"]
-# fetch is already done only for index — read via a second path written by host
-# The gate must download the chat file:
-print(f"  latest chat id: {cid}")
-open(tmp / "thinkdone-cid.txt", "w").write(cid)
-PY
-	local cid
-	cid=$(cat "${TMPDIR_LOCAL}/thinkdone-cid.txt" 2>/dev/null || true)
-	if [[ -z "$cid" ]]; then
-		echo "  FAIL: no conversation id"
-		verdict=1
-	else
-		fetch_file "${cid}.json" "${TMPDIR_LOCAL}/thinkdone-chat.json" "chats"
-		python3 - "${TMPDIR_LOCAL}/thinkdone-chat.json" <<'PY' || verdict=1
-import json, sys
-conv = json.load(open(sys.argv[1], encoding="utf-8"))
-msgs = conv.get("messages", [])
-asst = [m for m in msgs if m.get("role") == "assistant"]
-if not asst:
-    sys.exit("  FAIL: no assistant message on disk")
-content = (asst[-1].get("content") or "").strip()
-if "reasoning only" in content.lower():
-    sys.exit(f"  FAIL: stand-in answer on disk: {content!r:.100}")
-if len(content) < 1:
-    sys.exit("  FAIL: empty assistant content after strip")
-# Prefer a digit for 2+2; do not hard-require "4" if the model phrases it.
-print(f"  ok: assistant answer on disk ({len(content)} chars): {content[:80]!r}")
-PY
-	fi
-	[[ $verdict -eq 0 ]] && echo "#223 thinking complete: PASS" || echo "#223 thinking complete: FAIL"
-	return $verdict
-}
-
 # --- PR #193 C: the prompt must not eat the reply's room --------------------
 
 validate_genroom() {
@@ -1364,7 +862,7 @@ PYROOM
 	marker=$(
 		run_autopilot 900 <<JSON
 {"total_timeout_s": 800, "actions": [
-  {"op": "set_model", "name": "lfm25-350m", "timeout_s": 300},
+  {"op": "set_model", "name": "visionpsy2-490m", "timeout_s": 300},
   {"op": "set_kv_reuse", "enabled": true},
   {"op": "set_sampling", "n_predict": ${n_predict}, "temperature": 0.7},
   {"op": "load_chat", "id": "${cid}"},
@@ -1418,166 +916,16 @@ PYROOM
 	return $verdict
 }
 
-# --- §7c TAESD -------------------------------------------------------------
-
-cache_vae_asset() {
-	local url="$1" dest="$2" partial="${2}.part"
-	[[ -s "$dest" ]] && return 0
-	if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 \
-		-o "$partial" "$url"; then
-		rm -f "$partial"
-		echo "  FAIL: could not cache VAE asset" >&2
-		return 1
-	fi
-	if [[ ! -s "$partial" ]]; then
-		rm -f "$partial"
-		echo "  FAIL: empty VAE asset" >&2
-		return 1
-	fi
-	mv "$partial" "$dest" || return 1
-}
-
-validate_taesd() {
-	echo "=== §7c TAESD image ==="
-	# Full diffusion package required (te + unet + tokenizer). After a clean
-	# MSIX install, LocalState is empty — a prior failed taesd run can leave
-	# only vae_decoder/ and fail with "text_encoder/model.onnx File doesn't exist".
-	if ! model_provisioned "sd-turbo-fp16"; then
-		# model_provisioned only checks genai_config; for diffusion probe te.
-		local te_code
-		te_code=$(curl "${CURL_AUTH[@]}" -o /dev/null -w "%{http_code}" \
-			"${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=%5CLocalState%5Cmodels%5Csd-turbo-fp16%5Ctext_encoder&filename=model.onnx" 2>/dev/null || echo "000")
-		if [[ "$te_code" != "200" ]]; then
-			echo "  FAIL: sd-turbo-fp16 incomplete (no text_encoder/model.onnx)"
-			echo "  Seed:  ./scripts/provision-models.sh sd-turbo-fp16"
-			echo "§7c TAESD: FAIL"
-			return 1
-		fi
-	fi
-	local rel="https://github.com/gianlucamazza/xllama/releases/download/models-v1"
-	# VAE_CACHE is a GLOBAL (set below) so the EXIT trap can still read it after
-	# this function returns — a `local` would be out of scope at trap time and
-	# abort the restore under `set -u`.
-	VAE_CACHE="${REPO_ROOT}/.cache-validate"
-	mkdir -p "$VAE_CACHE"
-	# Cache the tiny (TAESD) and full VAE decoders once.
-	cache_vae_asset "${rel}/sd-turbo-fp16_taesd_vae_decoder_model.onnx" \
-		"${VAE_CACHE}/taesd_vae.onnx" || return 1
-	cache_vae_asset "${rel}/sd-turbo-fp16_vae_decoder_model.onnx" \
-		"${VAE_CACHE}/full_vae.onnx" || return 1
-
-	# Swap TAESD in, restore the full VAE on exit no matter what.
-	VAE_RESTORE_PENDING=1
-	upload_file "${VAE_CACHE}/taesd_vae.onnx" "models\\sd-turbo-fp16\\vae_decoder" "model.onnx"
-
-	local ready_timeout_s="${XLLAMA_TAESD_READY_TIMEOUT_S:-120}"
-	if ! [[ "$ready_timeout_s" =~ ^[1-9][0-9]*$ ]]; then
-		echo "  FAIL: XLLAMA_TAESD_READY_TIMEOUT_S must be a positive integer (default 120)"
-		echo "§7c TAESD: FAIL"
-		return 1
-	fi
-
-	# Snapshot the last result so a failed generate cannot be scored from it.
-	local before_csv="${TMPDIR_LOCAL}/diffuse-result.before.csv"
-	local after_csv="${TMPDIR_LOCAL}/diffuse-result.csv"
-	: >"$before_csv"
-	fetch_file "diffuse-result.csv" "$before_csv"
-	local run_start
-	run_start=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-	local wall_start=$SECONDS
-	# Best effort: if the unlink lands, a failed generate leaves no file to
-	# misread. Freshness still checks date / content if the DELETE is a no-op.
-	delete_file "diffuse-result.csv"
-
-	# max of PrivateWorkingSet sampled every N s (current, not a peak).
-	# Package family comes from the installed PFN, same transform as start_app.
-	local ws_sample_s="${XLLAMA_TAESD_WS_SAMPLE_S:-5}"
-	if ! [[ "$ws_sample_s" =~ ^[1-9][0-9]*$ ]]; then
-		echo "  FAIL: XLLAMA_TAESD_WS_SAMPLE_S must be a positive integer (default 5)"
-		echo "§7c TAESD: FAIL"
-		return 1
-	fi
-	local package_family="${XLLAMA_PACKAGE_FAMILY:-}"
-	if [[ -z "$package_family" ]]; then
-		# shellcheck disable=SC2001
-		package_family=$(echo "$PFN" | sed 's/_[0-9][0-9.]*_[^_]*__/_/')
-	fi
-	local ws_file="${TMPDIR_LOCAL}/max_sampled_private_ws_mb"
-	: >"$ws_file"
-	(
-		while kill -0 $$ 2>/dev/null; do
-			mb=$(curl "${CURL_AUTH[@]}" --max-time "$ws_sample_s" \
-				"${BASE_URL}/api/resourcemanager/processes" 2>/dev/null |
-				python3 "${REPO_ROOT}/scripts/console_taesd_result.py" private-ws \
-					--package-family "$package_family") || true
-			if [[ -n "$mb" && "$mb" =~ ^[0-9]+$ ]]; then
-				prev=""
-				[[ -s "$ws_file" ]] && prev=$(tr -d '[:space:]' <"$ws_file")
-				if [[ -z "$prev" ]] || ((mb > prev)); then
-					printf '%s\n' "$mb" >"$ws_file"
-				fi
-			fi
-			sleep "$ws_sample_s"
-		done
-	) &
-	TAESD_SAMPLER_PID=$!
-
-	local marker
-	marker=$(
-		run_autopilot 1300 <<JSON
-{"total_timeout_s": 600, "actions": [
-  {"op": "wait_idle", "timeout_s": ${ready_timeout_s}},
-  {"op": "generate_image", "prompt": "a red sports car on a mountain road at sunset", "steps": 1, "seed": 42, "timeout_s": 600},
-  {"op": "quit"}
-]}
-JSON
-	) || true
-	if [[ -n "${TAESD_SAMPLER_PID:-}" ]]; then
-		kill "$TAESD_SAMPLER_PID" 2>/dev/null || true
-		wait "$TAESD_SAMPLER_PID" 2>/dev/null || true
-		TAESD_SAMPLER_PID=""
-	fi
-	local wall_s=$((SECONDS - wall_start))
-	echo "  autopilot: ${marker}"
-	local verdict=0
-	[[ "$marker" == "ok" ]] || {
-		echo "  FAIL: autopilot did not finish ok"
-		verdict=1
-	}
-	fetch_file "diffuse-result.csv" "$after_csv"
-	# Only a row written during this run. Never print a stale vae_ms as ok.
-	local vae_ms=""
-	if ! vae_ms=$(python3 "${REPO_ROOT}/scripts/console_taesd_result.py" assess \
-		--after "$after_csv" --before "$before_csv" --run-start "$run_start"); then
-		verdict=1
-	elif [[ -z "$vae_ms" ]] || ! awk "BEGIN{exit !($vae_ms < 1000)}"; then
-		echo "  FAIL: VAE stage ms='${vae_ms}' not sub-second"
-		verdict=1
-	else
-		local extras="wall_s=${wall_s}"
-		if [[ -s "$ws_file" ]]; then
-			extras="${extras} max_sampled_private_ws_mb=$(tr -d '[:space:]' <"$ws_file")"
-		fi
-		[[ "$marker" == "ok" ]] && echo "  ok: TAESD VAE stage ${vae_ms} ms (<1000) ${extras}"
-	fi
-	[[ $verdict -eq 0 ]] && echo "§7c TAESD: PASS" || echo "§7c TAESD: FAIL"
-	return $verdict
-}
-
-# --- settings ops (routing / sampling / KV-reuse) --------------------------
+# --- settings ops (sampling / KV-reuse / system_prompt) ---------------------
 
 # The Settings dialog is unreachable in Dev Mode (no text input, #117), so the
-# only way to prove the three preference writers work end-to-end is to drive
-# them through the autopilot and read back the persisted settings.json.
-#
-# Deliberately separate from §2 routing: that gate seeds settings.json as a file
-# upload and asserts on routing *behaviour*; this one asserts that the in-app
-# ops actually mutate and persist state.
+# only way to prove the preference writers work end-to-end is to drive them
+# through the autopilot and read back the persisted settings.json.
 validate_settings() {
-	echo "=== settings ops (routing / sampling / kv_reuse / taesd / system_prompt) ==="
-	if ! model_provisioned "smollm2-360m-cpu-int4"; then
-		echo "  FAIL: smollm2-360m-cpu-int4 is not in LocalState\\models\\"
-		echo "  Seed it first:  ./scripts/provision-models.sh smollm2-360m-cpu-int4"
+	echo "=== settings ops (sampling / kv_reuse / system_prompt) ==="
+	if ! model_provisioned_gguf "visionpsy2-490m"; then
+		echo "  FAIL: visionpsy2-490m is not in LocalState\\models\\"
+		echo "  Seed it first:  ./scripts/provision-models.sh visionpsy2-490m"
 		echo "settings ops: FAIL"
 		return 1
 	fi
@@ -1586,11 +934,8 @@ validate_settings() {
 	cat >"${TMPDIR_LOCAL}/settings.json" <<'JSON'
 {
   "system_prompt": "You are a helpful AI assistant.",
-  "model": "smollm2-360m-cpu-int4",
+  "model": "visionpsy2-490m",
   "kv_reuse": true,
-  "routing": 2,
-  "gpu_model": "smollm2-360m-dml-fp16-v2",
-  "diffuse_taesd_vae": false,
   "sampling": {"temperature": 0.8, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.1, "n_predict": 256}
 }
 JSON
@@ -1600,10 +945,8 @@ JSON
 	marker=$(
 		run_autopilot 300 <<'JSON'
 {"total_timeout_s": 120, "actions": [
-  {"op": "set_routing", "routing": 0},
   {"op": "set_sampling", "temperature": 0.55, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.25, "n_predict": 128},
   {"op": "set_kv_reuse", "enabled": false},
-  {"op": "set_taesd", "enabled": true},
   {"op": "set_system_prompt", "text": "You are a terse assistant."},
   {"op": "quit"}
 ]}
@@ -1617,7 +960,7 @@ JSON
 		verdict=1
 	}
 	local op
-	for op in set_routing set_sampling set_kv_reuse set_taesd set_system_prompt; do
+	for op in set_sampling set_kv_reuse set_system_prompt; do
 		if grep -aq "\[autopilot\] action .* ${op} end" "$log"; then
 			echo "  ok: ${op} dispatched"
 		else
@@ -1640,15 +983,13 @@ smp = s.get("sampling", {})
 # kind: "exact" for bool/int (identity-strict for bools), "near" for floats
 # (settings.json is written with %.2f, so compare with a tolerance).
 want = [
-    ("routing", s.get("routing"), 0, "exact"),
     ("kv_reuse", s.get("kv_reuse"), False, "exact"),
     ("temperature", smp.get("temperature"), 0.55, "near"),
     ("top_p", smp.get("top_p"), 0.8, "near"),
     ("top_k", smp.get("top_k"), 20, "exact"),
     ("repetition_penalty", smp.get("repetition_penalty"), 1.25, "near"),
     ("n_predict", smp.get("n_predict"), 128, "exact"),
-    # Seeded false / "You are a helpful AI assistant." above, so a no-op op fails.
-    ("diffuse_taesd_vae", s.get("diffuse_taesd_vae"), True, "exact"),
+    # Seeded "You are a helpful AI assistant." above, so a no-op op fails.
     ("system_prompt", s.get("system_prompt"), "You are a terse assistant.", "exact"),
 ]
 rc = 0
@@ -1682,7 +1023,7 @@ validate_store() {
 	echo "=== Store SKU smoke (chat + catalogue download) ==="
 	local marker log verdict=0
 
-	echo "  -- first-run catalogue download + GGUF chat (lfm25-350m)"
+	echo "  -- first-run catalogue download + GGUF chat (visionpsy2-490m)"
 	marker=$(
 		run_autopilot 900 <<'JSON'
 {"total_timeout_s": 850, "actions": [
@@ -1705,14 +1046,14 @@ JSON
 			echo "  FAIL: download started but did not complete"
 			verdict=1
 		fi
-	elif grep -aq "EnsureModel: 'lfm25-350m' already provisioned" "$log"; then
-		echo "  ok: lfm25-350m already on device (install start-app finished the download)"
+	elif grep -aq "EnsureModel: 'visionpsy2-490m' already provisioned" "$log"; then
+		echo "  ok: visionpsy2-490m already on device (install start-app finished the download)"
 	else
 		echo "  FAIL: no catalogue download and no already-provisioned line"
 		verdict=1
 	fi
 	if grep -aq 'GGUF model loaded via llama.cpp' "$log"; then
-		echo "  ok: lfm25-350m loaded via llama.cpp"
+		echo "  ok: visionpsy2-490m loaded via llama.cpp"
 	else
 		echo "  FAIL: no llama.cpp GGUF session load in the log"
 		verdict=1
@@ -1768,7 +1109,7 @@ run_gate() {
 	rm -f "${SHOTS_DIR}/${name}-"*.png
 	# And drop the in-flight ring, which run_autopilot also does — but a gate can
 	# fail its preflight and never get there. That happened on the first console
-	# run of this feature: taesd bailed on a missing model, and the frames it
+	# run of this feature: a gate bailed on a missing model, and the frames it
 	# published were the previous gate's, showing Dev Home after that gate's own
 	# `quit`. Evidence attributed to the wrong run is worse than no evidence.
 	ring_reset
@@ -1779,7 +1120,7 @@ run_gate() {
 }
 
 usage() {
-	echo "Usage: $0 <routing|settings|gguf|longchat|kvsnap|coderpaste|thinkcut|thinkdone|genroom|taesd|store|all|cleanup>" >&2
+	echo "Usage: $0 <settings|gguf|longchat|kvsnap|genroom|store|all|cleanup>" >&2
 	echo "  cleanup — retry verified removal of chats listed in XLLAMA_CHAT_JOURNAL" >&2
 	echo "            (the retained chat-cleanup.pending from a failed gate)" >&2
 }
@@ -1788,23 +1129,18 @@ CMD="${1:-}"
 # Before any gate touches the console (#645). The app state is read before
 # backup_user_settings stops the app. cleanup and usage touch neither.
 case "$CMD" in
-routing | settings | gguf | longchat | kvsnap | coderpaste | thinkcut | thinkdone | genroom | taesd | store | all)
+settings | gguf | longchat | kvsnap | genroom | store | all)
 	record_app_state
 	backup_user_settings || exit 1
 	;;
 esac
 case "$CMD" in
 cleanup) cleanup_temp_chats ;;
-routing) run_gate routing validate_routing ;;
 settings) run_gate settings validate_settings ;;
 gguf) run_gate gguf validate_gguf ;;
 longchat) run_gate longchat validate_longchat ;;
 kvsnap) run_gate kvsnap validate_kvsnap ;;
-coderpaste) run_gate coderpaste validate_coderpaste ;;
-thinkcut) run_gate thinkcut validate_thinkcut ;;
-thinkdone) run_gate thinkdone validate_thinkdone ;;
 genroom) run_gate genroom validate_genroom ;;
-taesd) run_gate taesd validate_taesd ;;
 store)
 	# Two-line arm on purpose: check-coherence.py treats `name) run_gate` on
 	# one line as a hardware gate in `all`. Store smoke is a separate SKU.
@@ -1812,19 +1148,14 @@ store)
 	;;
 all)
 	rc=0
-	if ! model_provisioned "smollm2-360m-cpu-int4"; then
-		echo "  WARN: smollm2-360m-cpu-int4 missing — launch the app once for catalogue download"
+	if ! model_provisioned_gguf "visionpsy2-490m"; then
+		echo "  WARN: visionpsy2-490m missing — launch the app once for catalogue download"
 	fi
-	run_gate routing validate_routing || rc=1
 	run_gate settings validate_settings || rc=1
 	run_gate gguf validate_gguf || rc=1
 	run_gate longchat validate_longchat || rc=1
 	run_gate kvsnap validate_kvsnap || rc=1
-	run_gate coderpaste validate_coderpaste || rc=1
-	run_gate thinkcut validate_thinkcut || rc=1
-	run_gate thinkdone validate_thinkdone || rc=1
 	run_gate genroom validate_genroom || rc=1
-	run_gate taesd validate_taesd || rc=1
 	echo
 	echo "=== summary ==="
 	[[ $rc -eq 0 ]] && echo "ALL PASS" || echo "SOME FAILED (exit ${rc})"

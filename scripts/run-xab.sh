@@ -3,7 +3,7 @@
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
-#   ./scripts/run-xab.sh --models lfm25-350m,lfm25-1.2b-instruct --include text,kv,h9 --out bench/results/xab-2026-08-26
+#   ./scripts/run-xab.sh --models visionpsy2-490m --include text,kv,h9 --out bench/results/xab-2026-12-22
 #   ./scripts/run-xab.sh --dry-run
 
 set -euo pipefail
@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PROFILE="series-s-devmode"
 HARDWARE="${XLLAMA_BENCH_HARDWARE:-}"
-MODELS="lfm25-230m,lfm25-350m,lfm25-1.2b-instruct"
+MODELS="visionpsy2-490m"
 INCLUDE="text"
 OUT="${REPO_ROOT}/bench/results/xab-$(date -u +%F)"
 RUNS=4
@@ -49,7 +49,7 @@ fi
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "--runs must be positive" >&2; exit 2; }
 IFS=',' read -r -a WORKLOAD_LIST <<<"$INCLUDE"
 for workload in "${WORKLOAD_LIST[@]}"; do
-	case "$workload" in text|kv|diffusion|h9) ;; *) echo "unsupported workload: $workload" >&2; exit 2 ;; esac
+	case "$workload" in text|kv|h9) ;; *) echo "unsupported workload: $workload" >&2; exit 2 ;; esac
 done
 
 mkdir -p "$OUT"
@@ -95,13 +95,6 @@ if [[ ",$INCLUDE," == *,h9,* ]]; then
 	printf 'XAB %s\n' "${cmd[*]}"
 	if ((DRY_RUN == 0)); then "${cmd[@]}"; fi
 fi
-if [[ ",$INCLUDE," == *,diffusion,* ]]; then
-	log="${OUT}/diffusion.log"
-	cmd=("${SCRIPT_DIR}/validate-console.sh" taesd)
-	printf 'XAB %s > %s\n' "${cmd[*]}" "$log"
-	if ((DRY_RUN == 0)); then "${cmd[@]}" >"$log" 2>&1; fi
-fi
-
 python3 - "$OUT" "$PROFILE" "$PROMPT" "$RUNS" "$INCLUDE" "$HARDWARE" "${MODEL_LIST[@]}" <<'PY'
 import json
 import sys

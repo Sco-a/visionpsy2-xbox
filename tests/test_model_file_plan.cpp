@@ -116,8 +116,6 @@ TEST_CASE("plan: #370 (a) old install plus role-tagged sidecars leaves weights a
     CHECK(weight_files_needing_fetch(present, expected).empty());
     CHECK(weight_pins_verified(present, expected));
     CHECK(only_sidecars_missing(present, expected));
-    CHECK(gpu_tree_ready_for_routing(weight_pins_verified(present, expected), true));
-    CHECK_FALSE(gpu_tree_ready_for_routing(weight_pins_verified(present, expected), false));
 }
 
 TEST_CASE("plan: #370 (b) changed weight hash is caught at download/promotion") {
@@ -251,39 +249,6 @@ TEST_CASE("only_sidecars_missing: empty expected is false") {
     CHECK_FALSE(only_sidecars_missing({{L"model.onnx", 1, {}}}, {}));
 }
 
-TEST_CASE("plan: #370 (c) incomplete GPU weights are not routing-ready") {
-    Have present{
-        {L"TERMS", 20, "cc"},
-        {L"ATTRIBUTION", 8, "dd"},
-        {L"tokenizer.json", 50, "bb"},
-    };
-    Pins expected{
-        make_file_pin(L"TERMS", 20, "cc", "licence"),
-        make_file_pin(L"ATTRIBUTION", 8, "dd", "notice"),
-        make_file_pin(L"tokenizer.json", 50, "bb", "data"),
-        make_file_pin(L"weights.bin", 1000, "aa", "weight"),
-    };
-    CHECK_FALSE(weight_pins_verified(present, expected));
-    CHECK_FALSE(gpu_tree_ready_for_routing(weight_pins_verified(present, expected), true));
-    CHECK_FALSE(gpu_ready_for_routing(false, true));
-
-    RoutingSettings s;
-    s.mode = RoutingMode::Auto;
-    s.token_threshold = 1;
-    s.cpu_model = "cpu-model";
-    s.gpu_model = "smollm2-360m-dml-fp16-v2";
-    const bool gpu_ok = gpu_ready_for_routing(
-        gpu_tree_ready_for_routing(weight_pins_verified(present, expected), true), false);
-    auto d = decide_routing(s, 100, false, gpu_ok);
-    CHECK_FALSE(d.use_gpu);
-    CHECK(d.active_model == "cpu-model");
-
-    s.mode = RoutingMode::GpuOnly;
-    auto gpu_only = decide_routing(s, 10, false, gpu_ok);
-    CHECK_FALSE(gpu_only.use_gpu);
-    CHECK(gpu_only.active_model == "cpu-model");
-}
-
 TEST_CASE("weight_pins_verified: missing licence does not invalidate weights") {
     Have present{{L"weights.bin", 1000, "aa"}};
     Pins expected{
@@ -291,41 +256,10 @@ TEST_CASE("weight_pins_verified: missing licence does not invalidate weights") {
         make_file_pin(L"weights.bin", 1000, "aa", "weight"),
     };
     CHECK(weight_pins_verified(present, expected));
-    CHECK(gpu_tree_ready_for_routing(true, true));
     CHECK_FALSE(weight_pins_verified(present, {}));
 }
 
-TEST_CASE("plan: #370 size-only weights without .complete are not routing-ready") {
-    // Routing / EnsureModel listings have no hash. Size match alone must not
-    // make an unmarked tree GPU-ready (failed write, Unverified pin, mid-write
-    // exit, or a mixed tree whose sizes happen to match).
-    Have present{{L"weights.bin", 1000, {}}};
-    Pins expected{make_file_pin(L"weights.bin", 1000, "aa", "weight")};
-    CHECK(weight_pins_verified(present, expected));
-    const bool complete_marker = false;
-    const bool expected_verified =
-        gpu_tree_ready_for_routing(weight_pins_verified(present, expected), complete_marker);
-    CHECK_FALSE(expected_verified);
-    CHECK_FALSE(gpu_ready_for_routing(expected_verified, false));
-
-    RoutingSettings s;
-    s.mode = RoutingMode::Auto;
-    s.token_threshold = 1;
-    s.cpu_model = "cpu-model";
-    s.gpu_model = "smollm2-360m-dml-fp16-v2";
-    auto d = decide_routing(s, 100, false, gpu_ready_for_routing(expected_verified, false));
-    CHECK_FALSE(d.use_gpu);
-    CHECK(d.active_model == "cpu-model");
-}
-
-TEST_CASE("gpu_needs_provision: names alone never heal a missing marker") {
-    CHECK(gpu_needs_provision(false, false));
-    CHECK(gpu_needs_provision(false, true));
-    CHECK(gpu_needs_provision(true, false));
-    CHECK_FALSE(gpu_needs_provision(true, true));
-}
-
-TEST_CASE("skip_provision_early_exits: GPU without marker falls through") {
+TEST_CASE("skip_provision_early_exits: background provision without marker falls through") {
     CHECK(skip_provision_early_exits(false, false));
     CHECK_FALSE(skip_provision_early_exits(false, true));
     CHECK_FALSE(skip_provision_early_exits(true, false));
@@ -334,7 +268,7 @@ TEST_CASE("skip_provision_early_exits: GPU without marker falls through") {
 
 TEST_CASE("sidecar write: no prior marker hashes every file; wrong hash is not Ok") {
     // #370 B5: a same-size weight with the wrong hash must never publish
-    // `.complete` or become GPU-ready. Without a prior marker the background
+    // `.complete`. Without a prior marker the background
     // write includes the weight so classify_file_pin sees the hash.
     Pins expected{
         {L"LICENSE", 10, "lic"},
@@ -353,13 +287,6 @@ TEST_CASE("sidecar write: no prior marker hashes every file; wrong hash is not O
     PresentFile same_size_wrong{L"model.onnx", 100, "badhash"};
     CHECK(classify_file_pin(same_size_wrong, expected[2]) == PinCheck::Refetch);
     CHECK_FALSE(file_pin_satisfied(same_size_wrong, expected[2]));
-
-    const bool names_present = true;
-    const bool had_marker = false;
-    CHECK(gpu_needs_provision(names_present, had_marker));
-    const bool expected_verified = names_present && had_marker;
-    CHECK_FALSE(gpu_ready_for_routing(expected_verified, false));
-    CHECK_FALSE(gpu_ready_for_routing(expected_verified, true));
 }
 
 TEST_CASE("download space includes simultaneous staging and rollback storage") {

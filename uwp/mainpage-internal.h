@@ -19,12 +19,9 @@
     #include "chat-history.h"
     #include "inference-bridge.h"
     #include "xllama/app_settings.h"
-    #include "xllama/cancel_policy.h"
     #include "xllama/chat_prompt.h"
     #include "xllama/compute_admission.h"
     #include "xllama/debug_dashboard.h"
-    #include "xllama/diffusion/request.h"
-    #include "xllama/diffusion/residency.h"
     #include "xllama/kv_store.h"
     #include "xllama/local_knob.h"
     #include "xllama/model_file_plan.h"
@@ -34,7 +31,6 @@
     #include "xllama/preference_capture.h"
     #include "xllama/prompt_budget.h"
     #include "xllama/routing_policy.h"
-    #include "xllama/stability_attribution.h"
     #include "xllama/utf8_utils.h"
 
     #include <winrt/Windows.Data.Json.h>
