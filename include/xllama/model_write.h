@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <type_traits>
 #include <filesystem>
 #include <fstream>
 #include <utility>

@@ -7,6 +7,8 @@
 // side only copies its wide-string manifest entry into CatalogueLoad.
 #pragma once
 
+#include <type_traits>
+
 #include "xllama/app_settings.h"   // settings.json context keys
 #include "xllama/local_knob.h"     // read_local_file
 #include "xllama/routing_policy.h" // catalogue_n_ctx, resolve_gguf_gpu_layers
