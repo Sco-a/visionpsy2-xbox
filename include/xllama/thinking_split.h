@@ -15,6 +15,8 @@
 // block and closes with the square closer is one block, and so on.
 #pragma once
 
+#include <type_traits>
+
 #include <cstddef>
 #include <string>
 #include <string_view>
