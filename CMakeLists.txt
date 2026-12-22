@@ -1,10 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
 
-# Force-include type_traits before any other headers to work around
-# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
-# Set in cache so it persists across subdirectories (llama.cpp)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include type_traits" CACHE STRING "CXX flags" FORCE)
-
 project(xllama LANGUAGES CXX C)
 
 # ------------------------------------------------------------------

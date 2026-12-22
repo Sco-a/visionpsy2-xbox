@@ -12,14 +12,6 @@
 #include <cstddef>
 #include <string_view>
 
-#include "xllama/inference_params.h" // kDefaultNCtx
-
-#include <cstddef>
-#include <functional>
-#include <memory>
-#include <string>
-#include <string_view>
-
 namespace xllama {
 
 // ---------------------------------------------------------------------------
@@ -189,3 +181,5 @@ inline constexpr int estimate_tokens_from_chars(std::size_t chars, double chars_
 inline constexpr int estimate_tokens_from_chars(std::size_t chars) {
     return estimate_tokens_from_chars(chars, kEstimatedCharsPerToken);
 }
+
+} // namespace xllama

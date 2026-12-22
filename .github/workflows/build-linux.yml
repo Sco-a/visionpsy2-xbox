@@ -44,13 +44,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake build-essential libcurl4-openssl-dev \
-            python3-pip clang
-          echo "CC=clang" >> $GITHUB_ENV
-          echo "CXX=clang++" >> $GITHUB_ENV
-          echo "CXXFLAGS=-include type_traits" >> $GITHUB_ENV
-          # Use Clang to avoid GCC 13.0 libstdc++ internal symbol leak (__and_, etc.)
-          echo "CC=clang" >> $GITHUB_ENV
-          echo "CXX=clang++" >> $GITHUB_ENV
+            python3-pip
           # Pinned like the other two linters. apt's ShellCheck is older and
           # does not report findings 0.11 does — so an image bump could turn
           # this red on files nobody touched, and a contributor's newer local
@@ -194,21 +188,21 @@ jobs:
       - name: Apply llama.cpp patches
         run: bash scripts/apply-llama-patches.sh
 
-      - name: Configure (with tests)
+      # AGENTS.md promises CMake 3.22: read every preset, configure linux-test
+      # (doctest through FetchContent), and configure and build linux-debug
+      # through its build preset. Runs before the linux-test build.
+      - name: Configure and build with the minimum supported CMake
         run: |
-          rm -rf build/linux-test
-          cmake -B build/linux-test -S . -G "Unix Makefiles" \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_CXX_FLAGS="-include type_traits" \
-            -DCMAKE_C_COMPILER_FORCE=ON \
-            -DCMAKE_CXX_COMPILER_FORCE=ON \
-            -DCMAKE_CXX_FLAGS_FORCE=ON \
-            -DCMAKE_C_COMPILER_FORCE=ON \
-            -DCMAKE_CXX_FLAGS_FORCE=ON \
-            -DCMAKE_C_COMPILER_FORCE=ON \
-            -DCMAKE_CXX_COMPILER_FORCE=ON \
-            -DCMAKE_CXX_FLAGS_FORCE=ON
+          python3 -m pip install --target "$RUNNER_TEMP/cmake-min" 'cmake==3.22.0'
+          minimum="$RUNNER_TEMP/cmake-min/cmake/data/bin/cmake"
+          "$minimum" --version
+          "$minimum" --list-presets=all
+          "$minimum" --preset linux-test -B "$RUNNER_TEMP/build-min-test"
+          "$minimum" --preset linux-debug
+          "$minimum" --build --preset linux-debug
+
+      - name: Configure (with tests)
+        run: cmake --preset linux-test
 
       - name: Build
         run: cmake --build build/linux-test -j$(nproc)
