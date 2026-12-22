@@ -205,7 +205,7 @@ jobs:
           "$minimum" --build --preset linux-debug
 
       - name: Configure (with tests)
-        run: cmake --preset linux-test
+        run: cmake --preset linux-test -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 
       - name: Build
         run: cmake --build build/linux-test -j$(nproc)
