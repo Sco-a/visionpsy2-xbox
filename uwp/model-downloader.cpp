@@ -1077,7 +1077,6 @@ SessionParams CatalogueSessionParams(const std::string& model) {
         resolve_session_params(model, c, resolve_model_path(model), bridge::gguf_gpu_layers_knob(),
                                bridge::gguf_n_threads_knob());
     sp.prefix_snapshots = prefix_snapshots_enabled(bridge::hybrid_prefix_snapshots_knob());
-    sp.prompt_lookup = bridge::prompt_lookup_knob() != 0;
     sp.kv_q8 = bridge::kv_q8_knob() != 0;
     return sp;
 }

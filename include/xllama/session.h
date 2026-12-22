@@ -57,12 +57,6 @@ struct SessionParams {
     // CPU models (§5e control: 1.00×) and by the llama.cpp backend.
     bool dml_warmup = true;
 
-    // Phase 15 W2 (#210): draft-free prompt-lookup speculative decoding on the
-    // GGUF path. Default OFF — product default is decided after console M3.
-    // ORT sessions ignore this field. Hybrid caches that refuse tail rewind
-    // disable speculation at runtime for that generation (no KV corruption).
-    bool prompt_lookup = false;
-
     // Hybrid/recurrent GGUF sessions keep an in-memory post-prefill prefix
     // snapshot (prefix_snapshot.h) so a later full prompt can restore that
     // prefix instead of prefilling from scratch. On a long prompt the snapshot

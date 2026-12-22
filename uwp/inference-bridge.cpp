@@ -152,9 +152,6 @@ int gguf_n_threads_knob() {
     return ::xllama::read_local_int("gguf_n_threads.txt", ::xllama::kGgufNThreadsKnobAbsent);
 }
 
-int prompt_lookup_knob() {
-    return ::xllama::read_local_int("prompt_lookup.txt", 0);
-}
 
 int kv_q8_knob() {
     // q8_0 SET_ROWS has no CPU implementation (ggml-cpu aborts on a quantized
@@ -227,10 +224,6 @@ void main_loop() {
     // #582: flash attention A/B. Missing or -1 = llama.cpp auto, 0 = off,
     // 1 = on. Host-column tag -fa0 / -fa1, same rationale as -uN.
     const int bench_flash_attn = ::xllama::read_local_int("bench_flash_attn.txt", -1);
-    // Phase 15 W2 (#210): draft-free prompt-lookup speculative decoding.
-    // 0 = off (default); 1 = on. Host-column tag -plookup (CSV has no dedicated
-    // column — same pattern as -kvq8 / -uN).
-    const int bench_prompt_lookup = ::xllama::read_local_int("bench_prompt_lookup.txt", 0);
     // GGUF GPU decode D2b: layers on the d3d12 backend. 0 = CPU. Host tag -gN.
     const int bench_gpu_layers = ::xllama::read_local_int("bench_gpu_layers.txt", 0);
     // D2b: decode exactly n_predict tokens (no EOG / stop sequence). Host tag -noeog.
@@ -289,7 +282,6 @@ void main_loop() {
     params.n_ubatch = bench_ubatch;   // #172: 0 = llama default (512)
     params.kv_q8 = bench_kvq8 != 0;   // #171: q8_0 KV + flash attention
     params.flash_attn = (bench_flash_attn == 0 || bench_flash_attn == 1) ? bench_flash_attn : -1;
-    params.prompt_lookup = bench_prompt_lookup != 0; // #210 W2
     params.n_gpu_layers = bench_gpu_layers;          // D2b: 0 = CPU
     params.greedy = bench_greedy;
     params.stop_sequences = fmt.stop_sequences; // clean stop for Gemma's <end_of_turn>
@@ -334,19 +326,8 @@ void main_loop() {
         host_len += snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-noeog");
     if (bench_greedy)
         host_len += snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-greedy");
-    if (bench_prompt_lookup != 0)
-        snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-plookup");
 
     InferenceResult res = ::xllama::run_inference(params);
-    if (params.prompt_lookup) {
-        char spec_buf[192];
-        snprintf(spec_buf, sizeof(spec_buf),
-                 "[xllama] SPEC_STATS success=%d n_eval=%d t_eval_ms=%.1f "
-                 "n_drafted=%d n_spec_accepted=%d\n",
-                 res.success ? 1 : 0, res.n_eval, res.t_eval_ms, res.n_drafted,
-                 res.n_spec_accepted);
-        log_output(spec_buf);
-    }
     xllama::write_bench_csv(params, res, host_buf);
 #endif
 }

@@ -23,19 +23,15 @@ TEST_CASE("decode_loop: ignore_eog decodes exactly n_predict (opt-in: XLLAMA_TES
         MESSAGE("XLLAMA_TEST_MODEL not set — skipping ignore_eog");
         return;
     }
-    for (const bool lookup : {false, true}) {
-        CAPTURE(lookup);
-        InferenceParams ip;
-        ip.model_path = model_env;
-        ip.prompt = "Reply with the single word OK.";
-        ip.n_predict = 48;
-        ip.temperature = 0.0f;
-        ip.prompt_lookup = lookup;
-        ip.ignore_eog = true;
-        ip.stop_sequences.clear();
-        const InferenceResult r = run_inference(ip);
-        REQUIRE(r.success);
-        CHECK(r.n_eval == ip.n_predict);
-        CHECK_FALSE(r.ended_with_stop);
-    }
+    InferenceParams ip;
+    ip.model_path = model_env;
+    ip.prompt = "Reply with the single word OK.";
+    ip.n_predict = 48;
+    ip.temperature = 0.0f;
+    ip.ignore_eog = true;
+    ip.stop_sequences.clear();
+    const InferenceResult r = run_inference(ip);
+    REQUIRE(r.success);
+    CHECK(r.n_eval == ip.n_predict);
+    CHECK_FALSE(r.ended_with_stop);
 }

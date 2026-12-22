@@ -116,9 +116,6 @@ struct InferenceParams {
     /// Wrap `prompt` with the model's chat template before inference.
     bool chat_template = false;
 
-    /// Draft-free prompt-lookup speculative decoding (GGUF path only; default OFF).
-    bool prompt_lookup = false;
-
     /// Probe CPU memory bandwidth and exit (no model load).
     bool run_membw = false;
 
@@ -200,7 +197,6 @@ enum class DecodeTermination {
     BackendAbort,
     InvalidBatch,
     BackendFailure,
-    RewindFailure,
     Stalled,
 };
 
@@ -251,12 +247,6 @@ struct InferenceResult {
 
     /// GGUF layers actually placed on the d3d12 backend (0 = CPU run).
     int gpu_layers = 0;
-
-    /// Speculative drafts generated (0 when prompt_lookup is off).
-    int n_drafted = 0;
-
-    /// Speculative drafts accepted.
-    int n_spec_accepted = 0;
 
     /// Generated text output.
     std::string output_text;

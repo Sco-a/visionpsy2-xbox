@@ -66,7 +66,7 @@ EXTRA = MINISTRAL | PREFILL | {
     ("bcast_add_w", 1152, 1024, 1),
     ("bcast_add_cpu", 3072, 1, 1),
     ("upscale", 16, 16, 1152),
-    # Narrow 8/16-column tiles for speculative verify and short prefill.
+    # Narrow 8/16-column tiles for short prefill.
     ("q4_k", 3072, 3072, 8),
     ("q4_k", 3072, 3072, 16),
     ("q4_k", 9216, 3072, 8),

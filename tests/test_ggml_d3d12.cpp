@@ -329,16 +329,16 @@ TEST_CASE("ggml_d3d12: GPU-layer request maps to llama params") {
     CHECK(cp.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_ENABLED);
     llama_context_params no_fa = llama_context_default_params();
     no_fa.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
-    apply_gguf_gpu_context(28, no_fa, gguf_gpu_outputs_max(false, false));
+    apply_gguf_gpu_context(28, no_fa, gguf_gpu_outputs_max(false));
     CHECK(no_fa.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED); // a caller's choice stands
 
     // llama.cpp asserts when a batch asks for more outputs than n_outputs_max,
-    // so the cap follows what the context will request: a prompt-lookup verify
-    // batch reads 1 + draft rows, an embedding context every token.
-    CHECK(gguf_gpu_outputs_max(false, true) == 1u + kGgufSpecDraftK);
-    CHECK(gguf_gpu_outputs_max(true, false) == 0u);
+    // so the cap follows what the context will request: one row for prefill
+    // and decode, every token for an embedding context.
+    CHECK(gguf_gpu_outputs_max(false) == 1u);
+    CHECK(gguf_gpu_outputs_max(true) == 0u);
     llama_context_params emb = llama_context_default_params();
-    apply_gguf_gpu_context(28, emb, gguf_gpu_outputs_max(true, true));
+    apply_gguf_gpu_context(28, emb, gguf_gpu_outputs_max(true));
     CHECK(emb.n_outputs_max == outputs_default); // left to llama.cpp
 
 #if !defined(_WIN32)
@@ -586,44 +586,6 @@ TEST_CASE("llama_gpu: token_embd type and tie read from the GGUF header") {
     CHECK_FALSE(gguf_embedding_info("no-such-file.gguf", &t, &has_output));
     std::remove(tied.c_str());
     std::remove(untied.c_str());
-}
-
-// Opt-in: XLLAMA_TEST_MODEL=/path/to/model.gguf. The GPU-path context params
-// must accept a prompt-lookup verify batch (1 + draft logits): with
-// n_outputs_max = 1 llama.cpp aborts in output_reserve. Runs on the CPU — the
-// cap is a llama.cpp context rule, not a d3d12 one.
-TEST_CASE("llama_gpu: GPU-path context accepts a prompt-lookup verify batch (opt-in)") {
-    const char* model_env = std::getenv("XLLAMA_TEST_MODEL");
-    if (!model_env) {
-        MESSAGE("XLLAMA_TEST_MODEL not set — skipping");
-        return;
-    }
-    llama_model* model = llama_model_load_from_file(model_env, llama_model_default_params());
-    REQUIRE(model);
-    llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = 512;
-    apply_gguf_gpu_context(1, cp, gguf_gpu_outputs_max(false, true));
-    llama_context* ctx = llama_init_from_model(model, cp);
-    REQUIRE(ctx);
-    const llama_vocab* vocab = llama_model_get_vocab(model);
-    std::vector<llama_token> toks(16);
-    const int n = llama_tokenize(vocab, "The quick brown fox", 19, toks.data(), 16, true, false);
-    REQUIRE(n > 0);
-    CHECK(llama_decode(ctx, llama_batch_get_one(toks.data(), n)) == 0);
-    const int n_verify = 1 + kSpecDraftKDefault;
-    llama_batch b = llama_batch_init(n_verify, 0, 1);
-    for (int i = 0; i < n_verify; ++i) {
-        b.token[i] = toks[static_cast<std::size_t>(i % n)];
-        b.pos[i] = n + i;
-        b.n_seq_id[i] = 1;
-        b.seq_id[i][0] = 0;
-        b.logits[i] = 1;
-    }
-    b.n_tokens = n_verify;
-    CHECK(llama_decode(ctx, b) == 0);
-    llama_batch_free(b);
-    llama_free(ctx);
-    llama_model_free(model);
 }
 
 TEST_CASE("d3d12: phase counters never report missing GPU time as zero") {

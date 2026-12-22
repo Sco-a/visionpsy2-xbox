@@ -7,7 +7,7 @@
 #   source ~/.config/xllama/xbox-env
 #   ./scripts/bench-xbox-gguf.sh <model-dir-name> [--threads N] [--runs N] [--prompt file]
 #                                [--out FILE] [--gpu-sample] [--ctx N] [--n-predict N]
-#                                [--max-length N] [--keep-config] [--prompt-lookup]
+#                                [--max-length N] [--keep-config]
 #
 # Arguments:
 #   model-dir-name   Model directory name in LocalState/models/ (e.g. ministral-3-3b-reasoning-2512-q4km)
@@ -47,8 +47,6 @@
 #   --ignore-eog     Decode exactly n_predict tokens via bench_ignore_eog.txt
 #                    (no EOG / stop-sequence end). Host column tagged -noeog.
 #                    Use for A/Bs whose arms reach EOG at different points.
-#   --prompt-lookup  Phase 15 W2 (#210): draft-free n-gram speculative decoding
-#                    via bench_prompt_lookup.txt=1. Host column tagged -plookup.
 #                    Off (file deleted) when the flag is absent so a prior on
 #                    run cannot leak into the next.
 #   --timeout S      Harness wait for bench-result.csv.done (default: 300, or
@@ -92,7 +90,6 @@ KVQ8=0          # 1 = q8_0 KV + flash attention; #171 A/B knob, GGUF only
 FLASH_ATTN=-1   # -1 = llama.cpp auto, 0 = off, 1 = on; #582 A/B knob, GGUF only
 GPU_LAYERS=0    # D2b: GGUF layers on the d3d12 backend; 0 = CPU
 IGNORE_EOG=0    # D2b: 1 = decode exactly n_predict tokens
-PROMPT_LOOKUP=0 # 1 = W2 prompt-lookup; #210 A/B knob, GGUF only
 N_RUNS=4        # warmup run 1 dropped; runs 2..N recorded individually (W1.1) → 3 by default
 BENCH_TIMEOUT_S="${XLLAMA_BENCH_TIMEOUT_S:-300}"
 STALL_TIMEOUT_S=""          # empty = in-app default (180); 0 = disable
@@ -148,10 +145,6 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--ignore-eog)
 		IGNORE_EOG=1
-		shift
-		;;
-	--prompt-lookup)
-		PROMPT_LOOKUP=1
 		shift
 		;;
 	--timeout)
@@ -398,7 +391,6 @@ bench_host_base() {
 	((FLASH_ATTN >= 0)) && host+="-fa${FLASH_ATTN}"
 	((GPU_LAYERS > 0)) && host+="-g${GPU_LAYERS}"
 	((IGNORE_EOG != 0)) && host+="-noeog"
-	((PROMPT_LOOKUP != 0)) && host+="-plookup"
 	printf '%s' "$host"
 }
 
@@ -523,7 +515,6 @@ printf '%d' "$KVQ8" >"${TMPDIR_LOCAL}/bench_kvq8.txt"
 printf '%d' "$FLASH_ATTN" >"${TMPDIR_LOCAL}/bench_flash_attn.txt"
 printf '%d' "$GPU_LAYERS" >"${TMPDIR_LOCAL}/bench_gpu_layers.txt"
 printf '%d' "$IGNORE_EOG" >"${TMPDIR_LOCAL}/bench_ignore_eog.txt"
-printf '%d' "$PROMPT_LOOKUP" >"${TMPDIR_LOCAL}/bench_prompt_lookup.txt"
 if [[ -n "$STALL_TIMEOUT_S" ]]; then
 	printf '%d' "$STALL_TIMEOUT_S" >"${TMPDIR_LOCAL}/bench_stall_timeout.txt"
 fi
@@ -592,13 +583,7 @@ for ((run = 1; run <= N_RUNS; run++)); do
 	upload_to_localstate "${TMPDIR_LOCAL}/bench_flash_attn.txt"
 	upload_to_localstate "${TMPDIR_LOCAL}/bench_gpu_layers.txt"
 	upload_to_localstate "${TMPDIR_LOCAL}/bench_ignore_eog.txt"
-	if ((PROMPT_LOOKUP != 0)); then
-		upload_to_localstate "${TMPDIR_LOCAL}/bench_prompt_lookup.txt"
-	else
-		# A prior --prompt-lookup run must not leave the knob on.
-		delete_from_localstate "bench_prompt_lookup.txt"
-		verify_deleted "bench_prompt_lookup.txt" 5 || true
-	fi
+
 	if [[ -n "$STALL_TIMEOUT_S" ]]; then
 		upload_to_localstate "${TMPDIR_LOCAL}/bench_stall_timeout.txt"
 	else

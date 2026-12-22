@@ -11,7 +11,6 @@
 #include "llama.h"
 #include "xllama/ggml_d3d12.h"
 #include "xllama/platform.h"
-#include "xllama/speculative.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -182,21 +181,14 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
     return requested;
 }
 
-// Draft depth used by the app and the bench when prompt lookup is on. Eight
-// drafts fit the n8 F32X verify tile, so a verify costs one weight read
-// instead of one per draft. The library default (kSpecDraftKDefault) stays at
-// 2 for the pure-function tests.
-inline constexpr int kGgufSpecDraftK = 8;
-
 // Most logits rows a context will request per ubatch, for n_outputs_max: one
-// for prefill and decode, 1 + draft for a prompt-lookup verify batch
-// (decode_loop.h), unlimited (0 = llama.cpp's default) for embeddings, which
-// output every token. llama.cpp asserts in output_reserve when a batch asks
-// for more, so this must cover every batch the context will see.
-inline uint32_t gguf_gpu_outputs_max(bool embeddings, bool prompt_lookup) {
+// for prefill and decode, unlimited (0 = llama.cpp's default) for embeddings,
+// which output every token. llama.cpp asserts in output_reserve when a batch
+// asks for more, so this must cover every batch the context will see.
+inline uint32_t gguf_gpu_outputs_max(bool embeddings) {
     if (embeddings)
         return 0;
-    return 1u + (prompt_lookup ? static_cast<uint32_t>(kGgufSpecDraftK) : 0u);
+    return 1u;
 }
 
 // KV cache and attention stay on the CPU in ordinary memory unless the opt-in

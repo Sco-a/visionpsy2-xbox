@@ -63,21 +63,6 @@ TEST_CASE("CLI parsing: progress and stall flags") {
     CHECK(params.stall_timeout_s == 90);
 }
 
-TEST_CASE("CLI parsing: --prompt-lookup defaults off and opts in") {
-    {
-        const char* argv[] = {"xllama-cli", "-m", "m.gguf", "-p", "hi"};
-        xllama::InferenceParams params;
-        CHECK(xllama::parse_cli_args(5, const_cast<char**>(argv), params));
-        CHECK_FALSE(params.prompt_lookup);
-    }
-    {
-        const char* argv[] = {"xllama-cli", "-m", "m.gguf", "-p", "hi", "--prompt-lookup"};
-        xllama::InferenceParams params;
-        CHECK(xllama::parse_cli_args(6, const_cast<char**>(argv), params));
-        CHECK(params.prompt_lookup);
-    }
-}
-
 namespace {
 bool parse_option(const char* option, const char* value, xllama::InferenceParams& params) {
     const char* argv[] = {"xllama-cli", "--membw", option, value, nullptr};

@@ -50,7 +50,6 @@ static void print_help(const char* prog) {
                  "                       0 = llama default 512\n"
                  "      --kv-q8          q8_0 KV cache + flash attention (#171); falls\n"
                  "                       back to F16 KV if the arch refuses flash attn\n"
-                 "      --prompt-lookup  Draft-free n-gram speculative decoding (GGUF;\n"
                  "                       Phase 15 W2 #210). Default off; host timings are\n"
                  "                       not product claims — console A/B decides ship\n"
                  "      --membw          Run the CPU memory-bandwidth micro-bench and\n"
@@ -201,7 +200,6 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
         {"system", required_argument, nullptr, 17},
         {"kv-q8", no_argument, nullptr, 18},
         {"ramceil", no_argument, nullptr, 19},
-        {"prompt-lookup", no_argument, nullptr, 20},
         {"gpubw", no_argument, nullptr, 21},
         {"gpugemv", no_argument, nullptr, 22},
         {"diskbw", no_argument, nullptr, 23},
@@ -291,9 +289,6 @@ bool parse_cli_args(int argc, char** argv, InferenceParams& out) {
             break;
         case 19:
             out.run_ramceil = true;
-            break;
-        case 20:
-            out.prompt_lookup = true;
             break;
         case 21:
             out.run_gpubw = true;

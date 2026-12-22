@@ -12615,7 +12615,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q4_K, "q4_k", 3072, 9216, 1},
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 31},
         {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 31},
-        // Speculative-verify and short-prefill widths: the 8/16-column tiles.
+        // Short-prefill and narrow widths: the 8/16-column tiles.
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 8},
         {GGML_TYPE_Q4_K, "q4_k", 3072, 3072, 16},
         {GGML_TYPE_Q4_K, "q4_k", 9216, 3072, 8},

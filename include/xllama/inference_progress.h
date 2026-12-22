@@ -62,7 +62,7 @@ inline const char* inference_phase_name(InferencePhase phase) {
 }
 
 /// True when a decode-progress line should be emitted. Token cadence uses
-/// integer division so a speculative jump that skips the exact multiple still
+/// integer division so a jump that skips the exact multiple still
 /// logs. Time cadence is independent: a hang at token 5 still identifies the
 /// phase after |every_ms|.
 inline bool should_log_decode_progress(int n_generated, int last_logged, int every_n,
