@@ -119,7 +119,7 @@ source "${SCRIPT_DIR}/wdp-file-upload.sh"
 source "${SCRIPT_DIR}/console-temp-chats.sh"
 
 console_exit() {
-	local rc="$1" preserve=0 vae_failed=0 settings_failed=0
+	local rc="$1" preserve=0 settings_failed=0
 	trap - EXIT
 	if [[ -n "${TAESD_SAMPLER_PID:-}" ]]; then
 		kill "$TAESD_SAMPLER_PID" 2>/dev/null || true
