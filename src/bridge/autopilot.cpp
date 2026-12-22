@@ -13,7 +13,7 @@ namespace {
 // Ops the driver implements. Adding one here without adding a branch to ApRun
 // makes a script that validates and then fails at run time, so the two lists
 // belong together; check-coherence.py asserts the documentation side.
-constexpr std::array<const char*, 18> kOps = {
+constexpr std::array<const char*, 14> kOps = {
     "send",         "new_chat",     "load_chat",         "set_model", "set_api",
     "set_sampling", "set_kv_reuse", "set_system_prompt", "wait_idle", "mark",
     "show_pane",    "gpu_selftest", "dump_logits",       "quit"};

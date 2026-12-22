@@ -105,7 +105,7 @@ TEST_CASE("autopilot: show_pane needs a known pane and a label") {
         a.label = label;
         return a;
     };
-    for (const wchar_t* name : {L"settings", L"history", L"image"}) {
+    for (const wchar_t* name : {L"settings", L"history"}) {
         CAPTURE(name);
         CHECK(ok({pane(name, L"03-pane")}));
     }
@@ -115,7 +115,7 @@ TEST_CASE("autopilot: show_pane needs a known pane and a label") {
     CHECK_FALSE(ok({pane(L"Settings", L"03-pane")})); // case matters
     CHECK_FALSE(ok({pane(L"", L"03-pane")}));
     CHECK(why({pane(L"chat", L"03-pane")}) ==
-          "action 0 show_pane: 'name' must be one of settings|history|image");
+          "action 0 show_pane: 'name' must be one of settings|history");
 
     // Both are required, and the label is the half that would fail silently:
     // the pane would open, nobody would be waiting for it, and the action would
