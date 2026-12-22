@@ -1,6 +1,9 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 
+#include <type_traits>
+#include <cstdint>
+
 #include "xllama/prompt_budget.h"
 
 #include "xllama/api_policy.h"     // default_max_tokens

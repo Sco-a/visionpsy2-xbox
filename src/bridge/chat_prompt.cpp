@@ -1,6 +1,9 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 
+#include <type_traits>
+#include <cstdint>
+
 #include "xllama/chat_prompt.h"
 
 #include "xllama/reasoning_control.h"
