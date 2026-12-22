@@ -142,9 +142,8 @@ struct ModelInfo {
 // "repetition_penalty":…,"source":{<field>:"default"|"model"}}.
 std::string models_list_json(const std::vector<ModelInfo>& models, std::int64_t created);
 
-// GET /api/catalog lists a bundled catalogue entry unless its id is withdrawn
-// (withdrawn_models.h) or it is a diffusion asset, which the image dialog owns
-// and /api/pull never fetches.
+// GET /api/catalog lists a bundled catalogue entry unless it is a diffusion
+// asset, which the image dialog owns and /api/pull never fetches.
 bool catalog_lists_entry(const std::string& id, const std::string& kind);
 
 // One entry of the package's trusted catalogue. /v1/models stays "servable"

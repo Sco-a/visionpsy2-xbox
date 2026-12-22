@@ -82,12 +82,9 @@ TEST_CASE("build_api_capabilities follows the compiled backends") {
     CHECK(caps.catalog);
 }
 
-TEST_CASE("catalog_lists_entry leaves out withdrawn ids and diffusion assets") {
-    CHECK(xllama::catalog_lists_entry("lfm25-350m", "gguf"));
-    CHECK(xllama::catalog_lists_entry("smollm2-360m-cpu-int4", "ort-genai"));
-    CHECK(xllama::catalog_lists_entry("embed-bge-m3", "gguf"));
-    CHECK_FALSE(xllama::catalog_lists_entry("qwen25-coder-3b", "gguf"));
-    CHECK_FALSE(xllama::catalog_lists_entry("sd-turbo", "diffusion"));
+TEST_CASE("catalog_lists_entry leaves out diffusion assets and empty ids") {
+    CHECK(xllama::catalog_lists_entry("visionpsy2-490m", "gguf"));
+    CHECK_FALSE(xllama::catalog_lists_entry("anything", "diffusion"));
     CHECK_FALSE(xllama::catalog_lists_entry("", "gguf"));
 }
 

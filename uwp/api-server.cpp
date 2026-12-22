@@ -2998,8 +2998,8 @@ bool pull_entry_loads_as_bundled(const ::xllama::ManifestEntry& bundled,
 }
 
 // GET /api/catalog (#658): the package's trusted catalogue, the list /api/pull
-// downloads from, without withdrawn ids or diffusion assets
-// (catalog_lists_entry). /v1/models stays "servable"; this is "downloadable".
+// downloads from, without diffusion assets (catalog_lists_entry).
+// /v1/models stays "servable"; this is "downloadable".
 // Fields come from the bundled entry with the rules /v1/models uses (n_ctx,
 // sampling, reasoning, embedding); "installed" is membership in /v1/models and
 // "pullable" is the pull admission above.

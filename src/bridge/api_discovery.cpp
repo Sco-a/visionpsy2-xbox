@@ -5,7 +5,6 @@
 #include "xllama/api_sampling.h"
 #include "xllama/json_utils.h"
 #include "xllama/llama_patches.h"
-#include "xllama/withdrawn_models.h"
 
 #include <charconv>
 
@@ -145,7 +144,7 @@ std::string models_list_json(const std::vector<ModelInfo>& models, std::int64_t 
 }
 
 bool catalog_lists_entry(const std::string& id, const std::string& kind) {
-    return !id.empty() && kind != "diffusion" && !model_id_is_withdrawn(id);
+    return !id.empty() && kind != "diffusion";
 }
 
 std::string catalog_json(const std::vector<CatalogEntryInfo>& entries) {

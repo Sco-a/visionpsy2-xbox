@@ -94,8 +94,6 @@ conversions, diffusion assets) were removed from this fork.
 
 VisionPsy2-490M: Apache-2.0. Author: qvac. Source: https://huggingface.co/qvac/VisionPsy2-490M-GGUF. Q4_K_M imat main model and Q8_0 vision projector, downloaded at runtime; not bundled with the app.
 
-Qwen2.5-Coder-3B-Instruct: Qwen Research License (non-commercial). Benchmarked only; not distributed or offered in the model list.
-
 ## Other
 
 CppWinRT NuGet projections and VCLibs are Microsoft redistributables required
