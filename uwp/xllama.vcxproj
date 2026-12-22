@@ -396,7 +396,7 @@
     <ClInclude Include="..\include\xllama\startup_progress.h" />
     <ClCompile Include="..\src\bridge\thinking_split.cpp" />
     <ClCompile Include="..\src\bridge\tool_budget.cpp" />
-    <ClCompile Include="..\src\bridge\moe_streaming.cpp" />
+
     <ClCompile Include="..\src\bridge\http_framing.cpp" />
     <ClCompile Include="..\src\bridge\sse.cpp" />
     <ClCompile Include="..\src\bridge\stop_sequence_filter.cpp" />

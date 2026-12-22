@@ -150,12 +150,12 @@ python3 -m unittest tests/pithos_state.py tests/pithos_bench.py tests/pithos_par
 python3 -m unittest tests/test_check_sanitizer_build.py
 ```
 
-The numerical comparator tests need numpy (and `pyyaml` for gguf-py in `test_make_moe_fixture.py`), which CI installs for them:
+The numerical comparator tests need numpy, which CI installs for them:
 
 ```bash
-python3 -m unittest tests/test_cpu_smoke.py tests/test_compare_logits.py tests/test_verify_moe_parity.py tests/test_compare_tensors.py \
+python3 -m unittest tests/test_cpu_smoke.py tests/test_compare_logits.py tests/test_compare_tensors.py \
   tests/test_control_parity.py tests/test_check_matmul_reference.py \
-  tests/test_paired_bench_summary.py tests/test_make_moe_fixture.py \
+  tests/test_paired_bench_summary.py \
   tests/test_adr0010_maincoder_declaration.py
 ```
 
@@ -360,8 +360,6 @@ If you change a contract, update the owning doc in the same PR
 
 | Change                                            | Update                                                                                             |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| MoE milestone, sequence or gate                   | `docs/superpowers/plans/2026-11-24-moe-engineering-program.md` (plan of record)                    |
-| SSD MoE contribution stage or acceptance evidence | `docs/research/moe-upstream-readiness.md` (evidence), `ROADMAP.md` (summary), #479–#481 (tracking) |
 | Product intent / public positioning               | `docs/positioning.md` and `docs/reuse-in-a-game.md`                                                |
 | Module boundaries, routing, session ownership     | `docs/architecture.md`                                                                             |
 | User-facing UI steps                              | `docs/using-the-app.md`                                                                            |
