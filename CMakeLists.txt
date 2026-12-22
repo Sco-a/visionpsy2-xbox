@@ -9,16 +9,25 @@ if(NOT CMAKE_CXX_COMPILER)
     set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
 endif()
 
-# Force-include type_traits before any other headers to work around
-# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
-# This must be set before project() so it applies to all targets including llama.cpp subdirectory
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include type_traits")
+# Force Clang to avoid GCC 13/14 libstdc++ internal symbol leak (__and_, etc.)
+# Must be set BEFORE project() so CMake uses the right compiler.
+if(NOT CMAKE_C_COMPILER)
+    set(CMAKE_C_COMPILER "clang" CACHE STRING "C compiler" FORCE)
+endif()
+if(NOT CMAKE_CXX_COMPILER)
+    set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
+endif()
 
 # Debug: show which compiler is being used
 message(STATUS "C compiler: ${CMAKE_C_COMPILER}")
 message(STATUS "CXX compiler: ${CMAKE_CXX_COMPILER}")
 
 project(xllama LANGUAGES CXX C)
+
+# Force-include type_traits before any other headers to work around
+# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
+# Apply globally before adding subdirectories so it affects llama.cpp too
+add_compile_options(-include type_traits)
 
 # ------------------------------------------------------------------
 # Options
