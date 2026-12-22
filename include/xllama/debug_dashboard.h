@@ -78,7 +78,6 @@ struct DebugDashboardInputs {
 
     bool gui_generating = false;
 
-
     // No queue exists on current main; leave unset so the snapshot says so.
     std::optional<uint64_t> queue_depth;
 };

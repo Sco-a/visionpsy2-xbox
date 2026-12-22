@@ -55,8 +55,8 @@ TEST_CASE("manifest merge: unmentioned base entries survive (no whole-catalogue 
     std::vector<Entry> ov{{L"model-x", 99}};
     merge_manifest_entries(base, std::move(ov));
     CHECK(base.size() == 4);
-    CHECK(names(base) == std::vector<std::wstring>{L"visionpsy2-490m", L"model-b", L"model-c",
-                                                   L"model-x"});
+    CHECK(names(base) ==
+          std::vector<std::wstring>{L"visionpsy2-490m", L"model-b", L"model-c", L"model-x"});
 }
 
 TEST_CASE("manifest merge: replace + append in one override, applied in override order") {

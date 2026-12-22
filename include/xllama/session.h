@@ -64,7 +64,6 @@ struct SessionParams {
     // in that tail can still restore. Default on; set false (or
     // LocalState\hybrid-prefix-snapshots.txt = 0) to opt out.
     bool prefix_snapshots = true;
-
 };
 
 struct GenerateParams {
@@ -186,7 +185,6 @@ struct GenerateParams {
 };
 
 struct Session;
-
 
 // Session owns the loaded model and tokenizer.
 // Thread safety: generate() must not be called concurrently.

@@ -28,7 +28,7 @@ struct AutopilotAction {
     // the parser's single payload slot fills from the first key it finds with
     // "name" ahead of "label" — so sharing would have dropped the label in
     // silence and left the host waiting for a mark that never matched.
-    std::wstring label; // mark / show_pane
+    std::wstring label;            // mark / show_pane
     bool enabled{false};           // set_api / set_kv_reuse
     bool has_enabled{false};       // 'enabled' was present (set_kv_reuse requires it:
                                    // the default would silently mean "disable")

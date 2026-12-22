@@ -415,7 +415,6 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
         }
         if (out.n_generated >= p.n_predict)
             break;
-
     }
     return out;
 }

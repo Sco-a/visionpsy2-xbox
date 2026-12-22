@@ -167,8 +167,8 @@ double shortest(float f) {
 bool AppSettings::operator==(const AppSettings& o) const {
     return system_prompt == o.system_prompt && model == o.model && kv_reuse == o.kv_reuse &&
            debug_dashboard == o.debug_dashboard && sampling == o.sampling &&
-           n_predict == o.n_predict &&
-           n_ctx == o.n_ctx && n_batch == o.n_batch && n_ubatch == o.n_ubatch;
+           n_predict == o.n_predict && n_ctx == o.n_ctx && n_batch == o.n_batch &&
+           n_ubatch == o.n_ubatch;
 }
 
 AppSettingsLoad parse_app_settings(std::string_view text) {

@@ -114,7 +114,8 @@ TEST_CASE("app settings: missing keys keep the defaults") {
 }
 
 TEST_CASE("app settings: malformed JSON gives the defaults and an error, never throws") {
-    for (const char* bad : {"", "not json", "{\"kv_reuse\": true,", "[1,2,3]", "\"text\"", "null"}) {
+    for (const char* bad :
+         {"", "not json", "{\"kv_reuse\": true,", "[1,2,3]", "\"text\"", "null"}) {
         const auto r = parse_app_settings(bad);
         CHECK_FALSE(r.error.empty());
         CHECK(r.settings == AppSettings{});
@@ -139,8 +140,8 @@ TEST_CASE("app settings: a wrong type or out-of-range value rejects only that fi
     CHECK_FALSE(r.settings.sampling.top_k);
     CHECK(r.settings.n_predict == d.n_predict);
     CHECK_FALSE(r.settings.sampling.repetition_penalty);
-    for (const char* key : {"kv_reuse", "model", "sampling.temperature",
-                            "sampling.top_k", "sampling.n_predict", "sampling.repetition_penalty"})
+    for (const char* key : {"kv_reuse", "model", "sampling.temperature", "sampling.top_k",
+                            "sampling.n_predict", "sampling.repetition_penalty"})
         CHECK_MESSAGE(rejected(r, key), key);
     CHECK_FALSE(rejected(r, "sampling.top_p"));
 }

@@ -84,7 +84,6 @@ inline uint64_t fnv1a_hash(const std::string& text) {
 
 namespace xllama {
 
-
 // Log the D3D12 counters accumulated by one generation phase. The backend
 // resets them on read, so the prefill call must happen before decode starts.
 static void log_d3d12_generation_phase(const char* phase) {
@@ -268,14 +267,12 @@ class LlamaSession final : public Session {
     ContextShiftMode m_shift_mode = ContextShiftMode::None;
     bool m_can_shift = false;
 
-    explicit LlamaSession(LlamaModelPtr model, int n_ctx, int n_threads, int n_batch,
-                          int n_ubatch, bool kv_q8, bool prefix_snapshots,
-                          int gpu_layers, std::string model_path,
+    explicit LlamaSession(LlamaModelPtr model, int n_ctx, int n_threads, int n_batch, int n_ubatch,
+                          bool kv_q8, bool prefix_snapshots, int gpu_layers, std::string model_path,
                           const llama_model_params& mparams,
                           const SessionMemory* admitted = nullptr)
-        : m_model(std::move(model)), m_n_ctx(n_ctx), m_n_threads(n_threads),
-          m_n_batch(n_batch), m_n_ubatch(n_ubatch),
-          m_kv_q8(kv_q8), m_prefix_snapshots(prefix_snapshots),
+        : m_model(std::move(model)), m_n_ctx(n_ctx), m_n_threads(n_threads), m_n_batch(n_batch),
+          m_n_ubatch(n_ubatch), m_kv_q8(kv_q8), m_prefix_snapshots(prefix_snapshots),
           m_gpu_layers(gpu_layers), m_model_path(std::move(model_path)), m_mparams(mparams) {
         if (admitted) {
             m_admitted_context_mb = admitted->host_context_mb;
@@ -325,9 +322,8 @@ class LlamaSession final : public Session {
         if (m_ctx)
             return true;
         {
-            llama_context_params cparams =
-                make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
-                                    m_kv_q8, for_embedding);
+            llama_context_params cparams = make_context_params(
+                m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers, m_kv_q8, for_embedding);
             if (for_embedding && !admit_new_context(cparams, err))
                 return false;
             m_ctx.reset(llama_init_from_model(m_model.get(), cparams));
@@ -915,8 +911,8 @@ class LlamaSession final : public Session {
 
         char log_buf[320];
         snprintf(log_buf, sizeof(log_buf),
-                 "[xllama] session generate: n=%d prefill=%.1fms (%d tok) reuse=%d\n",
-                 n_generated, res.t_p_eval_ms, res.n_p_eval, gp.reuse_kv && !gp.reset_kv);
+                 "[xllama] session generate: n=%d prefill=%.1fms (%d tok) reuse=%d\n", n_generated,
+                 res.t_p_eval_ms, res.n_p_eval, gp.reuse_kv && !gp.reset_kv);
         log_output(log_buf);
         {
             char hb[192];
@@ -959,7 +955,6 @@ class LlamaSession final : public Session {
             return 0;
         return -n;
     }
-
 
     EmbeddingResult embed(const EmbeddingParams& params) override {
         EmbeddingResult result;
@@ -1254,8 +1249,8 @@ class LlamaSession final : public Session {
         char desc[192] = {};
         llama_model_desc(m_model.get(), desc, sizeof(desc) - 1);
         char buf[320];
-        snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d params=%llu %s", kStateVersion,
-                 m_n_ctx, m_kv_q8 ? 1 : 0,
+        snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d params=%llu %s", kStateVersion, m_n_ctx,
+                 m_kv_q8 ? 1 : 0,
                  static_cast<unsigned long long>(llama_model_n_params(m_model.get())), desc);
         return buf;
     }
@@ -1571,7 +1566,6 @@ class LlamaSession final : public Session {
     }
 };
 
-
 namespace detail {
 // Everything a GGUF load is decided from, built once for both the load and
 // the memory estimate.
@@ -1606,9 +1600,8 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     if (plan.n_ctx < session_n_ctx(sp.n_ctx))
         log_output("[xllama] Session: n_ctx " + std::to_string(session_n_ctx(sp.n_ctx)) +
                    " capped at the model's trained context " + std::to_string(plan.n_ctx) + "\n");
-    plan.chat_cparams =
-        make_context_params(plan.n_ctx, plan.n_threads, sp.n_batch, sp.n_ubatch, plan.gpu_layers,
-                            sp.kv_q8, /*for_embedding=*/false);
+    plan.chat_cparams = make_context_params(plan.n_ctx, plan.n_threads, sp.n_batch, sp.n_ubatch,
+                                            plan.gpu_layers, sp.kv_q8, /*for_embedding=*/false);
     return plan;
 }
 
@@ -1692,8 +1685,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     }
     auto session = std::make_unique<LlamaSession>(
         LlamaModelPtr(raw_model), n_ctx, n_threads, sp.n_batch, sp.n_ubatch, sp.kv_q8,
-        sp.prefix_snapshots, gpu_layers, abs_path, mparams,
-        need ? &*need : nullptr);
+        sp.prefix_snapshots, gpu_layers, abs_path, mparams, need ? &*need : nullptr);
 
     return session;
 }
