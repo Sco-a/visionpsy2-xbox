@@ -6,6 +6,7 @@
 #include "xllama/d3d12_quant_cache.h"
 #include "xllama/ggml_d3d12.h"
 
+#include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
@@ -1411,6 +1412,59 @@ TEST_CASE("ggml: patch embed front-end via backend sched on CPU (0013 graph prob
     CHECK(any_nonzero);
     ggml_backend_sched_free(sched);
     ggml_backend_free(backend);
+    ggml_free(ctx);
+}
+
+// Production-shaped shortconv allocation: the SSM_CONV output must not reuse
+// the qkv_mixed or gathered-state storage while the fused prescan reads them.
+// ggml_set_output is the builder-side guard used by patch 0018.
+TEST_CASE("ggml: shortconv output pinning prevents allocator reuse") {
+    constexpr std::int64_t C = 4, rows = 12, lines = 4;
+    ggml_init_params ip = {};
+    ip.mem_size = 128 * ggml_tensor_overhead() + ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx = ggml_init(ip);
+    REQUIRE(ctx != nullptr);
+
+    ggml_tensor* cache = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, rows, lines);
+    ggml_tensor* ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+    ggml_tensor* states = ggml_reshape_2d(ctx, cache, rows, lines);
+    ggml_tensor* gathered = ggml_get_rows(ctx, states, ids);
+    ggml_tensor* output_states = ggml_view_2d(ctx, gathered, rows, 1, gathered->nb[1], 0);
+    ggml_tensor* conv_states = ggml_reshape_3d(ctx, output_states, 3, C, 1);
+    ggml_tensor* x1 = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, C, 1, 1);
+    ggml_tensor* x2 = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, C, 1, 1);
+    ggml_tensor* qkv = ggml_add(ctx, x1, x2);
+    ggml_tensor* bx = ggml_transpose(ctx, qkv);
+    ggml_tensor* concat = ggml_concat(ctx, conv_states, bx, 0);
+    ggml_tensor* last =
+        ggml_view_3d(ctx, concat, 3, C, 1, concat->nb[1], concat->nb[2], 3 * sizeof(float));
+    ggml_tensor* cpy_dst = ggml_view_2d(ctx, cache, rows, 1, cache->nb[1], 0);
+    ggml_tensor* kernel = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4, C);
+
+    ggml_cgraph* graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, output_states);
+    ggml_build_forward_expand(graph, ggml_cpy(ctx, last, cpy_dst));
+    ggml_tensor* y = ggml_ssm_conv(ctx, concat, kernel);
+    ggml_build_forward_expand(graph, y);
+    ggml_set_output(qkv);
+    ggml_set_output(output_states);
+
+    ggml_gallocr_t galloc = ggml_gallocr_new(ggml_backend_cpu_buffer_type());
+    REQUIRE(galloc != nullptr);
+    REQUIRE(ggml_gallocr_alloc_graph(galloc, graph));
+
+    const auto overlaps = [](const ggml_tensor* a, const ggml_tensor* b) {
+        if (!a->data || !b->data)
+            return true;
+        const auto abeg = reinterpret_cast<std::uintptr_t>(a->data);
+        const auto bbeg = reinterpret_cast<std::uintptr_t>(b->data);
+        return abeg < bbeg + ggml_nbytes(b) && bbeg < abeg + ggml_nbytes(a);
+    };
+    CHECK_FALSE(overlaps(y, qkv));
+    CHECK_FALSE(overlaps(y, gathered));
+
+    ggml_gallocr_free(galloc);
     ggml_free(ctx);
 }
 
