@@ -113,11 +113,8 @@ TEST_CASE("first_gguf_in_dir prefers model.gguf over adapter.gguf") {
         std::ofstream m((tmp / "model.gguf").string());
         m << "model";
     }
-    const std::string picked = first_gguf_in_dir(tmp.string(), "adapter.gguf");
+    const std::string picked = first_gguf_in_dir(tmp.string());
     CHECK(picked.find("model.gguf") != std::string::npos);
-    // Without exclude, model.gguf still preferred by name
-    const std::string picked2 = first_gguf_in_dir(tmp.string());
-    CHECK(picked2.find("model.gguf") != std::string::npos);
     std::filesystem::remove_all(tmp, ec);
 }
 
