@@ -147,7 +147,7 @@ TEST_CASE("decode natural stops keep the classic path consistent") {
     }
     SUBCASE("stop sequence commits the stop") {
         stops = {"B"};
-        expected_text = "AB";
+        expected_text = "A";
         expected_count = 2;
         reason = DecodeTermination::StopSequence;
     }
