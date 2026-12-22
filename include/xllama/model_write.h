@@ -6,9 +6,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <type_traits>
 #include <filesystem>
 #include <fstream>
+#include <type_traits>
 #include <utility>
 
 namespace xllama {
