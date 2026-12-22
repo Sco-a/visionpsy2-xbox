@@ -210,7 +210,18 @@ jobs:
       - name: Configure (with tests)
         run: |
           rm -rf build/linux-test
-          CC=clang CXX=clang++ CXXFLAGS="-include type_traits" cmake -B build/linux-test -S . -G "Unix Makefiles" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-include type_traits" -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_COMPILER_FORCE=ON -DCMAKE_CXX_FLAGS_FORCE=ON -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_COMPILER_FORCE=ON -DCMAKE_CXX_FLAGS_FORCE=ON
+          cmake -B build/linux-test -S . -G "Unix Makefiles" \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-include type_traits" \
+            -DCMAKE_C_COMPILER_FORCE=ON \
+            -DCMAKE_CXX_COMPILER_FORCE=ON \
+            -DCMAKE_CXX_FLAGS_FORCE=ON \
+            -DCMAKE_C_COMPILER_FORCE=ON \
+            -DCMAKE_CXX_FLAGS_FORCE=ON \
+            -DCMAKE_C_COMPILER_FORCE=ON \
+            -DCMAKE_CXX_COMPILER_FORCE=ON \
+            -DCMAKE_CXX_FLAGS_FORCE=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-include type_traits" -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_COMPILER_FORCE=ON -DCMAKE_CXX_FLAGS_FORCE=ON -DCMAKE_C_COMPILER_FORCE=ON -DCMAKE_CXX_COMPILER_FORCE=ON -DCMAKE_CXX_FLAGS_FORCE=ON
 
       - name: Build
         run: cmake --build build/linux-test -j$(nproc)
