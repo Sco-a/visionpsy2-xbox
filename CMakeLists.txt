@@ -84,7 +84,7 @@ endif()
 # Workaround for GCC 13 libstdc++ internal symbol leak (__and_, etc.).
 # Force include type_traits at the start of every C++ TU to ensure std symbols
 # are properly declared before optional/utility are included.
-add_compile_options($<$<CXX_LANGUAGE>: -include type_traits>)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include type_traits")
 
 add_subdirectory(llama.cpp)
 
