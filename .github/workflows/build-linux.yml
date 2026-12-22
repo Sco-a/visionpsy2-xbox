@@ -44,7 +44,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake build-essential libcurl4-openssl-dev \
-            python3-pip
+            python3-pip clang
+          # Use Clang to avoid GCC 13.0 libstdc++ internal symbol leak (__and_, etc.)
+          echo "CC=clang" >> $GITHUB_ENV
+          echo "CXX=clang++" >> $GITHUB_ENV
           # Pinned like the other two linters. apt's ShellCheck is older and
           # does not report findings 0.11 does — so an image bump could turn
           # this red on files nobody touched, and a contributor's newer local
