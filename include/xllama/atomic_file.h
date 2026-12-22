@@ -5,9 +5,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
-#include <type_traits>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 
 namespace xllama {
 

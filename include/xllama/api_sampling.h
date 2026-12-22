@@ -17,10 +17,10 @@
 #include <array>
 #include <cstdint>
 #include <functional>
-#include <type_traits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace xllama {
 

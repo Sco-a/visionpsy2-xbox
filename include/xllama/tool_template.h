@@ -10,9 +10,9 @@
 #include "xllama/grammar_spec.h"
 #include "xllama/tool_transcript.h"
 
-#include <type_traits>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace xllama {

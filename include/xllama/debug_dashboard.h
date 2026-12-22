@@ -14,11 +14,11 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <type_traits>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace xllama {

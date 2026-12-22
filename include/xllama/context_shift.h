@@ -10,8 +10,8 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <type_traits>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
 namespace xllama {

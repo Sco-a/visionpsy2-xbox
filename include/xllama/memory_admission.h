@@ -10,9 +10,9 @@
 #pragma once
 
 #include <cstddef>
-#include <type_traits>
 #include <optional>
 #include <string>
+#include <type_traits>
 
 namespace xllama {
 
