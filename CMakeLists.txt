@@ -15,10 +15,6 @@ message(STATUS "CXX compiler: ${CMAKE_CXX_COMPILER}")
 
 project(xllama LANGUAGES CXX C)
 
-# Force -include type_traits for all C++ TUs in xllama target to work around
-# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
-target_compile_options(xllama PRIVATE $<$<CXX_LANGUAGE:1>:-include type_traits>)
-
 # ------------------------------------------------------------------
 # Options
 # ------------------------------------------------------------------
@@ -173,6 +169,10 @@ target_compile_definitions(xllama PUBLIC
     XLLAMA_LINUX=1
     XLLAMA_USE_LLAMA=1
 )
+
+# Force -include type_traits for all C++ TUs in xllama target to work around
+# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
+target_compile_options(xllama PRIVATE $<$<CXX_LANGUAGE:1>:-include type_traits>)
 
 # ------------------------------------------------------------------
 # xllama-cli
