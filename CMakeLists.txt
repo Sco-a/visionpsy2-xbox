@@ -136,6 +136,10 @@ endif()
 
 target_compile_features(xllama PUBLIC cxx_std_17)
 
+# Workaround for GCC 13 libstdc++ internal symbol leak (__and_, etc.).
+# Force include type_traits at the start of every TU in the xllama target.
+target_compile_options(xllama PRIVATE -include type_traits)
+
 target_include_directories(xllama PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # The d3d12 ggml backend implements ggml-backend-impl.h, which ggml keeps internal.
 if(WIN32)
