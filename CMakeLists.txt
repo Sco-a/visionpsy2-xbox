@@ -2,32 +2,19 @@ cmake_minimum_required(VERSION 3.22)
 
 # Force Clang to avoid GCC 13/14 libstdc++ internal symbol leak (__and_, etc.)
 # Must be set BEFORE project() so CMake uses the right compiler.
-if(NOT CMAKE_C_COMPILER)
-    set(CMAKE_C_COMPILER "clang" CACHE STRING "C compiler" FORCE)
-endif()
-if(NOT CMAKE_CXX_COMPILER)
-    set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
-endif()
+set(CMAKE_C_COMPILER "clang" CACHE STRING "C compiler" FORCE)
+set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
 
-# Force Clang to avoid GCC 13/14 libstdc++ internal symbol leak (__and_, etc.)
-# Must be set BEFORE project() so CMake uses the right compiler.
-if(NOT CMAKE_C_COMPILER)
-    set(CMAKE_C_COMPILER "clang" CACHE STRING "C compiler" FORCE)
-endif()
-if(NOT CMAKE_CXX_COMPILER)
-    set(CMAKE_CXX_COMPILER "clang++" CACHE STRING "C++ compiler" FORCE)
-endif()
+# Force-include type_traits before any other headers to work around
+# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include type_traits" CACHE STRING "CXX flags" FORCE)
 
 # Debug: show which compiler is being used
 message(STATUS "C compiler: ${CMAKE_C_COMPILER}")
 message(STATUS "CXX compiler: ${CMAKE_CXX_COMPILER}")
+message(STATUS "CXX flags: ${CMAKE_CXX_FLAGS}")
 
 project(xllama LANGUAGES CXX C)
-
-# Force-include type_traits before any other headers to work around
-# GCC 13/14 libstdc++ internal symbol leak (__and_, is_nothrow_move_constructible, etc.)
-# Set in cache so it persists across subdirectories (llama.cpp)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include type_traits" CACHE STRING "CXX flags" FORCE)
 
 # ------------------------------------------------------------------
 # Options
