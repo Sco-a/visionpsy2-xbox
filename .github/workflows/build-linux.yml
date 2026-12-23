@@ -44,59 +44,75 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential libcurl4-openssl-dev \
-            python3-pip ccache
+          set -euo pipefail
+          # apt, the pinned ShellCheck download, pip and npm are independent:
+          # run them concurrently and surface each log on failure.
+          ( sudo apt-get update &&
+            sudo apt-get install -y cmake build-essential libcurl4-openssl-dev \
+              python3-pip ccache ) > /tmp/apt-install.log 2>&1 & apt_pid=$!
           # Pinned like the other two linters. apt's ShellCheck is older and
           # does not report findings 0.11 does — so an image bump could turn
           # this red on files nobody touched, and a contributor's newer local
           # ShellCheck disagreed with CI. Pin both to the same version instead.
           SC_VER=v0.11.0
           SC_WORKDIR=$(mktemp -d)
-          for attempt in 1 2 3; do
-            if gh release download "$SC_VER" --repo koalaman/shellcheck \
-              --pattern "shellcheck-${SC_VER}.linux.x86_64.tar.xz" \
-              --dir "$SC_WORKDIR" --clobber; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "Could not download pinned ShellCheck"
-              exit 1
-            fi
-          done
-          tar -xJf "$SC_WORKDIR/shellcheck-${SC_VER}.linux.x86_64.tar.xz" -C /tmp
-          rm "$SC_WORKDIR/shellcheck-${SC_VER}.linux.x86_64.tar.xz"
-          rmdir "$SC_WORKDIR"
-          sudo install -m0755 "/tmp/shellcheck-${SC_VER}/shellcheck" /usr/local/bin/shellcheck
-          shellcheck --version | grep -E '^version:'
+          (
+            for attempt in 1 2 3; do
+              if gh release download "$SC_VER" --repo koalaman/shellcheck \
+                --pattern "shellcheck-${SC_VER}.linux.x86_64.tar.xz" \
+                --dir "$SC_WORKDIR" --clobber; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                echo "Could not download pinned ShellCheck"
+                exit 1
+              fi
+            done
+            tar -xJf "$SC_WORKDIR/shellcheck-${SC_VER}.linux.x86_64.tar.xz" -C /tmp
+            rm "$SC_WORKDIR/shellcheck-${SC_VER}.linux.x86_64.tar.xz"
+            rmdir "$SC_WORKDIR"
+            sudo install -m0755 "/tmp/shellcheck-${SC_VER}/shellcheck" /usr/local/bin/shellcheck
+            shellcheck --version | grep -E '^version:'
+          ) > /tmp/shellcheck-install.log 2>&1 & sc_pid=$!
           # Pinned: an unpinned clang-format broke CI when 22.x changed rules
           # (2026-07-10). Bump deliberately and reformat the tree in one PR.
-          pip3 install --user 'clang-format==22.1.5'
-          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+          # The Python test wheels are installed here too so the test steps do
+          # not each pay a serial pip network round trip.
+          (
+            pip3 install --user 'clang-format==22.1.5'
+            echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+            pip3 install 'numpy==2.3.5' 'pyyaml==6.0.2' 'httpx2==2.18.1' 'openai==3.66.0'
+          ) > /tmp/pip-install.log 2>&1 & pip_pid=$!
           # Pinned for the same reason as clang-format: prettier changes
           # Markdown output between minors, and an unpinned formatter turns an
           # unrelated PR red. Bump deliberately and reformat the tree in one PR.
-          npm install -g 'prettier@3.9.6'
+          ( npm install -g 'prettier@3.9.6' ) > /tmp/npm-install.log 2>&1 & npm_pid=$!
+          rc=0
+          wait "$apt_pid" || { echo "::group::apt"; cat /tmp/apt-install.log; echo "::endgroup::"; rc=1; }
+          wait "$sc_pid" || { echo "::group::shellcheck install"; cat /tmp/shellcheck-install.log; echo "::endgroup::"; rc=1; }
+          wait "$pip_pid" || { echo "::group::pip install"; cat /tmp/pip-install.log; echo "::endgroup::"; rc=1; }
+          wait "$npm_pid" || { echo "::group::npm install"; cat /tmp/npm-install.log; echo "::endgroup::"; rc=1; }
+          exit "$rc"
 
-      - name: Verify C++ formatting
+      - name: Verify formatting and shell script quality
+        # Scope and exclusions for Markdown come from .prettierignore; settings
+        # from .prettierrc (proseWrap preserve, so prose line breaks are the
+        # author's and only structure is normalised).
         run: |
+          set -uo pipefail
           find . \
             -path ./llama.cpp -prune -o \
             -path ./build -prune -o \
             -path ./build-uwp-test -prune -o \
             \( -name '*.cpp' -o -name '*.h' -o -name '*.c' \) -type f -print |
-            xargs clang-format --dry-run --Werror
-
-      - name: Verify Markdown formatting
-        # Scope and exclusions come from .prettierignore; settings from
-        # .prettierrc (proseWrap preserve, so prose line breaks are the
-        # author's and only structure is normalised).
-        run: |
-          git ls-files '*.md' '*.markdown' | xargs prettier --check
-
-      - name: Verify shell script quality
-        run: |
-          shellcheck scripts/*.sh
+            xargs clang-format --dry-run --Werror > /tmp/clang-format.log 2>&1 & cpp_pid=$!
+          git ls-files '*.md' '*.markdown' | xargs prettier --check > /tmp/prettier.log 2>&1 & md_pid=$!
+          shellcheck scripts/*.sh > /tmp/shellcheck.log 2>&1 & sh_pid=$!
+          rc=0
+          wait "$cpp_pid" || { echo "::group::clang-format"; cat /tmp/clang-format.log; echo "::endgroup::"; rc=1; }
+          wait "$md_pid" || { echo "::group::prettier"; cat /tmp/prettier.log; echo "::endgroup::"; rc=1; }
+          wait "$sh_pid" || { echo "::group::shellcheck"; cat /tmp/shellcheck.log; echo "::endgroup::"; rc=1; }
+          exit "$rc"
 
       - name: Verify workflow lint (actionlint)
         env:
@@ -121,23 +137,53 @@ jobs:
           "$AL_WORKDIR/actionlint" -version
           "$AL_WORKDIR/actionlint" -shellcheck=
 
-      - name: Verify logit parity and tensor comparator negative controls
+      - name: Run Python test suites
+        # The three groups are independent; run them concurrently and print
+        # each log in full (success or failure) to keep failures readable.
         run: |
-          python3 -m pip install 'numpy==2.3.5' 'pyyaml==6.0.2'
-          python3 -m unittest tests/test_cpu_smoke.py tests/test_compare_logits.py tests/test_verify_moe_parity.py tests/test_compare_tensors.py tests/test_control_parity.py tests/test_check_matmul_reference.py tests/test_paired_bench_summary.py tests/test_make_moe_fixture.py tests/test_adr0010_maincoder_declaration.py
-
-      # P5 owns these files; C7 only wires them into CI. Runs after the numpy
-      # pin above because tests/pithos_parity.py imports numpy.
-      - name: Test Pithos parity, state and bench harnesses
-        run: python3 -m unittest tests/pithos_state.py tests/pithos_bench.py tests/pithos_parity.py
-
-      - name: Test SDK chat journey fixture
-        run: |
-          python3 -m pip install 'httpx2==2.18.1' 'openai==3.66.0'
-          python3 -m unittest tests/sdk_chat_journey.py
-
-      - name: Test D3D12 layer log and selftest receipt
-        run: python3 -m unittest tests/test_d3d12_layer_log.py tests/test_d3d12_selftest.py
+          set -uo pipefail
+          run_group() {
+            local name="$1"; shift
+            python3 -m unittest "$@" > "/tmp/test-${name}.log" 2>&1
+          }
+          # P5 owns the pithos files; C7 only wires them into CI.
+          run_group parity \
+            tests/test_cpu_smoke.py tests/test_compare_logits.py \
+            tests/test_verify_moe_parity.py tests/test_compare_tensors.py \
+            tests/test_control_parity.py tests/test_check_matmul_reference.py \
+            tests/test_paired_bench_summary.py tests/test_make_moe_fixture.py \
+            tests/test_adr0010_maincoder_declaration.py & g_parity=$!
+          run_group research \
+            tests/test_benchmark_sidecar.py tests/test_research_package.py \
+            tests/test_xab_contract.py tests/test_release_metadata.py \
+            tests/test_release_bundle.py tests/test_make_shape_gguf.py \
+            tests/test_bench_run_status.py tests/test_wdp_curl_auth.py \
+            tests/test_package_identity.py tests/test_validate_benchmark.py \
+            tests/test_console_run_log.py tests/test_console_temp_chats.py \
+            tests/test_console_settings_restore.py tests/test_console_taesd_result.py \
+            tests/test_api_framing_status.py tests/test_measure_api_ttfb.py \
+            tests/test_catalog_licenses.py tests/test_package_notices.py \
+            tests/test_redact_recorded_path.py tests/test_phase16_coding.py \
+            tests/test_eval_standard.py tests/test_hellaswag_token_mean.py \
+            tests/test_eval_standard_generative.py \
+            tests/test_benchmark_summary_standard.py tests/test_models_tsv.py & g_research=$!
+          run_group apps \
+            tests/pithos_state.py tests/pithos_bench.py tests/pithos_parity.py \
+            tests/sdk_chat_journey.py tests/test_d3d12_layer_log.py \
+            tests/test_d3d12_selftest.py \
+            tests/test_distributed_inference_model.py \
+            tests/test_bench_kv_driver.py tests/test_dependency_monitoring.py \
+            tests/test_apply_llama_patches.py & g_apps=$!
+          rc=0
+          wait "$g_parity" || rc=1
+          wait "$g_research" || rc=1
+          wait "$g_apps" || rc=1
+          for name in parity research apps; do
+            echo "::group::test-${name}"
+            cat "/tmp/test-${name}.log"
+            echo "::endgroup::"
+          done
+          exit "$rc"
 
       - name: Smoke test debug tooling (GPU sampler parser)
         run: |
@@ -153,18 +199,15 @@ jobs:
       - name: Validate benchmark CSV schemas
         run: |
           shopt -s nullglob globstar
+          files=()
           for file in bench/results/**/*.csv; do
             if head -1 "$file" | grep -q 'prompt_tok_s'; then
-              python3 scripts/validate-benchmark.py "$file"
+              files+=("$file")
             fi
           done
-
-      - name: Validate benchmark provenance sidecars
-        run: |
-          shopt -s nullglob
-          for file in bench/results/*.sidecar.json; do
-            python3 scripts/validate-benchmark-sidecar.py "$file"
-          done
+          if ((${#files[@]})); then
+            printf '%s\0' "${files[@]}" | xargs -0 -P4 -n1 python3 scripts/validate-benchmark.py
+          fi
 
       - name: Cache ccache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -174,8 +217,12 @@ jobs:
           restore-keys: |
             ccache-linux-${{ runner.os }}-
 
-      - name: Compile benchmark and catalogue tooling
+      - name: Verify tooling, metadata, provenance and coherence
         run: |
+          shopt -s nullglob
+          for file in bench/results/*.sidecar.json; do
+            python3 scripts/validate-benchmark-sidecar.py "$file"
+          done
           python3 -m py_compile scripts/hash-model-artifacts.py \
             scripts/sign-model-manifest.py scripts/validate-benchmark.py \
             scripts/validate-benchmark-sidecar.py scripts/write-benchmark-sidecar.py \
@@ -187,27 +234,9 @@ jobs:
             scripts/console_taesd_result.py scripts/parse_d3d12_layer_log.py \
             scripts/eval-host-standard.py scripts/eval-standard-generative.py scripts/eval_datasets.py
           bash -n scripts/run-xab.sh
-
-      - name: Test distributed inference feasibility model
-        run: python3 -m unittest tests/test_distributed_inference_model.py
-
-      - name: Test research package tooling
-        run: python3 -m unittest tests/test_benchmark_sidecar.py tests/test_research_package.py tests/test_xab_contract.py tests/test_release_metadata.py tests/test_release_bundle.py tests/test_make_shape_gguf.py tests/test_bench_run_status.py tests/test_wdp_curl_auth.py tests/test_package_identity.py tests/test_validate_benchmark.py tests/test_console_run_log.py tests/test_console_temp_chats.py tests/test_console_settings_restore.py tests/test_console_taesd_result.py tests/test_api_framing_status.py tests/test_measure_api_ttfb.py tests/test_catalog_licenses.py tests/test_package_notices.py tests/test_redact_recorded_path.py tests/test_phase16_coding.py tests/test_eval_standard.py tests/test_hellaswag_token_mean.py tests/test_eval_standard_generative.py tests/test_benchmark_summary_standard.py tests/test_models_tsv.py
-
-      - name: Verify release metadata synchronization
-        run: python3 scripts/check-release-metadata.py
-
-      - name: Verify KV benchmark driver arguments
-        run: python3 -m unittest tests/test_bench_kv_driver.py
-
-      - name: Verify Python dependency monitoring coverage
-        run: python3 -m unittest tests/test_dependency_monitoring.py tests/test_apply_llama_patches.py
-
-      - name: Verify pinned UWP source inventories
-        run: python3 scripts/check-uwp-sources.py
-
-      - name: Verify code/project/doc coherence (SSOT audit)
-        run: python3 scripts/check-coherence.py
+          python3 scripts/check-release-metadata.py
+          python3 scripts/check-uwp-sources.py
+          python3 scripts/check-coherence.py
 
       - name: Apply llama.cpp patches
         run: bash scripts/apply-llama-patches.sh
