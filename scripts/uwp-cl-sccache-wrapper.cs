@@ -128,6 +128,72 @@ internal static class SccacheClWrapper
         return sb.ToString();
     }
 
+    // MSBuild passes the CL arguments in an @response file. sccache expands it
+    // itself, so any /FU inside it must be removed before sccache parses it.
+    // Keep the original quoting for every other token and drop only FU tokens.
+    private static string StripFuFromResponse(string text, out bool removed)
+    {
+        removed = false;
+        var output = new StringBuilder(text.Length);
+        int i = 0;
+        bool skipNext = false;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c))
+            {
+                output.Append(c);
+                ++i;
+                continue;
+            }
+            int start = i;
+            bool inQuotes = false;
+            var content = new StringBuilder();
+            while (i < text.Length)
+            {
+                char ch = text[i];
+                if (ch == '"')
+                {
+                    inQuotes = !inQuotes;
+                    ++i;
+                    continue;
+                }
+                if (!inQuotes && char.IsWhiteSpace(ch))
+                {
+                    break;
+                }
+                content.Append(ch);
+                ++i;
+            }
+            int end = i;
+            string token = content.ToString();
+            bool exact = string.Equals(token, "/FU", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(token, "-FU", StringComparison.OrdinalIgnoreCase);
+            bool attached = token.Length > 3 &&
+                            (token.StartsWith("/FU", StringComparison.OrdinalIgnoreCase) ||
+                             token.StartsWith("-FU", StringComparison.OrdinalIgnoreCase));
+            if (skipNext)
+            {
+                skipNext = false;
+                removed = true;
+            }
+            else if (exact)
+            {
+                skipNext = true;
+                removed = true;
+            }
+            else if (attached)
+            {
+                removed = true;
+            }
+            else
+            {
+                output.Append(text, start, end - start);
+            }
+        }
+        return output.ToString();
+    }
+
     private static int Main(string[] args)
     {
         string sccache = Environment.GetEnvironmentVariable("SCCACHE_PATH");
@@ -165,45 +231,91 @@ internal static class SccacheClWrapper
             forwarded.Add(arg);
         }
 
-        var cmd = new StringBuilder(Quote(realCl));
-        foreach (string arg in forwarded)
+        var tempFiles = new List<string>();
+        try
         {
-            cmd.Append(' ').Append(Quote(arg));
+            for (int i = 0; i < forwarded.Count; i++)
+            {
+                string arg = forwarded[i];
+                if (arg.Length < 2 || arg[0] != '@')
+                {
+                    continue;
+                }
+                string rsp = arg.Substring(1);
+                if (rsp.Length >= 2 && rsp[0] == '"' && rsp[rsp.Length - 1] == '"')
+                {
+                    rsp = rsp.Substring(1, rsp.Length - 2);
+                }
+                if (!File.Exists(rsp))
+                {
+                    continue;
+                }
+                bool removed = false;
+                string stripped = StripFuFromResponse(File.ReadAllText(rsp), out removed);
+                if (removed)
+                {
+                    string tmp = Path.Combine(Path.GetTempPath(),
+                                              "xllama-rsp-" + Guid.NewGuid().ToString("N") + ".rsp");
+                    File.WriteAllText(tmp, stripped, new UTF8Encoding(false));
+                    tempFiles.Add(tmp);
+                    forwarded[i] = "@" + tmp;
+                }
+            }
+            var cmd = new StringBuilder(Quote(realCl));
+            foreach (string arg in forwarded)
+            {
+                cmd.Append(' ').Append(Quote(arg));
+            }
+            string debugPath = Environment.GetEnvironmentVariable("XLLAMA_CL_WRAPPER_DEBUG");
+            if (!string.IsNullOrEmpty(debugPath) && !File.Exists(debugPath))
+            {
+                var dbg = new StringBuilder();
+                dbg.AppendLine("raw=" + Environment.CommandLine);
+                dbg.AppendLine("CL=" + Environment.GetEnvironmentVariable("CL"));
+                dbg.AppendLine("_CL_=" + Environment.GetEnvironmentVariable("_CL_"));
+                dbg.AppendLine("args=" + args.Length + " " + string.Join(" || ", args));
+                dbg.AppendLine("forwarded=" + forwarded.Count + " " + string.Join(" || ", forwarded.ToArray()));
+                dbg.AppendLine("cmd=" + cmd.ToString());
+                File.WriteAllText(debugPath, dbg.ToString());
+            }
+            var psi = new ProcessStartInfo
+            {
+                FileName = sccache,
+                Arguments = cmd.ToString(),
+                UseShellExecute = false,
+                WorkingDirectory = Environment.CurrentDirectory,
+            };
+            string clEnv = psi.EnvironmentVariables["CL"];
+            if (clEnv != null)
+            {
+                psi.EnvironmentVariables["CL"] = StripFuFromEnv(clEnv);
+            }
+            string clEnv2 = psi.EnvironmentVariables["_CL_"];
+            if (clEnv2 != null)
+            {
+                psi.EnvironmentVariables["_CL_"] = StripFuFromEnv(clEnv2);
+            }
+            using (Process child = Process.Start(psi))
+            {
+                child.WaitForExit();
+                return child.ExitCode;
+            }
         }
-        string debugPath = Environment.GetEnvironmentVariable("XLLAMA_CL_WRAPPER_DEBUG");
-        if (!string.IsNullOrEmpty(debugPath) && !File.Exists(debugPath))
+        finally
         {
-            var dbg = new StringBuilder();
-            dbg.AppendLine("raw=" + Environment.CommandLine);
-            dbg.AppendLine("CL=" + Environment.GetEnvironmentVariable("CL"));
-            dbg.AppendLine("_CL_=" + Environment.GetEnvironmentVariable("_CL_"));
-            dbg.AppendLine("args=" + args.Length + " " + string.Join(" || ", args));
-            dbg.AppendLine("forwarded=" + forwarded.Count + " " + string.Join(" || ", forwarded.ToArray()));
-            dbg.AppendLine("cmd=" + cmd.ToString());
-            File.WriteAllText(debugPath, dbg.ToString());
-        }
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = sccache,
-            Arguments = cmd.ToString(),
-            UseShellExecute = false,
-            WorkingDirectory = Environment.CurrentDirectory,
-        };
-        string clEnv = psi.EnvironmentVariables["CL"];
-        if (clEnv != null)
-        {
-            psi.EnvironmentVariables["CL"] = StripFuFromEnv(clEnv);
-        }
-        string clEnv2 = psi.EnvironmentVariables["_CL_"];
-        if (clEnv2 != null)
-        {
-            psi.EnvironmentVariables["_CL_"] = StripFuFromEnv(clEnv2);
-        }
-        using (Process child = Process.Start(psi))
-        {
-            child.WaitForExit();
-            return child.ExitCode;
+            foreach (string tmp in tempFiles)
+            {
+                try
+                {
+                    File.Delete(tmp);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
         }
     }
 }
