@@ -1513,11 +1513,12 @@ struct Gpu {
     bool gemm_f32x_v2 = false; // d3d12-gemm-f32x-v2.txt: float4 LDS variants
     bool gemm_f32x_v2_q4k_ready = false;
     bool gemm_f32x_v2_q6k_ready = false;
-    bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
-    bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 v2 A/B
-    bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
-    int ln_affine_limit = -1;   // debug bisect: max LN chains fused (-1 = all)
-    int gemm_epi_limit = -1;    // debug bisect: max GEMM epilogues fused (-1 = all)
+    bool gemm_epilogue = false;   // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
+    bool gemm_q8_v2 = false;      // d3d12-gemm-q8-v2.txt: float4-LDS Q8 v2 A/B
+    bool ln_affine = false;       // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
+    int ln_affine_limit = -1;     // debug bisect: max LN chains fused (-1 = all)
+    int ln_affine_skip_first = 0; // debug bisect: skip first N eligible LN chains
+    int gemm_epi_limit = -1;      // debug bisect: max GEMM epilogues fused (-1 = all)
     bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
@@ -2518,6 +2519,13 @@ bool init_gpu(Gpu& g) {
             const long v = std::strtol(raw.c_str(), &end, 10);
             if (end && end != raw.c_str() && v >= 0)
                 g.ln_affine_limit = static_cast<int>(v);
+        }
+        const std::string raw_skip = read_local_text("d3d12-ln-affine-skip-first.txt");
+        if (!raw_skip.empty()) {
+            char* end = nullptr;
+            const long v = std::strtol(raw_skip.c_str(), &end, 10);
+            if (end && end != raw_skip.c_str() && v >= 0)
+                g.ln_affine_skip_first = static_cast<int>(v);
         }
         const std::string raw2 = read_local_text("d3d12-gemm-epilogue-limit.txt");
         if (!raw2.empty()) {
@@ -6738,6 +6746,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && t->buffer &&
                    (ggml_backend_buffer_is_host(t->buffer) || t->buffer->buft == &kWeightsBuft);
         };
+        int ln_eligible = 0;
         for (const ggml_tensor* ln : mm) {
             if (ln->op != GGML_OP_NORM || !ln->src[0])
                 continue;
@@ -6810,6 +6819,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 bias = b;
                 break;
             }
+            if (ln_eligible++ < g.ln_affine_skip_first)
+                continue;
             if (g.ln_affine_limit >= 0 && static_cast<int>(ln_affine.size()) >= g.ln_affine_limit)
                 continue;
             ln_affine.emplace(ln, LnAffine{w, bias, add ? add : mul});
@@ -6826,11 +6837,14 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                         msg, sizeof(msg),
                         "[xllama] d3d12: ln_dbg ln=%s x=%s mul=%s add=%s out=%s w=%s b=%s "
                         "n=%lld rows=%lld x_data=%p add_data=%p mul_data=%p ln_data=%p "
-                        "x_off=%zu out_off=%zu\n",
+                        "x_off=%zu out_off=%zu w_off=%zu b_off=%zu w_va=%llx b_va=%llx\n",
                         ln->name, x->name, mul->name, add ? add->name : "-", outt->name, w->name,
                         bias ? bias->name : "-", static_cast<long long>(ln->ne[0]),
                         static_cast<long long>(ggml_nrows(ln)), x->data, outt->data, mul->data,
-                        ln->data, tensor_offset(x), tensor_offset(outt));
+                        ln->data, tensor_offset(x), tensor_offset(outt), tensor_offset(w),
+                        bias ? tensor_offset(bias) : 0,
+                        static_cast<unsigned long long>(tensor_va(w)),
+                        static_cast<unsigned long long>(bias ? tensor_va(bias) : 0));
                     log_output(msg);
                 }
             }
