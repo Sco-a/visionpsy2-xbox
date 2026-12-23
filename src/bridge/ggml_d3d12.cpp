@@ -949,6 +949,18 @@ std::uint64_t parse_fence_timeout_ms(std::string_view config) {
     return static_cast<std::uint64_t>(std::min<int>(*v, static_cast<int>(kMax)));
 }
 
+// Global model architecture variable, set by apply_gguf_gpu_layers.
+// Defined in the common section so it's available on both Linux and Windows.
+model_arch_t g_model_arch = static_cast<model_arch_t>(0);
+
+model_arch_t get_model_arch() {
+    return g_model_arch;
+}
+
+void set_model_arch(model_arch_t arch) {
+    g_model_arch = arch;
+}
+
 } // namespace xllama
 
     #if !defined(_WIN32)
@@ -6064,8 +6076,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     // (architectures that have the OUTPUT pinning patch 0018 applied).
     // Other architectures may not have the required tensor lifetime guarantees.
     const bool shortconv_arch_ok =
-        g_model_arch == LLM_ARCH_QWEN35 || g_model_arch == LLM_ARCH_QWEN35MOE ||
-        g_model_arch == LLM_ARCH_LFM2 || g_model_arch == LLM_ARCH_LFM2MOE;
+        g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35) ||
+        g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35MOE) ||
+        g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2) ||
+        g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2MOE);
 
     if (g.shortconv_fused_ready && shortconv_arch_ok) {
         for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
@@ -6220,7 +6234,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 char msg[160];
                 std::snprintf(msg, sizeof(msg),
                               "[xllama] d3d12: shortconv_fused layers=%zu arch=%s\n",
-                              g.shortconv_fused_seen, llm_arch_name(g_model_arch));
+                              g.shortconv_fused_seen,
+                              llm_arch_name(static_cast<llm_arch>(g_model_arch)));
                 log_output(msg);
             }
         }
