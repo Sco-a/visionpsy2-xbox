@@ -6075,11 +6075,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     // Arch-aware shortconv fusion: only enabled for qwen35 and lfm2
     // (architectures that have the OUTPUT pinning patch 0018 applied).
     // Other architectures may not have the required tensor lifetime guarantees.
-    const bool shortconv_arch_ok =
-        g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35) ||
-        g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35MOE) ||
-        g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2) ||
-        g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2MOE);
+    const bool shortconv_arch_ok = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35) ||
+                                   g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35MOE) ||
+                                   g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2) ||
+                                   g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2MOE);
 
     if (g.shortconv_fused_ready && shortconv_arch_ok) {
         for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
@@ -6232,10 +6231,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (!fuse_logged && g.shortconv_fused_seen >= 10) {
                 fuse_logged = true;
                 char msg[160];
-                std::snprintf(msg, sizeof(msg),
-                              "[xllama] d3d12: shortconv_fused layers=%zu arch=%s\n",
-                              g.shortconv_fused_seen,
-                              llm_arch_name(static_cast<llm_arch>(g_model_arch)));
+                std::snprintf(
+                    msg, sizeof(msg), "[xllama] d3d12: shortconv_fused layers=%zu arch=%s\n",
+                    g.shortconv_fused_seen, llm_arch_name(static_cast<llm_arch>(g_model_arch)));
                 log_output(msg);
             }
         }
