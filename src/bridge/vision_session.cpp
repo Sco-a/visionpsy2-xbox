@@ -527,6 +527,24 @@ int32_t vision_eval_chunks_single_batch(mtmd_context* mctx, llama_context* ctx,
     const float* embd = mtmd_get_output_embd(mctx);
     if (!embd)
         return bail("embd-null");
+    if (!read_local_text("d3d12-vision-oplog.txt").empty()) {
+        const size_t count = n_img * static_cast<size_t>(n_embd);
+        double sum = 0.0, sq = 0.0;
+        float mn = embd[0], mx = embd[0];
+        for (size_t i = 0; i < count; ++i) {
+            const float v = embd[i];
+            sum += v;
+            sq += static_cast<double>(v) * v;
+            mn = std::min(mn, v);
+            mx = std::max(mx, v);
+        }
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] vision: embd n_img=%zu n_embd=%d sum=%.9g sq=%.9g min=%.9g "
+                      "max=%.9g first=%.9g,%.9g,%.9g,%.9g\n",
+                      n_img, n_embd, sum, sq, mn, mx, embd[0], embd[1], embd[2], embd[3]);
+        log_output(msg);
+    }
     for (size_t i = 0; i < n_img; ++i) {
         const int32_t idx = llama_batch_ext_add_embd(
             batch, seq_id,

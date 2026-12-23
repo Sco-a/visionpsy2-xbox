@@ -1516,6 +1516,8 @@ struct Gpu {
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
     bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 v2 A/B
     bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
+    int ln_affine_limit = -1;   // debug bisect: max LN chains fused (-1 = all)
+    int gemm_epi_limit = -1;    // debug bisect: max GEMM epilogues fused (-1 = all)
     bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
@@ -2509,6 +2511,22 @@ bool init_gpu(Gpu& g) {
     g.gemm_epilogue = d3d12_flag_enabled(read_local_text("d3d12-gemm-epilogue.txt"));
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
     g.ln_affine = d3d12_flag_enabled(read_local_text("d3d12-ln-affine.txt"));
+    {
+        const std::string raw = read_local_text("d3d12-ln-affine-limit.txt");
+        if (!raw.empty()) {
+            char* end = nullptr;
+            const long v = std::strtol(raw.c_str(), &end, 10);
+            if (end && end != raw.c_str() && v >= 0)
+                g.ln_affine_limit = static_cast<int>(v);
+        }
+        const std::string raw2 = read_local_text("d3d12-gemm-epilogue-limit.txt");
+        if (!raw2.empty()) {
+            char* end = nullptr;
+            const long v = std::strtol(raw2.c_str(), &end, 10);
+            if (end && end != raw2.c_str() && v >= 0)
+                g.gemm_epi_limit = static_cast<int>(v);
+        }
+    }
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
@@ -6792,23 +6810,27 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 bias = b;
                 break;
             }
+            if (g.ln_affine_limit >= 0 && static_cast<int>(ln_affine.size()) >= g.ln_affine_limit)
+                continue;
             ln_affine.emplace(ln, LnAffine{w, bias, add ? add : mul});
             ln_affine_skip.insert(mul);
             if (add)
                 ln_affine_skip.insert(add);
             if (g.vision_oplog) {
                 static int dbg = 0;
-                if (dbg < 8) {
+                if (dbg < 40) {
                     ++dbg;
                     const ggml_tensor* outt = add ? add : mul;
-                    char msg[512];
+                    char msg[640];
                     std::snprintf(
                         msg, sizeof(msg),
                         "[xllama] d3d12: ln_dbg ln=%s x=%s mul=%s add=%s out=%s w=%s b=%s "
-                        "x_data=%p add_data=%p mul_data=%p ln_data=%p w=%p b=%p\n",
+                        "n=%lld rows=%lld x_data=%p add_data=%p mul_data=%p ln_data=%p "
+                        "x_off=%zu out_off=%zu\n",
                         ln->name, x->name, mul->name, add ? add->name : "-", outt->name, w->name,
-                        bias ? bias->name : "-", x->data, outt->data, mul->data, ln->data, w->data,
-                        bias ? bias->data : nullptr);
+                        bias ? bias->name : "-", static_cast<long long>(ln->ne[0]),
+                        static_cast<long long>(ggml_nrows(ln)), x->data, outt->data, mul->data,
+                        ln->data, tensor_offset(x), tensor_offset(outt));
                     log_output(msg);
                 }
             }
@@ -6846,6 +6868,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             return uses == 1 ? only : nullptr;
         };
         for (const ggml_tensor* mat : mm) {
+            if (g.gemm_epi_limit >= 0 && static_cast<int>(gemm_epi.size()) >= g.gemm_epi_limit)
+                break;
             if (mat->op != GGML_OP_MUL_MAT || !mat->src[0] || !mat->src[1] ||
                 mat->src[0]->type != GGML_TYPE_Q8_0)
                 continue;
@@ -6913,7 +6937,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             gemm_epi_skip.insert(add);
             if (g.vision_oplog) {
                 static int dbg = 0;
-                if (dbg < 8) {
+                if (dbg < 64) {
                     ++dbg;
                     const ggml_tensor* xin = mat->src[1];
                     char msg[512];
@@ -13556,7 +13580,7 @@ D3d12SelftestRow run_gemm_f16lds2_case(int n, int k, int ncols) {
 // dispatch. The synthetic graph mimics the vision tower chain (x in
 // D3D12_Host, w/b in D3D12_Weights); the reference is computed in double.
 D3d12SelftestRow run_ln_affine_case(ggml_backend_t backend) {
-    constexpr int C = 768, ROWS = 32;
+    constexpr int C = 3072, ROWS = 256;
     constexpr double kEps = 1e-5;
     D3d12SelftestRow row;
     row.type = "ln_affine";
