@@ -276,6 +276,24 @@ compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32_vec4.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gelu_f32_vec4_dxil.h" \
 	"shaders/ggml_d3d12_gelu_f32_vec4.hlsl" "kGgmlD3d12GeluF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_add_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_add_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_add_f32_vec4.hlsl" "kGgmlD3d12AddF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_mul_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_mul_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_mul_f32_vec4.hlsl" "kGgmlD3d12MulF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_silu_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_silu_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_silu_f32_vec4.hlsl" "kGgmlD3d12SiluF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_swiglu_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_swiglu_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_swiglu_f32_vec4.hlsl" "kGgmlD3d12SwigluF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_rmsnorm_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_rmsnorm_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_rmsnorm_f32_vec4.hlsl" "kGgmlD3d12RmsNormF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_scale_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_scale_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_scale_f32_vec4.hlsl" "kGgmlD3d12ScaleF32Vec4Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gelu_quick_f32_dxil.h" \
 	"shaders/ggml_d3d12_gelu_f32.hlsl -D GELU_QUICK=1" \

@@ -49,6 +49,16 @@ The two paths share the D3D12 device but not the model graph.
 | `d3d12-gemm-pipe.txt=0`          | One S default-on H78 Q4_K/Q6_K pipelined GEMM; other SMs opt-in; missing blob falls back                                                             |
 | `d3d12-gemm-q8super.txt=1`       | opt-in Q8_0 64x128 supertile GEMM; needs the CI-generated DXIL blob, strict shape gate; unvalidated on console                                       |
 | `d3d12-shortconv-fused.txt=0`    | opt-out: fused SSM shortconv for qwen35/qwen35moe (patch 0018 keep-alives pin the reads; console A/B ~96 ms TTFT); lfm2/lfm2moe stay opt-in via `=1` |
+| `d3d12-shortconv-v2.txt=1`       | opt-in: token-window shortconv v2 (`TOKENS_PER_THREAD=4`, aligned with the fused chain); A/B pending                                                 |
+| `d3d12-shortconv-silu.txt=1`     | opt-in: fold `conv_output_silu` into shortconv v2 (requires `d3d12-shortconv-v2.txt=1`); A/B pending                                                 |
+| `d3d12-gdn-split.txt=1`          | opt-in: GDN prefill v3, two workgroups per head over split value columns; A/B pending                                                                |
+| `d3d12-upscale-v2.txt=1`         | opt-in: LDS-tiled coalesced bilinear upscale v2 (pos_embd 48x48->32x32); A/B pending                                                                 |
+| `d3d12-fa-tower64.txt=1`         | opt-in: tower flash-attention QT=32 x KVSTEP=64, K/V packed F16 in LDS, K prefetch; A/B pending                                                      |
+| `d3d12-gemm-f32x-v2.txt=1`       | opt-in: Q4_K/Q6_K F32X v2 with transposed float4 LDS (2 `ds_read_b128` per k); A/B pending                                                           |
+| `d3d12-gemm-epilogue.txt=1`      | opt-in: fuse Q8_0 fast bias/residual/GELU into the GEMM epilogue; A/B pending                                                                        |
+| `d3d12-ln-affine.txt=1`          | opt-in: fuse vision LayerNorm `NORM -> MUL(w) -> ADD(b)` into one dispatch; A/B pending                                                              |
+| `d3d12-elem-vec4.txt=1`          | opt-in: vec4 Load4/Store4 elementwise kernels (GELU, ADD, MUL, SiLU, SWIGLU, SCALE); A/B pending                                                     |
+| `d3d12-gemm-q8-v2.txt=1`         | opt-in: Q8_0 float4-LDS v2 inner-loop A/B (existing PSO, worse fill); not for production                                                             |
 | `d3d12-elementwise.txt=1`        | F32 elementwise kernels (norm, GELU, bcast MUL/ADD, bias)                                                                                            |
 | `d3d12-kv-ops.txt=1`             | KV writes, CPY/CONT 3D and CONCAT                                                                                                                    |
 | `d3d12-softmax.txt=1`            | F32 softmax                                                                                                                                          |
