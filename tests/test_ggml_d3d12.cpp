@@ -10,6 +10,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
+#include "llama-arch.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>

@@ -91,6 +91,7 @@ target_link_libraries(xllama-tests PRIVATE xllama doctest::doctest)
 # Diffusion tests use the vendored nlohmann/json to load golden vectors, and are
 # pointed at the in-repo golden file + CLIP tokenizer assets via compile defs.
 target_include_directories(xllama-tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/vendor)
 target_compile_definitions(xllama-tests PRIVATE
     PARITY_GOLDEN_BIN="${CMAKE_CURRENT_SOURCE_DIR}/golden/logits-smol-short.bin"

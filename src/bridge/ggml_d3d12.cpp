@@ -9,6 +9,7 @@
     #include "xllama/d3d12_quant_cache.h"
     #include "xllama/local_knob.h"
 
+    #include "llama-arch.h"
     #include "ggml-cpu.h"
 
     #include <algorithm>
@@ -1557,6 +1558,9 @@ struct Gpu {
     // Cumulative matched layers over every prescan; the selftest uses the
     // delta to prove the fused path ran (the unfused chain is also correct).
     std::size_t shortconv_fused_seen = 0;
+    // Model architecture (from GGUF general.architecture). Used for arch-aware
+    // feature gating (e.g., shortconv_fused only for qwen35, lfm2).
+    llm_arch model_arch = LLM_ARCH_UNKNOWN;
     // GDN prefill (d3d12-gdn-prefill.txt): chunkwise WY kernel. The U scratch
     // holds one 64x128 delta block per workgroup; admission bounds the
     // workgroup count to the fixed allocation (64 workgroups = 2 MiB).
@@ -6056,7 +6060,14 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     };
     std::unordered_map<const ggml_tensor*, FusedShortconv> sc_fuse;
     std::unordered_set<const ggml_tensor*> sc_skip;
-    if (g.shortconv_fused_ready) {
+    // Arch-aware shortconv fusion: only enabled for qwen35 and lfm2
+    // (architectures that have the OUTPUT pinning patch 0018 applied).
+    // Other architectures may not have the required tensor lifetime guarantees.
+    const bool shortconv_arch_ok =
+        g_model_arch == LLM_ARCH_QWEN35 || g_model_arch == LLM_ARCH_QWEN35MOE ||
+        g_model_arch == LLM_ARCH_LFM2 || g_model_arch == LLM_ARCH_LFM2MOE;
+
+    if (g.shortconv_fused_ready && shortconv_arch_ok) {
         for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
             const ggml_tensor* node = ggml_graph_node(cgraph, i);
             if (node->op != GGML_OP_CONCAT || !node->src[0] || !node->src[1] ||
@@ -6206,9 +6217,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             static bool fuse_logged = false;
             if (!fuse_logged && g.shortconv_fused_seen >= 10) {
                 fuse_logged = true;
-                char msg[128];
-                std::snprintf(msg, sizeof(msg), "[xllama] d3d12: shortconv_fused layers=%zu\n",
-                              g.shortconv_fused_seen);
+                char msg[160];
+                std::snprintf(msg, sizeof(msg),
+                              "[xllama] d3d12: shortconv_fused layers=%zu arch=%s\n",
+                              g.shortconv_fused_seen, llm_arch_name(g_model_arch));
                 log_output(msg);
             }
         }

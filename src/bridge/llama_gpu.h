@@ -10,6 +10,7 @@
 #include "gguf.h"
 #include "llama.h"
 #include "xllama/ggml_d3d12.h"
+#include "llama-arch.h"
 #include "xllama/platform.h"
 #include "xllama/speculative.h"
 
@@ -128,6 +129,24 @@ inline int gguf_context_length(const std::string& path) {
 // which case the model loads exactly as before (CPU, no GPU device listed).
 inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
                                  const std::string& model_path, bool allow_q8_tied_embd = false) {
+    // Read model architecture from GGUF header and store in Gpu struct for arch-aware features
+    llm_arch model_arch = LLM_ARCH_UNKNOWN;
+    {
+        gguf_init_params gp = {};
+        gp.no_alloc = true;
+        gp.ctx = nullptr;
+        gguf_context* g = gguf_init_from_file(model_path.c_str(), gp);
+        if (g) {
+            const int64_t arch_key = gguf_find_key(g, "general.architecture");
+            if (arch_key >= 0 && gguf_get_kv_type(g, arch_key) == GGUF_TYPE_STRING) {
+                const char* arch_str = gguf_get_val_str(g, arch_key);
+                model_arch = llm_arch_from_string(arch_str);
+            }
+            gguf_free(g);
+        }
+    }
+    // Store architecture in the global variable
+    xllama::g_model_arch = static_cast<model_arch_t>(model_arch);
     static ggml_backend_dev_t no_devices[] = {nullptr};
     mparams.n_gpu_layers = 0;
     mparams.devices = no_devices;

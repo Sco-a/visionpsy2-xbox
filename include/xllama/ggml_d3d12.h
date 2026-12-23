@@ -28,6 +28,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+
+// Model architecture type (matches llm_arch from llama-arch.h).
+// Using int to avoid including llama-arch.h in this header.
+using model_arch_t = int;
 #include <vector>
 
 #include "ggml-backend.h"
@@ -747,6 +751,9 @@ std::string format_d3d12_selftest_row(const D3d12SelftestRow& r, const char* hos
 // Selector file `d3d12-selftest-cases.txt` (comma/whitespace separated): a bare
 // type selects every shape of that type (`q4_0`, `get_rows`, `rope`, `add`), or
 // `type:n:k:ncols` selects one exact case. An empty file selects all cases.
+// Forward declaration of the D3D12 GPU state (defined in ggml_d3d12.cpp).
+struct Gpu;
+
 // Pure so the host tests can check the grammar without a D3D12 device.
 bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, int n = 0,
                                 int k = 0, int ncols = 0);
@@ -754,5 +761,13 @@ bool d3d12_selftest_cases_match(std::string_view config, std::string_view type, 
 // Windows: run every type x shape through the backend and append rows.
 // Non-Windows: one row with d3d12_ran=false.
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out);
+
+// Global Gpu instance accessor (initialized by apply_gguf_gpu_layers).
+Gpu& gpu();
+
+// Global model architecture variable, set by apply_gguf_gpu_layers.
+// inline (C++17) so it's defined in every TU that includes this header.
+// Initialized to 0 (LLM_ARCH_UNKNOWN = 0 in llama-arch.h).
+inline model_arch_t g_model_arch = static_cast<model_arch_t>(0);
 
 } // namespace xllama
