@@ -73,52 +73,12 @@ void MainPageController::AppendFeedbackControls(
 
 bool MainPageController::SubmitFeedback(size_t assistant_index, const std::string& label,
                                         const std::string& preferred_assistant, std::string* err) {
-    auto fail = [&](const std::string& message) {
-        if (err)
-            *err = message;
-        return false;
-    };
-    if (!::xllama::preference_label_valid(label))
-        return fail("invalid label");
-    if (assistant_index >= m_current.messages.size())
-        return fail("response no longer exists");
-    auto& assistant = m_current.messages[assistant_index];
-    if (assistant.role != xllama::ui::MessageRole::Assistant || assistant.partial)
-        return fail("response is not rateable");
-    if (!assistant.feedback_label.empty())
-        return fail("response already rated");
-    if (label == "correction" &&
-        preferred_assistant.find_first_not_of(" \t\r\n") == std::string::npos)
-        return fail("correction text is required");
-
-    const xllama::ui::ChatMessage* user = nullptr;
-    for (size_t i = assistant_index; i-- > 0;) {
-        if (m_current.messages[i].role == xllama::ui::MessageRole::User) {
-            user = &m_current.messages[i];
-            break;
-        }
-    }
-    if (!user)
-        return fail("preceding user message not found");
-
-    const std::vector<std::pair<std::string, std::string>> messages = {
-        {"user", user->content}, {"assistant", assistant.content}};
-    const std::string line =
-        ::xllama::format_preference_sample_jsonl(label, messages, preferred_assistant);
-    if (line.empty())
-        return fail("could not format preference sample");
-
-    CreateDirectoryW(local_wpath(L"training").c_str(), nullptr);
-    const std::string samples_path =
-        ::xllama::wstring_to_utf8(local_wpath(L"training\\samples.jsonl"));
-    if (!::xllama::append_preference_sample_file(samples_path, line))
-        return fail("could not append training/samples.jsonl");
-
-    assistant.feedback_label = label;
-    if (!SaveCurrentConversation())
-        return fail("rating recorded but chat history could not be saved");
-    log_output("[xllama] feedback label=" + label + " appended preference sample\n");
-    return true;
+    (void)assistant_index;
+    (void)label;
+    (void)preferred_assistant;
+    if (err)
+        *err = "preference capture is not available in this build";
+    return false;
 }
 
 winrt::fire_and_forget MainPageController::ShowCorrectionDialog(size_t assistant_index) {

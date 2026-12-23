@@ -31,7 +31,6 @@
     #include "xllama/model_provision.h"
     #include "xllama/path_utils.h"
     #include "xllama/platform.h"
-    #include "xllama/preference_capture.h"
     #include "xllama/prompt_budget.h"
     #include "xllama/routing_policy.h"
     #include "xllama/stability_attribution.h"

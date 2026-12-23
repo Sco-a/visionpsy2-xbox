@@ -440,29 +440,10 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             // every numerical CSV row / compare the fresh binary distributions.
             log_output("[autopilot] " + a.op + ": ui-process complete\n");
         } else if (a.op == "rate") {
-            // Preference capture: append last user+assistant
-            // turn to LocalState\training\samples.jsonl with label like|dislike|...
-            std::string label = ::xllama::wstring_to_utf8(a.arg);
-            if (label.empty())
-                label = "like";
-            if (!::xllama::preference_label_valid(label))
-                throw std::runtime_error("action " + std::to_string(i) + " rate: bad label '" +
-                                         label + "'");
-            bool saved = false;
-            std::string rate_err;
-            ApDispatchSync([this, &label, &saved, &rate_err]() {
-                for (size_t index = m_current.messages.size(); index-- > 0;) {
-                    if (m_current.messages[index].role == xllama::ui::MessageRole::Assistant &&
-                        !m_current.messages[index].partial) {
-                        saved = SubmitFeedback(index, label, {}, &rate_err);
-                        return;
-                    }
-                }
-                rate_err = "no user/assistant turn to capture";
-            });
-            if (!saved)
-                throw std::runtime_error("action " + std::to_string(i) + " rate: " + rate_err);
-            log_output("[autopilot] rate label=" + label + " appended preference sample\n");
+            // Preference capture was removed with the legacy preference/training lane.
+            // The "rate" action is no longer available.
+            throw std::runtime_error("action " + std::to_string(i) +
+                                     " rate: preference capture is not available in this build");
         } else if (a.op == "mark") {
             if (!not_running())
                 throw std::runtime_error("action " + std::to_string(i) + " mark: busy");

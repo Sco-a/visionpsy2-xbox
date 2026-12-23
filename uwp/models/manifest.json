@@ -266,7 +266,11 @@
       "display": "LFM2.5 1.2B Instruct (GGUF · GPU · balanced · QAD)",
       "kind": "gguf",
       "gpu_layers": 99,
-      "sampling": { "temperature": 0.1, "top_k": 50, "repetition_penalty": 1.05 },
+      "sampling": {
+        "temperature": 0.1,
+        "top_k": 50,
+        "repetition_penalty": 1.05
+      },
       "reasoning_control": true,
       "reasoning": {
         "default": "off",
@@ -527,7 +531,11 @@
       "display": "LFM2.5 8B-A1B MoE (GGUF · CPU · 3.57 GB, experimental)",
       "kind": "gguf",
       "n_ctx": 8192,
-      "sampling": { "temperature": 0.2, "top_k": 80, "repetition_penalty": 1.05 },
+      "sampling": {
+        "temperature": 0.2,
+        "top_k": 80,
+        "repetition_penalty": 1.05
+      },
       "reasoning_control": false,
       "reasoning": {
         "default": "high",

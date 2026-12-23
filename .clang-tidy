@@ -15,27 +15,27 @@ Checks: >
   -bugprone-easily-swappable-parameters
 
 CheckOptions:
-  - key:   readability-identifier-naming.NamespaceCase
+  - key: readability-identifier-naming.NamespaceCase
     value: lower_case
-  - key:   readability-identifier-naming.ClassCase
+  - key: readability-identifier-naming.ClassCase
     value: CamelCase
-  - key:   readability-identifier-naming.StructCase
+  - key: readability-identifier-naming.StructCase
     value: CamelCase
-  - key:   readability-identifier-naming.FunctionCase
+  - key: readability-identifier-naming.FunctionCase
     value: lower_case
-  - key:   readability-identifier-naming.VariableCase
+  - key: readability-identifier-naming.VariableCase
     value: lower_case
-  - key:   readability-identifier-naming.ParameterCase
+  - key: readability-identifier-naming.ParameterCase
     value: lower_case
-  - key:   readability-identifier-naming.MacroCase
+  - key: readability-identifier-naming.MacroCase
     value: UPPER_CASE
-  - key:   readability-identifier-naming.EnumCase
+  - key: readability-identifier-naming.EnumCase
     value: CamelCase
-  - key:   readability-identifier-naming.EnumConstantCase
+  - key: readability-identifier-naming.EnumConstantCase
     value: UPPER_CASE
-  - key:   readability-identifier-naming.MemberCase
+  - key: readability-identifier-naming.MemberCase
     value: lower_case
-  - key:   readability-identifier-naming.MemberSuffix
+  - key: readability-identifier-naming.MemberSuffix
     value: _
-  - key:   cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor
+  - key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor
     value: 1

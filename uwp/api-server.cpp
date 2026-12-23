@@ -40,7 +40,6 @@
     #include "xllama/model_provision.h"
     #include "xllama/path_utils.h"
     #include "xllama/platform.h"
-    #include "xllama/preference_capture.h"
     #include "xllama/prompt_budget.h"
     #include "xllama/reasoning_control.h"
     #include "xllama/routing_policy.h"
@@ -2885,53 +2884,6 @@ std::string base64_encode(const std::string& in) {
     return out;
 }
 
-// POST /v1/preferences — append one preference sample (same contract as UI rate).
-std::string handle_preferences(const std::string& body, const char*& status) {
-    JsonObject root{nullptr};
-    if (!JsonObject::TryParse(winrt::to_hstring(body), root) || root == nullptr) {
-        status = "400 Bad Request";
-        return error_json("invalid JSON body");
-    }
-    const std::string label = winrt::to_string(root.GetNamedString(L"label", L""));
-    if (!::xllama::preference_label_valid(label)) {
-        status = "400 Bad Request";
-        return error_json("invalid label (like|dislike|correction|implicit)");
-    }
-    if (!root.HasKey(L"messages") ||
-        root.GetNamedValue(L"messages").ValueType() != JsonValueType::Array) {
-        status = "400 Bad Request";
-        return error_json("missing or non-array 'messages'");
-    }
-    std::vector<std::pair<std::string, std::string>> messages;
-    const JsonArray arr = root.GetNamedArray(L"messages");
-    for (uint32_t i = 0; i < arr.Size(); ++i) {
-        const JsonObject m = arr.GetObjectAt(i);
-        messages.emplace_back(winrt::to_string(m.GetNamedString(L"role", L"")),
-                              winrt::to_string(m.GetNamedString(L"content", L"")));
-    }
-    const std::string preferred =
-        winrt::to_string(root.GetNamedString(L"preferred_assistant", L""));
-    const std::string line = ::xllama::format_preference_sample_jsonl(label, messages, preferred);
-    if (line.empty()) {
-        status = "400 Bad Request";
-        return error_json("could not format preference sample");
-    }
-    // Ensure training/ exists.
-    CreateDirectoryW(::xllama::utf8_to_wstring(::xllama::resolve_local_path("training")).c_str(),
-                     nullptr);
-    const std::string path = ::xllama::resolve_local_path(::xllama::kPreferenceSamplesRelPath);
-    if (!::xllama::append_preference_sample_file(path, line)) {
-        status = "500 Internal Server Error";
-        return error_json("could not append training/samples.jsonl");
-    }
-    JsonObject ok;
-    ok.Insert(L"ok", JsonValue::CreateBooleanValue(true));
-    ok.Insert(L"label", JsonValue::CreateStringValue(winrt::to_hstring(label)));
-    ok.Insert(L"path", JsonValue::CreateStringValue(L"training/samples.jsonl"));
-    status = "200 OK";
-    return winrt::to_string(ok.Stringify());
-}
-
 // POST /v1/images/generations — image generation is not part of this fork
 // (no diffusion backend, no image model in the catalogue): validate the
 // shape, then fail 501 without writing knobs or releasing the resident model.
@@ -2947,6 +2899,14 @@ std::string handle_images_locked(const std::string& body, const char*& status) {
     }
     status = "501 Not Implemented";
     return error_json("image generation is not available in this build");
+}
+
+// POST /v1/preferences — preference capture is not part of this fork
+// (removed with the legacy preference/training lane): fail 501.
+std::string handle_preferences(const std::string& body, const char*& status) {
+    (void)body;
+    status = "501 Not Implemented";
+    return error_json("preference capture is not available in this build");
 }
 
 bool same_pull_manifest_entry(const ::xllama::ManifestEntry& a, const ::xllama::ManifestEntry& b) {
@@ -3604,18 +3564,10 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
             return;
         }
 
-        // #118: preference capture (no inference lock needed).
+        // #118: preference capture (removed with legacy lane).
         if (req.method == "POST" && req.path == "/v1/preferences") {
-            const char* status = "200 OK";
-            std::string json;
-            try {
-                json = handle_preferences(req.body, status);
-            } catch (...) {
-                const ::xllama::ApiFailureReply failure = reply_for_current_exception(
-                    "preferences", "malformed request body", "internal error");
-                status = failure.status;
-                json = error_json(failure.message);
-            }
+            const char* status = "501 Not Implemented";
+            std::string json = handle_preferences(req.body, status);
             write_response(socket, status, json);
             return;
         }

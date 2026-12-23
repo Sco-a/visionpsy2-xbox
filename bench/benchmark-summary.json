@@ -339,19 +339,10 @@
     },
     "loglikelihood": {
       "source": "2026-11-26-standard/host-loglikelihood.jsonl",
-      "tasks": [
-        "hellaswag",
-        "winogrande",
-        "arc-challenge",
-        "arc-easy",
-        "mmlu"
-      ]
+      "tasks": ["hellaswag", "winogrande", "arc-challenge", "arc-easy", "mmlu"]
     },
     "generative": {
-      "tasks": [
-        "ifeval",
-        "gsm8k"
-      ],
+      "tasks": ["ifeval", "gsm8k"],
       "sources": [
         "2026-11-26-standard/series-s-generative.jsonl",
         "2026-11-26-standard/host-generative.jsonl"

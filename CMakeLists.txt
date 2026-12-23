@@ -116,7 +116,6 @@ add_library(xllama STATIC
     src/bridge/tool_template.cpp
     src/bridge/vision_session.cpp
     src/bridge/cli.cpp
-    src/bridge/preference_capture.cpp
     src/bridge/autopilot.cpp
     src/bridge/capture_probe.cpp
     src/bridge/d3d12_compute.cpp

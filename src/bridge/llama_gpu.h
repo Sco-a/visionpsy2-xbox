@@ -145,8 +145,8 @@ inline int apply_gguf_gpu_layers(int requested, llama_model_params& mparams,
             gguf_free(g);
         }
     }
-    // Store architecture in the global variable
-    xllama::g_model_arch = static_cast<model_arch_t>(model_arch);
+    // Store architecture in the global variable via setter
+    xllama::set_model_arch(static_cast<model_arch_t>(model_arch));
     static ggml_backend_dev_t no_devices[] = {nullptr};
     mparams.n_gpu_layers = 0;
     mparams.devices = no_devices;
