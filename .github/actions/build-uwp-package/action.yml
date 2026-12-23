@@ -140,6 +140,21 @@ runs:
         restore-keys: |
           dxil-v3-${{ runner.os }}-
 
+    - name: Cache prebuilt ggml/llama-common static libs
+      id: libs-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          uwp/x64/Release/ggml-uwp/ggml-uwp.lib
+          uwp/x64/Release/llama-common-uwp/llama-common-uwp.lib
+        # The two static libraries only change with the llama.cpp submodule,
+        # its patches, and their project/build files — not with app edits. On
+        # an exact hit build-uwp.ps1 skips the ~65 s pre-build; restore-keys
+        # only pre-warms the object cache (sccache does the real reuse).
+        key: uwp-libs-v1-${{ runner.os }}-${{ hashFiles('patches/**', 'scripts/apply-llama-patches.sh', 'llama.cpp/ggml/**', 'llama.cpp/include/**', 'llama.cpp/src/**', 'llama.cpp/common/**', 'llama.cpp/tools/mtmd/**', 'llama.cpp/vendor/**', 'uwp/ggml-uwp.vcxproj', 'uwp/llama-common-uwp.vcxproj', 'uwp/Directory.Build.props', 'uwp/generated-sources.targets', 'cmake/GenerateGgmlVersion.cmake', 'cmake/GenerateLlamaBuildInfo.cmake') }}
+        restore-keys: |
+          uwp-libs-v1-${{ runner.os }}-
+
     - name: Build UWP package
       shell: pwsh
       env:
@@ -147,12 +162,14 @@ runs:
         SCCACHE_BASEDIRS: ${{ github.workspace }}
         XLLAMA_CCACHE_CL_DIR: ${{ runner.temp }}\sccache-cl
       run: |
+        $skipPrebuild = '${{ steps.libs-cache.outputs.cache-hit }}' -eq 'true'
         $buildArgs = @{
           Configuration = 'Release'
           Platform      = 'x64'
           Backend       = $('${{ inputs.variant }}' -eq 'unified' ? 'unified' : '${{ inputs.variant }}')
           BuildRevision = [int]'${{ inputs.build_revision }}'
           SkipRestore   = $true
+          SkipPrebuild  = $skipPrebuild
         }
         if ('${{ inputs.store_sku }}' -eq 'true') {
           $buildArgs.StoreSku = $true
@@ -188,6 +205,15 @@ runs:
       with:
         path: shaders/generated
         key: dxil-v3-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1') }}
+
+    - name: Save prebuilt ggml/llama-common static libs after failure
+      if: failure() && steps.libs-cache.outputs.cache-hit != 'true' && hashFiles('uwp/x64/Release/ggml-uwp/ggml-uwp.lib') != '' && hashFiles('uwp/x64/Release/llama-common-uwp/llama-common-uwp.lib') != ''
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          uwp/x64/Release/ggml-uwp/ggml-uwp.lib
+          uwp/x64/Release/llama-common-uwp/llama-common-uwp.lib
+        key: uwp-libs-v1-${{ runner.os }}-${{ hashFiles('patches/**', 'scripts/apply-llama-patches.sh', 'llama.cpp/ggml/**', 'llama.cpp/include/**', 'llama.cpp/src/**', 'llama.cpp/common/**', 'llama.cpp/tools/mtmd/**', 'llama.cpp/vendor/**', 'uwp/ggml-uwp.vcxproj', 'uwp/llama-common-uwp.vcxproj', 'uwp/Directory.Build.props', 'uwp/generated-sources.targets', 'cmake/GenerateGgmlVersion.cmake', 'cmake/GenerateLlamaBuildInfo.cmake') }}
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
