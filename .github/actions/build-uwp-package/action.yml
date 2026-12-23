@@ -58,11 +58,17 @@ runs:
 
     - name: Set up compiler cache (sccache)
       uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      with:
+        version: v0.22.0
 
     - name: Prepare sccache cl wrapper
-      # MSBuild's CL task runs CLToolPath\CLToolExe. The wrapper forwards the
-      # real cl.exe through sccache; /Z7 (uwp/Directory.Build.props) makes the
-      # object files self-contained and cacheable across fresh checkouts.
+      # MSBuild's CL task runs CLToolPath\CLToolExe. sccache 0.22 refuses any
+      # compile command carrying /FU (msvc.rs: TooHardPath), and the UWP project
+      # system adds /FU platform.winmd to every cl.exe call even with
+      # CompileAsWinRT=false; that made all ~370 compilations non-cacheable.
+      # scripts/uwp-cl-sccache-wrapper.cs strips /FU before sccache parses the
+      # command line (these projects are pure C++/WinRT: no /ZW, no #using).
+      # /Z7 (uwp/Directory.Build.props) keeps the cached objects self-contained.
       shell: pwsh
       run: |
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -77,14 +83,21 @@ runs:
         if (-not $scc) { $scc = "sccache.exe" }
         $dir = Join-Path $env:RUNNER_TEMP "sccache-cl"
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        # NOTE: sccache refuses /FU (the UWP target adds the WinRT .winmd even
-        # with CompileAsWinRT=false), so MSVC objects are not cacheable yet. The
-        # NuGet / vendor / DXIL caches still cut the build; revisit the /FU
-        # filter with a wrapper that keeps the compiler path intact.
-        $bat = "@echo off`r`n`"$scc`" `"$cl`" %*`r`n"
+        $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+        if (-not (Test-Path $csc)) {
+          $csc = & $vswhere -latest -find "MSBuild\**\Bin\Roslyn\csc.exe" |
+                 Sort-Object -Descending | Select-Object -First 1
+        }
+        if (-not $csc -or -not (Test-Path $csc)) { Write-Error "csc.exe not found"; exit 1 }
+        $wrapperSrc = Join-Path $env:GITHUB_WORKSPACE "scripts\uwp-cl-sccache-wrapper.cs"
+        & $csc /nologo /optimize+ "/out:$dir\cl-sccache.exe" $wrapperSrc
+        if ($LASTEXITCODE -ne 0) { Write-Error "wrapper compile failed ($LASTEXITCODE)"; exit $LASTEXITCODE }
+        # build-uwp.ps1 hardcodes /p:CLToolExe=cl.bat; the batch shim forwards
+        # %* untouched so MSBuild's quoting reaches the C# wrapper intact.
+        $bat = "@echo off`r`n`"%~dp0cl-sccache.exe`" %*`r`n"
         Set-Content -Path (Join-Path $dir "cl.bat") -Value $bat -Encoding ASCII
-        Write-Host "sccache wrapper: $dir\cl.bat -> $cl"
-        Write-Host "sccache binary:  $scc"
+        "XLLAMA_REAL_CL=$cl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        Write-Host "sccache wrapper: $dir\cl.bat -> $dir\cl-sccache.exe -> $scc $cl"
 
     - name: Checkout llama.cpp submodule + apply AppContainer guards
       if: inputs.variant == 'llamacpp' || inputs.variant == 'unified'
@@ -114,7 +127,16 @@ runs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: shaders/generated
-        key: dxil-v2-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1', 'scripts/build-uwp.ps1') }}
+        # compile-gpugemv-fxc.ps1 keeps a per-output SHA-256 manifest in
+        # shaders/generated/.dxil-manifest.json (shader + .hlsli + flags + fxc)
+        # and skips outputs whose fingerprint is unchanged. A restore-key hit
+        # hands the next run every unchanged header after a partial shader
+        # edit; the script validates the manifest, so stale headers are never
+        # trusted. The key deliberately excludes build-uwp.ps1 (not a shader
+        # input) to avoid needless invalidation.
+        key: dxil-v3-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1') }}
+        restore-keys: |
+          dxil-v3-${{ runner.os }}-
 
     - name: Build UWP package
       shell: pwsh
@@ -122,13 +144,13 @@ runs:
         SCCACHE_GHA_ENABLED: "true"
         SCCACHE_BASEDIRS: ${{ github.workspace }}
         XLLAMA_CCACHE_CL_DIR: ${{ runner.temp }}\sccache-cl
-        XLLAMA_DXIL_CACHED: ${{ steps.dxil-cache.outputs.cache-hit == 'true' && '1' || '0' }}
       run: |
         $buildArgs = @{
           Configuration = 'Release'
           Platform      = 'x64'
           Backend       = $('${{ inputs.variant }}' -eq 'unified' ? 'unified' : '${{ inputs.variant }}')
           BuildRevision = [int]'${{ inputs.build_revision }}'
+          SkipRestore   = $true
         }
         if ('${{ inputs.store_sku }}' -eq 'true') {
           $buildArgs.StoreSku = $true
@@ -154,6 +176,16 @@ runs:
         } finally {
           $zip.Dispose()
         }
+
+    - name: Save D3D12 shader headers after failure
+      # actions/cache's post step is success()-only. A failed MSBuild step must
+      # not throw away a 30-50 min fxc regeneration that already completed:
+      # the manifest makes a partial/current directory safe to restore.
+      if: failure() && steps.dxil-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: shaders/generated
+        key: dxil-v3-${{ runner.os }}-${{ hashFiles('shaders/**/*.hlsl', 'shaders/**/*.hlsli', 'scripts/compile-gpugemv-fxc.ps1') }}
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:

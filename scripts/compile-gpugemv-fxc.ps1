@@ -39,6 +39,63 @@ if (-not $Fxc -or -not (Test-Path $Fxc)) {
 
 Write-Host "D3D12 shaders: fxc = $Fxc"
 
+# Incremental build manifest. Every generated header and diagnostic dump gets a
+# SHA-256 fingerprint over its HLSL source, the shared .hlsli includes, the
+# per-output flags (defines/optimization/FastMath) and fxc.exe itself. Outputs
+# whose fingerprint matches the manifest are skipped, so a restored shaders/
+# generated cache (or a local rebuild) only recompiles what actually changed.
+$script:ManifestPath = Join-Path $Generated ".dxil-manifest.json"
+$script:Manifest = @{}
+if (Test-Path $script:ManifestPath) {
+    try {
+        $doc = Get-Content -Raw -Path $script:ManifestPath | ConvertFrom-Json
+        foreach ($prop in $doc.PSObject.Properties) {
+            $script:Manifest[$prop.Name] = [string]$prop.Value
+        }
+    }
+    catch {
+        Write-Host "WARNING: ignoring unreadable shader manifest: $($_.Exception.Message)"
+        $script:Manifest = @{}
+    }
+}
+$script:ManifestDirty = $false
+
+function Get-Sha256Hex {
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+        return ([System.BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
+$script:FxcFingerprint = (Get-FileHash -Algorithm SHA256 -Path $Fxc).Hash.ToLowerInvariant()
+$script:HlsliFingerprint = ((Get-ChildItem -Path $Shaders -Filter *.hlsli -File -Recurse | Sort-Object FullName | ForEach-Object {
+    $rel = $_.FullName.Substring($Shaders.Length).TrimStart([char[]]@('\', '/')).Replace('\', '/')
+    "{0}={1}" -f $rel, (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
+}) -join ";")
+
+function Get-GeneratedKey {
+    param([string]$Path)
+    $rel = $Path
+    if ($rel.StartsWith($Generated, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $rel = $rel.Substring($Generated.Length)
+    }
+    return $rel.TrimStart([char[]]@('\', '/')).Replace('\', '/')
+}
+
+function Get-ShaderFingerprint {
+    param([string]$Hlsl, [string]$Flags)
+    $sourceHash = "missing"
+    if (Test-Path $Hlsl) {
+        $sourceHash = (Get-FileHash -Algorithm SHA256 -Path $Hlsl).Hash.ToLowerInvariant()
+    }
+    return Get-Sha256Hex ("dxil-v1|{0}|{1}|{2}|{3}|{4}" -f $script:FxcFingerprint, $script:HlsliFingerprint, $Hlsl, $sourceHash, $Flags)
+}
+
 function Emit-Header {
     param([string]$Bin, [string]$Out, [string]$Source, [string]$Symbol)
 
@@ -72,8 +129,26 @@ function Compile-One {
         [string[]]$Defines = @(),
         # P1.2 v2 kernels opt into /O2 /Gfp per call; the rest of the backend
         # keeps the coherent /Od baseline. Rollback is d3d12-gemm-v2.txt=0.
-        [switch]$FastMath
+        [switch]$FastMath,
+        # Diagnostic /Fc dump name (shaders/generated/dxil-dumps/<Dump>.txt).
+        # Produced by the same fxc invocation as the header instead of a
+        # second full compilation.
+        [string]$Dump = ""
     )
+
+    $key = Get-GeneratedKey $Out
+    $flags = "{0}|{1}|{2}|{3}|{4}|dump={5}" -f $Optimization, $Source, $Symbol, ($Defines -join ","), [bool]$FastMath, $Dump
+    $fingerprint = Get-ShaderFingerprint -Hlsl $Hlsl -Flags $flags
+    $dumpPath = ""
+    if ($Dump) {
+        $dumpPath = Join-Path (Join-Path $Generated "dxil-dumps") "$Dump.txt"
+    }
+    if ($script:Manifest[$key] -eq $fingerprint -and (Test-Path $Out) -and
+        (-not $dumpPath -or (Test-Path $dumpPath))) {
+        Write-Host "up to date $key"
+        if ($dumpPath) { Write-DxilCounts -Name $Dump -Dump $dumpPath }
+        return
+    }
 
     $tmp = [System.IO.Path]::GetTempFileName()
     try {
@@ -90,62 +165,45 @@ function Compile-One {
         }
         $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", $opt,
                      "/I", $Shaders) + $fast + $safeDefines + $Defines + @("/Fo", $tmp, $Hlsl)
+        if ($dumpPath) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dumpPath) | Out-Null
+            $fxcArgs += @("/Fc$dumpPath")
+        }
         & $Fxc @fxcArgs
         if ($LASTEXITCODE -ne 0) {
             throw "fxc failed for $Hlsl"
         }
         Emit-Header -Bin $tmp -Out $Out -Source $Source -Symbol $Symbol
+        $script:Manifest[$key] = $fingerprint
+        $script:ManifestDirty = $true
+        if ($dumpPath) { Write-DxilCounts -Name $Dump -Dump $dumpPath }
     }
     finally {
         Remove-Item -Force $tmp -ErrorAction SilentlyContinue
     }
 }
 
-# Passo 0 (H60/H56 sec.5.0): extra diagnostic pass, local to this script and
-# not wired into Compile-One. Recompiles one shader with fxc /Fc (text
-# disassembly of the cs_5_1 blob - DXBC, called "DXIL" in this repo's header
-# names) into shaders/generated/dxil-dumps/<Name>.txt and prints one
-# DXIL-DUMP count line per shader to the log, so the CI windows-2022 log
-# carries the evidence without opening the workspace. Counts are labelled
-# proxies, not type proofs: FXC/DXBC disassembly expresses register width
-# (destination .xy vs .x vs .xyzw) but not the HLSL element type, so a
-# 2-component `mad` line is a packed-half2 OR a promoted-float2 candidate -
-# promotion must be read from the conjunction of mad2/madScalar counts, cvt
-# density and the raw dump, not from mad2 alone. Likewise the maximum temp
-# register index is a VGPR lower-bound proxy, and LDS/VGPR sizes are only
-# reported when the dump text literally exposes them. A dump failure (e.g.
-# the same cs_5_1 refusal that skipped the header above) is logged and
-# skipped: this pass must never fail the regeneration.
-function Dump-DxilCounts {
+# Passo 0 (H60/H56 sec.5.0): /Fc text disassembly of the cs_5_1 blob (DXBC,
+# called "DXIL" in this repo's header names) into
+# shaders/generated/dxil-dumps/<Name>.txt and one DXIL-DUMP count line per
+# shader in the CI log. The dump is requested with Compile-One -Dump, so the
+# header and dump come from a single fxc run. Counts are labelled proxies, not
+# type proofs: FXC/DXBC disassembly expresses register width (destination .xy
+# vs .x vs .xyzw) but not the HLSL element type, so a 2-component `mad` line is
+# a packed-half2 OR a promoted-float2 candidate - promotion must be read from
+# the conjunction of mad2/madScalar counts, cvt density and the raw dump, not
+# from mad2 alone. Likewise the maximum temp register index is a VGPR
+# lower-bound proxy, and LDS/VGPR sizes are only reported when the dump text
+# literally exposes them. A dump failure is logged and skipped: this pass must
+# never fail the regeneration.
+function Write-DxilCounts {
     param(
         [string]$Name,
-        [string]$Hlsl,
-        [switch]$FastMath
+        [string]$Dump
     )
 
-    $dumpDir = Join-Path $Generated "dxil-dumps"
-    $dump = Join-Path $dumpDir "$Name.txt"
-    $tmp = [System.IO.Path]::GetTempFileName()
     try {
-        New-Item -ItemType Directory -Force $dumpDir | Out-Null
-        $opt = $Optimization
-        $fast = @()
-        $safeDefines = @()
-        if ($FastMath) {
-            $opt = "/O2"
-            $fast = @("/Gfp")
-            $safeDefines = @("/D", "FXC_O2_SAFE=1")
-        }
-        elseif ($Optimization -eq "/O2" -or $Optimization -eq "/O3") {
-            $safeDefines = @("/D", "FXC_O2_SAFE=1")
-        }
-        $fxcArgs = @("/nologo", "/T", "cs_5_1", "/E", "CSMain", $opt,
-                     "/I", $Shaders) + $fast + $safeDefines + @("/Fc$dump", "/Fo", $tmp, $Hlsl)
-        & $Fxc @fxcArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "fxc /Fc failed for $Hlsl"
-        }
-        $text = Get-Content -Raw $dump
+        $text = Get-Content -Raw -Path $Dump
         $mad2 = 0
         $madScalar = 0
         $madVec = 0
@@ -175,13 +233,10 @@ function Dump-DxilCounts {
         $vgprMatch = [regex]::Match($text, '(?i)vgpr\D{0,20}(\d+)')
         if ($vgprMatch.Success) { $vgpr = $vgprMatch.Groups[1].Value }
         Write-Host ("DXIL-DUMP {0} mad2={1} madScalar={2} madVec={3} cvt={4} maxRegProxy=r{5} lds={6} vgpr={7} dump={8}" -f `
-            $Name, $mad2, $madScalar, $madVec, $cvt, $maxReg, $lds, $vgpr, $dump)
+            $Name, $mad2, $madScalar, $madVec, $cvt, $maxReg, $lds, $vgpr, $Dump)
     }
     catch {
         Write-Host "DXIL-DUMP $Name FAILED ($($_.Exception.Message)); continuing (diagnostic only)"
-    }
-    finally {
-        Remove-Item -Force $tmp -ErrorAction SilentlyContinue
     }
 }
 
@@ -268,7 +323,8 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_f32.hlsl") `
     -Source "shaders/ggml_d3d12_gdn_prefill_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v2_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV2F32Dxil"
+    -Source "shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV2F32Dxil" `
+    -Dump "gdn_prefill_v2"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v3_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v3_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV3F32Dxil"
@@ -390,7 +446,8 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_fast.hlsl") `
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_super.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_super_dxil.h") `
-        -Source "shaders/ggml_d3d12_gemm_q8_0_super.hlsl" -Symbol "kGgmlD3d12GemmQ8SuperDxil" -FastMath
+        -Source "shaders/ggml_d3d12_gemm_q8_0_super.hlsl" -Symbol "kGgmlD3d12GemmQ8SuperDxil" -FastMath `
+        -Dump "gemm_q8_0_super"
 }
 catch {
     # The supertile is experimental: a cs_5_1 refusal disables only this PSO.
@@ -400,7 +457,8 @@ catch {
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f16_dxil.h") `
-    -Source "shaders/ggml_d3d12_gemm_f16.hlsl" -Symbol "kGgmlD3d12GemmF16Dxil" -FastMath
+    -Source "shaders/ggml_d3d12_gemm_f16.hlsl" -Symbol "kGgmlD3d12GemmF16Dxil" -FastMath `
+    -Dump "gemm_f16"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_f16_swapped_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_f16.hlsl -D SWAPPED_STORE=1" `
@@ -409,7 +467,7 @@ try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16packed.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_f16packed_dxil.h") `
         -Source "shaders/ggml_d3d12_gemm_f16packed.hlsl" `
-        -Symbol "kGgmlD3d12GemmF16packedDxil" -FastMath
+        -Symbol "kGgmlD3d12GemmF16packedDxil" -FastMath -Dump "gemm_f16packed"
 }
 catch {
     # FXC may refuse groupshared half2 / mad(half2) at cs_5_1 in a GEMM
@@ -425,7 +483,7 @@ try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16reg.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_f16reg_dxil.h") `
         -Source "shaders/ggml_d3d12_gemm_f16reg.hlsl" `
-        -Symbol "kGgmlD3d12GemmF16regDxil" -FastMath
+        -Symbol "kGgmlD3d12GemmF16regDxil" -FastMath -Dump "gemm_f16reg"
 }
 catch {
     # FXC may refuse Load2 fragments / mad(half2) at cs_5_1 in this GEMM
@@ -452,24 +510,6 @@ catch {
     $lds2F16Out = Join-Path $Generated "ggml_d3d12_gemm_f16lds2_dxil.h"
     if (Test-Path $lds2F16Out) { Remove-Item -Force $lds2F16Out }
 }
-# Passo 0 (H56 sec.5.0): /Fc text dumps + one DXIL-DUMP count line each for
-# the slice-1/slice-2 kernels, the F32 molde (control) and gdn_prefill_v2.
-# Flags mirror each header's Compile-One above (-FastMath for the three
-# gemms, script-default optimization for gdn_prefill_v2), so the dump
-# describes the shipped blob. Diagnostic only; see Dump-DxilCounts.
-try {
-    Dump-DxilCounts -Name "gemm_q8_0_super" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_super.hlsl") -FastMath
-}
-catch {
-    Write-Host "WARNING: DXIL occupancy dump unavailable for gemm_q8_0_super"
-}
-Dump-DxilCounts -Name "gemm_f16packed" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16packed.hlsl") -FastMath
-Dump-DxilCounts -Name "gemm_f16reg" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16reg.hlsl") -FastMath
-Dump-DxilCounts -Name "gemm_f16" -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_f16.hlsl") -FastMath
-Dump-DxilCounts -Name "gdn_prefill_v2" -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl")
-# H63 tower48 passo 0: same diagnostic dump (-FastMath mirrors its header
-# above) so the CI log carries the register proxy for the VGPR<=128 gate.
-Dump-DxilCounts -Name "flash_attn_f16_tower48" -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower48.hlsl") -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_layernorm_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_layernorm_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_layernorm_f32.hlsl" -Symbol "kGgmlD3d12LayerNormF32Dxil" -FastMath
@@ -544,19 +584,18 @@ try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower64.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower64_dxil.h") `
         -Source "shaders/ggml_d3d12_flash_attn_f16_tower64.hlsl" `
-        -Symbol "kGgmlD3d12FlashAttnF16Tower64Dxil" -FastMath
+        -Symbol "kGgmlD3d12FlashAttnF16Tower64Dxil" -FastMath -Dump "flash_attn_f16_tower64"
 }
 catch {
     Write-Host "WARNING: fxc refused flash_attn_f16_tower64 (cs_5_1); skipping tower64 header"
     $tower64Out = Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower64_dxil.h"
     if (Test-Path $tower64Out) { Remove-Item -Force $tower64Out }
 }
-Dump-DxilCounts -Name "flash_attn_f16_tower64" -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower64.hlsl") -FastMath
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower48.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower48_dxil.h") `
         -Source "shaders/ggml_d3d12_flash_attn_f16_tower48.hlsl" `
-        -Symbol "kGgmlD3d12FlashAttnF16Tower48Dxil" -FastMath
+        -Symbol "kGgmlD3d12FlashAttnF16Tower48Dxil" -FastMath -Dump "flash_attn_f16_tower48"
 }
 catch {
     # FXC may refuse the QT=48 tower variant at cs_5_1 (e.g. groupshared
@@ -718,6 +757,12 @@ if ($Cols2) {
         Compile-MmvCols2 -Type $type -Threads 64
         Compile-MmvCols2 -Type $type -Threads 128
     }
+}
+
+if ($script:ManifestDirty) {
+    New-Item -ItemType Directory -Force -Path $Generated | Out-Null
+    $json = ConvertTo-Json -InputObject $script:Manifest -Depth 3
+    [System.IO.File]::WriteAllText($script:ManifestPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 Write-Host "D3D12 shader headers regenerated"

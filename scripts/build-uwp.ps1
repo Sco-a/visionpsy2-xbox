@@ -23,6 +23,7 @@ param(
     [string]$Configuration  = "Release",
     [string]$Platform       = "x64",
     [switch]$ForceNewCert   = $false,
+    [switch]$SkipRestore    = $false,
     # llama.cpp is the only backend in this fork. 'llamacpp'/'unified' require
     # the submodule + scripts/apply-llama-patches.sh.
     [ValidateSet("llamacpp", "unified")]
@@ -139,8 +140,10 @@ if ($CrtRedistDir) {
 # ---------------------------------------------------------------------------
 # NuGet restore (packages.config in uwp\ → restores to uwp\packages\)
 # ---------------------------------------------------------------------------
-Write-Host "Restoring NuGet packages ..."
-nuget restore $SlnPath
+if (-not $SkipRestore) {
+    Write-Host "Restoring NuGet packages ..."
+    nuget restore $SlnPath
+}
 
 # ---------------------------------------------------------------------------
 # Version stamping. Major.Minor.Build (the semantic version) stays the source of
@@ -170,23 +173,13 @@ if ($StoreSku) {
 }
 
 # Native fxc: Wine's fxc miscompiles the optimized DXBC bytecode.
-# CI restores shaders/generated from the shader-hash cache and sets
-# XLLAMA_DXIL_CACHED=1; fxc is then skipped. A missing probe file forces a
-# regeneration, so a partial cache cannot ship without DXBC.
-$GeneratedDir = Join-Path $RepoRoot "shaders\generated"
-$expectedHeaders = Select-String -Path (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1") `
-    -Pattern '\$Generated "([^"]+)"' -AllMatches | ForEach-Object {
-    $_.Matches | ForEach-Object { $_.Groups[1].Value } }
-$missingHeaders = @($expectedHeaders | Where-Object {
-    -not (Test-Path (Join-Path $GeneratedDir $_)) })
-if ($env:XLLAMA_DXIL_CACHED -eq "1" -and $missingHeaders.Count -eq 0) {
-    Write-Host "Using cached D3D12 shader headers (XLLAMA_DXIL_CACHED=1)"
-} else {
-    if ($missingHeaders.Count -gt 0) {
-        Write-Host "Missing DXIL headers ($($missingHeaders -join ', ')); regenerating"
-    }
-    & (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1")
-}
+# compile-gpugemv-fxc.ps1 is incremental: shaders/generated/.dxil-manifest.json
+# records a SHA-256 fingerprint per header and diagnostic dump (source, .hlsli
+# includes, flags, fxc), so a restored cache only recompiles changed or missing
+# outputs. Calling it unconditionally replaces the old regex scrape of the
+# script, which matched `$Generated "${Type}..."` templates as literal file
+# names and forced a full 30-50 min regeneration even on a cache hit.
+& (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1")
 
 
 # ---------------------------------------------------------------------------
