@@ -61,6 +61,73 @@ internal static class SccacheClWrapper
         return sb.ToString();
     }
 
+    // sccache prepends CL and appends _CL_ environment options to the command
+    // line; MSBuild/VS may put /FU there too. Strip it from those values before
+    // sccache parses them (the wrapper never needs C++/CX metadata).
+    private static string StripFuFromEnv(string raw)
+    {
+        if (raw == null ||
+            raw.IndexOf("/FU", StringComparison.OrdinalIgnoreCase) < 0 &&
+            raw.IndexOf("-FU", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return raw;
+        }
+        var tokens = new List<string>();
+        var cur = new StringBuilder();
+        bool inQuotes = false;
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+            if (!inQuotes && (c == ' ' || c == '\t' || c == '\r' || c == '\n'))
+            {
+                if (cur.Length > 0)
+                {
+                    tokens.Add(cur.ToString());
+                    cur.Length = 0;
+                }
+                continue;
+            }
+            cur.Append(c);
+        }
+        if (cur.Length > 0)
+        {
+            tokens.Add(cur.ToString());
+        }
+        var kept = new List<string>();
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            string token = tokens[i];
+            if (string.Equals(token, "/FU", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "-FU", StringComparison.OrdinalIgnoreCase))
+            {
+                i++;
+                continue;
+            }
+            if (token.Length > 3 &&
+                (token.StartsWith("/FU", StringComparison.OrdinalIgnoreCase) ||
+                 token.StartsWith("-FU", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+            kept.Add(token);
+        }
+        var sb = new StringBuilder();
+        foreach (string token in kept)
+        {
+            if (sb.Length > 0)
+            {
+                sb.Append(' ');
+            }
+            sb.Append(Quote(token));
+        }
+        return sb.ToString();
+    }
+
     private static int Main(string[] args)
     {
         string sccache = Environment.GetEnvironmentVariable("SCCACHE_PATH");
@@ -103,6 +170,18 @@ internal static class SccacheClWrapper
         {
             cmd.Append(' ').Append(Quote(arg));
         }
+        string debugPath = Environment.GetEnvironmentVariable("XLLAMA_CL_WRAPPER_DEBUG");
+        if (!string.IsNullOrEmpty(debugPath) && !File.Exists(debugPath))
+        {
+            var dbg = new StringBuilder();
+            dbg.AppendLine("raw=" + Environment.CommandLine);
+            dbg.AppendLine("CL=" + Environment.GetEnvironmentVariable("CL"));
+            dbg.AppendLine("_CL_=" + Environment.GetEnvironmentVariable("_CL_"));
+            dbg.AppendLine("args=" + args.Length + " " + string.Join(" || ", args));
+            dbg.AppendLine("forwarded=" + forwarded.Count + " " + string.Join(" || ", forwarded.ToArray()));
+            dbg.AppendLine("cmd=" + cmd.ToString());
+            File.WriteAllText(debugPath, dbg.ToString());
+        }
 
         var psi = new ProcessStartInfo
         {
@@ -111,6 +190,16 @@ internal static class SccacheClWrapper
             UseShellExecute = false,
             WorkingDirectory = Environment.CurrentDirectory,
         };
+        string clEnv = psi.EnvironmentVariables["CL"];
+        if (clEnv != null)
+        {
+            psi.EnvironmentVariables["CL"] = StripFuFromEnv(clEnv);
+        }
+        string clEnv2 = psi.EnvironmentVariables["_CL_"];
+        if (clEnv2 != null)
+        {
+            psi.EnvironmentVariables["_CL_"] = StripFuFromEnv(clEnv2);
+        }
         using (Process child = Process.Start(psi))
         {
             child.WaitForExit();

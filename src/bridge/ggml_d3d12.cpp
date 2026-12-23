@@ -1640,6 +1640,8 @@ struct Gpu {
     // Cumulative matched layers over every prescan; the selftest uses the
     // delta to prove the fused path ran (the unfused chain is also correct).
     std::size_t shortconv_fused_seen = 0;
+    std::size_t ln_affine_seen = 0;
+    std::size_t gemm_epi_seen = 0;
     // Model architecture (from GGUF general.architecture). Used for arch-aware
     // feature gating (e.g., shortconv_fused only for qwen35, lfm2).
     llm_arch model_arch = LLM_ARCH_UNKNOWN;
@@ -3642,7 +3644,10 @@ bool init_gpu(Gpu& g) {
         " swiglu=" + (g.swiglu_ready ? "1" : "0") + " softplus=" + (g.softplus_ready ? "1" : "0") +
         " sigmoid=" + (g.sigmoid_ready ? "1" : "0") + " scale=" + (g.scale_ready ? "1" : "0") +
         " fill=" + (g.fill_ready ? "1" : "0") + " elem_mask=" + std::to_string(g.elem_mask) +
-        " gelu_vec4=" + (g.gelu_vec4_ready ? "1" : "0") + " ln_affine=" +
+        " gelu_vec4=" + (g.gelu_vec4_ready ? "1" : "0") +
+        " vec4r=" + std::to_string(g.add_vec4_ready) + std::to_string(g.mul_vec4_ready) +
+        std::to_string(g.silu_vec4_ready) + std::to_string(g.swiglu_vec4_ready) +
+        std::to_string(g.rmsnorm_vec4_ready) + std::to_string(g.scale_vec4_ready) + " ln_affine=" +
         (g.ln_affine ? "1" : "0") + " half2_probe=" + (g.half2_probe_ready ? "1" : "0") +
         " gemm_f16packed=" + (g.gemm_f16packed_ready ? "1" : "0") + " gemm_f16reg=" +
         (g.gemm_f16reg_ready ? "1" : "0") + " gemm_f16lds2=" + (g.gemm_f16lds2_ready ? "1" : "0") +
@@ -5255,7 +5260,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     }
                 }
                 if (op.elem == 1)
-                    cl->SetPipelineState(g.pso_rmsnorm.Get());
+                    cl->SetPipelineState((op.vec4 && g.rmsnorm_vec4_ready && g.pso_rmsnorm_vec4)
+                                             ? g.pso_rmsnorm_vec4.Get()
+                                             : g.pso_rmsnorm.Get());
                 else if (op.elem == 2)
                     cl->SetPipelineState((op.vec4 && g.silu_vec4_ready && g.pso_silu_vec4)
                                              ? g.pso_silu_vec4.Get()
@@ -6890,6 +6897,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             gemm_epi_skip.insert(add);
         }
         if (!gemm_epi.empty()) {
+            g.gemm_epi_seen += gemm_epi.size();
             static bool epi_logged = false;
             if (!epi_logged) {
                 epi_logged = true;
@@ -6901,6 +6909,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
     }
     if (!ln_affine.empty()) {
+        g.ln_affine_seen += ln_affine.size();
         static bool ln_logged = false;
         if (!ln_logged) {
             ln_logged = true;
@@ -7268,6 +7277,18 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     o.norm_add = true;
                     o.add_b_va = tensor_va(add->src[1]);
                     o.add_sum_va = tensor_va(add);
+                }
+                if (g.gelu_vec4 && g.elementwise && g.rmsnorm_vec4_ready) {
+                    const auto aligned16 = [](const ggml_tensor* t) {
+                        return !t || !t->data ||
+                               (reinterpret_cast<std::uintptr_t>(t->data) & 15u) == 0u;
+                    };
+                    const ggml_tensor* w = mul->src[1];
+                    const ggml_tensor* b = add ? add->src[1] : nullptr;
+                    const bool x_ok = o.staged || aligned16(x);
+                    const bool add_ok = !add || (aligned16(add) && aligned16(b));
+                    if (aligned16(mul) && aligned16(w) && x_ok && add_ok)
+                        o.vec4 = true;
                 }
                 ops.push_back(o);
                 produced.push_back(base_of(mul));
@@ -7668,6 +7689,14 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             o.sc_s = node->src[1] != nullptr ? 1u : 0u;       // has_src1
             o.total = static_cast<std::uint32_t>(ggml_nelements(node));
             o.rows = static_cast<std::uint32_t>(node->ne[1]);
+            if (g.gelu_vec4 && g.elementwise && g.swiglu_vec4_ready) {
+                const auto aligned16 = [](const ggml_tensor* t) {
+                    return !t || !t->data ||
+                           (reinterpret_cast<std::uintptr_t>(t->data) & 15u) == 0u;
+                };
+                if (aligned16(node) && aligned16(a) && aligned16(node->src[1]))
+                    o.vec4 = true;
+            }
             if (a->buffer->buft == &kHostBuft) {
                 o.staged = false;
             } else {
@@ -7853,7 +7882,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 const ggml_tensor* va = node->src[0];
                 const ggml_tensor* vb = node->src[1];
                 if (aligned16(node) && aligned16(va) && aligned16(vb)) {
-                    if (o.elem == 2 && g.silu_vec4_ready)
+                    if (o.elem == 1 && g.rmsnorm_vec4_ready)
+                        o.vec4 = true;
+                    else if (o.elem == 2 && g.silu_vec4_ready)
                         o.vec4 = true;
                     else if (o.elem == 3 && g.add_vec4_ready)
                         o.vec4 = true;
@@ -13488,6 +13519,252 @@ D3d12SelftestRow run_gemm_f16lds2_case(int n, int k, int ncols) {
 
 } // namespace
 
+// LayerNorm affine fusion: NORM -> MUL(1-D weight) -> ADD(1-D bias) in one
+// dispatch. The synthetic graph mimics the vision tower chain (x in
+// D3D12_Host, w/b in D3D12_Weights); the reference is computed in double.
+D3d12SelftestRow run_ln_affine_case(ggml_backend_t backend) {
+    constexpr int C = 768, ROWS = 32;
+    constexpr double kEps = 1e-5;
+    D3d12SelftestRow row;
+    row.type = "ln_affine";
+    row.n = C;
+    row.k = ROWS;
+    row.ncols = 1;
+    const ggml_init_params ip = {16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead(), nullptr,
+                                 true};
+    ggml_context* ctx_w = ggml_init(ip);
+    ggml_context* ctx_g = ggml_init(ip);
+    if (!ctx_w || !ctx_g) {
+        if (ctx_g)
+            ggml_free(ctx_g);
+        if (ctx_w)
+            ggml_free(ctx_w);
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* w = ggml_new_tensor_1d(ctx_w, GGML_TYPE_F32, C);
+    ggml_tensor* b = ggml_new_tensor_1d(ctx_w, GGML_TYPE_F32, C);
+    ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, &kWeightsBuft);
+    ggml_tensor* x = ggml_new_tensor_2d(ctx_g, GGML_TYPE_F32, C, ROWS);
+    ggml_tensor* norm = ggml_norm(ctx_g, x, static_cast<float>(kEps));
+    ggml_tensor* mul = ggml_mul(ctx_g, norm, w);
+    ggml_tensor* add = ggml_add(ctx_g, mul, b);
+    ggml_backend_buffer_t gbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_g, &kHostBuft);
+    auto cleanup = [&] {
+        if (gbuf)
+            ggml_backend_buffer_free(gbuf);
+        if (wbuf)
+            ggml_backend_buffer_free(wbuf);
+        ggml_free(ctx_g);
+        ggml_free(ctx_w);
+    };
+    if (!wbuf || !gbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    std::mt19937 rng(20261223u + 17u);
+    std::uniform_real_distribution<float> uni(-2.f, 2.f);
+    std::vector<float> wv(C), bv(C), xv(static_cast<std::size_t>(C) * ROWS);
+    for (float& v : wv)
+        v = uni(rng) * 0.25f + 1.0f;
+    for (float& v : bv)
+        v = uni(rng) * 0.1f;
+    for (float& v : xv)
+        v = uni(rng);
+    ggml_backend_tensor_set(w, wv.data(), 0, wv.size() * sizeof(float));
+    ggml_backend_tensor_set(b, bv.data(), 0, bv.size() * sizeof(float));
+    ggml_backend_tensor_set(x, xv.data(), 0, xv.size() * sizeof(float));
+    std::vector<double> expected(xv.size());
+    for (int r = 0; r < ROWS; ++r) {
+        const std::size_t base = static_cast<std::size_t>(r) * C;
+        double mean = 0.0;
+        for (int i = 0; i < C; ++i)
+            mean += xv[base + i];
+        mean /= C;
+        double var = 0.0;
+        for (int i = 0; i < C; ++i) {
+            const double d = xv[base + i] - mean;
+            var += d * d;
+        }
+        var /= C;
+        const double inv = 1.0 / std::sqrt(var + kEps);
+        for (int i = 0; i < C; ++i)
+            expected[base + i] = (double(xv[base + i]) - mean) * inv * wv[i] + bv[i];
+    }
+    ggml_cgraph* gf = ggml_new_graph(ctx_g);
+    ggml_build_forward_expand(gf, add);
+    const std::size_t before = gpu().ln_affine_seen;
+    row.d3d12_ran = ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    const std::size_t engaged = gpu().ln_affine_seen - before;
+    std::vector<float> got(xv.size());
+    ggml_backend_tensor_get(add, got.data(), 0, got.size() * sizeof(float));
+    double max_ref = 0.0, max_diff = 0.0;
+    bool finite = true;
+    std::size_t bad = got.size();
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        if (!std::isfinite(got[i]))
+            finite = false;
+        max_ref = std::max(max_ref, std::fabs(expected[i]));
+        const double d = std::fabs(double(got[i]) - expected[i]);
+        if (d > max_diff) {
+            max_diff = d;
+            bad = i;
+        }
+    }
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && engaged > 0 && row.rel_err <= 1e-4;
+    char msg[320];
+    std::snprintf(msg, sizeof(msg),
+                  "ln_affine diag: engaged=%zu rel=%.3g bad=%zu got=%.6f ref=%.6f got0=%.4f "
+                  "ref0=%.4f",
+                  engaged, row.rel_err, bad, bad < got.size() ? got[bad] : 0.f,
+                  bad < got.size() ? expected[bad] : 0.0, got[0], expected[0]);
+    log_output(std::string("[xllama] d3d12be: ") + msg + "\n");
+    if (!row.ok)
+        row.error = !finite        ? "non-finite ln_affine output"
+                    : engaged == 0 ? "ln_affine fusion did not engage"
+                                   : "mismatch vs double LayerNorm reference";
+    cleanup();
+    return row;
+}
+
+// Q8_0 fast GEMM epilogue: bias ADD + residual ADD + GELU in one dispatch.
+// Reproduces the tower chain at a compact shape (n=64, k=768, ncols=64) with
+// bias in D3D12_Weights and the residual/activation in D3D12_Host.
+D3d12SelftestRow run_gemm_epilogue_case(ggml_backend_t backend) {
+    constexpr int N = 64, K = 768, NCOLS = 64;
+    D3d12SelftestRow row;
+    row.type = "gemm_epilogue";
+    row.n = N;
+    row.k = K;
+    row.ncols = NCOLS;
+    const ggml_init_params ip = {16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead(), nullptr,
+                                 true};
+    ggml_context* ctx_w = ggml_init(ip);
+    ggml_context* ctx_in = ggml_init(ip);
+    ggml_context* ctx_g = ggml_init(ip);
+    if (!ctx_w || !ctx_in || !ctx_g) {
+        if (ctx_g)
+            ggml_free(ctx_g);
+        if (ctx_in)
+            ggml_free(ctx_in);
+        if (ctx_w)
+            ggml_free(ctx_w);
+        row.error = "context allocation failed";
+        return row;
+    }
+    ggml_tensor* w = ggml_new_tensor_2d(ctx_w, GGML_TYPE_Q8_0, K, N);
+    ggml_tensor* bias = ggml_new_tensor_1d(ctx_w, GGML_TYPE_F32, N);
+    ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, &kWeightsBuft);
+    ggml_tensor* x = ggml_new_tensor_2d(ctx_in, GGML_TYPE_F32, K, NCOLS);
+    ggml_tensor* resid = ggml_new_tensor_2d(ctx_in, GGML_TYPE_F32, N, NCOLS);
+    ggml_backend_buffer_t ibuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_in, &kHostBuft);
+    ggml_tensor* mm = ggml_mul_mat(ctx_g, w, x);
+    ggml_tensor* add1 = ggml_add(ctx_g, mm, bias);
+    ggml_tensor* add2 = ggml_add(ctx_g, add1, resid);
+    ggml_tensor* out = ggml_gelu(ctx_g, add2);
+    ggml_backend_buffer_t gbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_g, &kHostBuft);
+    auto cleanup = [&] {
+        if (gbuf)
+            ggml_backend_buffer_free(gbuf);
+        if (ibuf)
+            ggml_backend_buffer_free(ibuf);
+        if (wbuf)
+            ggml_backend_buffer_free(wbuf);
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+        ggml_free(ctx_w);
+    };
+    if (!wbuf || !ibuf || !gbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    std::mt19937 rng(20261223u + 99u);
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> wf(static_cast<std::size_t>(N) * K);
+    for (float& v : wf)
+        v = uni(rng);
+    std::vector<std::uint8_t> wq(ggml_nbytes(w));
+    ggml_quantize_chunk(GGML_TYPE_Q8_0, wf.data(), wq.data(), 0, N, K, nullptr);
+    std::vector<float> biasf(N), xf(static_cast<std::size_t>(K) * NCOLS),
+        residf(static_cast<std::size_t>(N) * NCOLS);
+    for (float& v : biasf)
+        v = uni(rng) * 0.2f;
+    for (float& v : xf)
+        v = uni(rng);
+    for (float& v : residf)
+        v = uni(rng);
+    ggml_backend_tensor_set(w, wq.data(), 0, wq.size());
+    ggml_backend_tensor_set(bias, biasf.data(), 0, biasf.size() * sizeof(float));
+    ggml_backend_tensor_set(x, xf.data(), 0, xf.size() * sizeof(float));
+    ggml_backend_tensor_set(resid, residf.data(), 0, residf.size() * sizeof(float));
+    std::vector<float> wr(K);
+    std::vector<double> expected(static_cast<std::size_t>(N) * NCOLS);
+    for (int r = 0; r < N; ++r) {
+        ggml_get_type_traits(GGML_TYPE_Q8_0)
+            ->to_float(wq.data() + static_cast<std::size_t>(r) * w->nb[1], wr.data(), K);
+        for (int c = 0; c < NCOLS; ++c) {
+            double sum = 0.0;
+            const float* xc = xf.data() + static_cast<std::size_t>(c) * K;
+            for (int kk = 0; kk < K; ++kk)
+                sum += double(wr[kk]) * double(xc[kk]);
+            const double v = sum + biasf[r] + residf[static_cast<std::size_t>(c) * N + r];
+            const double t = 0.7978845608 * v * (1.0 + 0.044715 * v * v);
+            const double th = 1.0 - 2.0 / (std::exp(2.0 * t) + 1.0);
+            expected[static_cast<std::size_t>(c) * N + r] = 0.5 * v * (1.0 + th);
+        }
+    }
+    ggml_cgraph* gf = ggml_new_graph(ctx_g);
+    ggml_build_forward_expand(gf, out);
+    const std::size_t before = gpu().gemm_epi_seen;
+    row.d3d12_ran = ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    row.gpu_ms = gpu().last_gpu_ms;
+    const std::size_t engaged = gpu().gemm_epi_seen - before;
+    std::vector<float> got(expected.size());
+    ggml_backend_tensor_get(out, got.data(), 0, got.size() * sizeof(float));
+    double max_ref = 0.0, max_diff = 0.0;
+    bool finite = true;
+    std::size_t bad = got.size();
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        if (!std::isfinite(got[i]))
+            finite = false;
+        max_ref = std::max(max_ref, std::fabs(expected[i]));
+        const double d = std::fabs(double(got[i]) - expected[i]);
+        if (d > max_diff) {
+            max_diff = d;
+            bad = i;
+        }
+    }
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && engaged > 0 && row.rel_err <= 1e-4;
+    char msg[320];
+    std::snprintf(msg, sizeof(msg),
+                  "gemm_epilogue diag: engaged=%zu rel=%.3g bad=%zu got=%.6f ref=%.6f got0=%.4f "
+                  "ref0=%.4f",
+                  engaged, row.rel_err, bad, bad < got.size() ? got[bad] : 0.f,
+                  bad < got.size() ? expected[bad] : 0.0, got[0], expected[0]);
+    log_output(std::string("[xllama] d3d12be: ") + msg + "\n");
+    if (!row.ok)
+        row.error = !finite        ? "non-finite gemm_epilogue output"
+                    : engaged == 0 ? "gemm epilogue fusion did not engage"
+                                   : "mismatch vs double Q8 GEMM reference";
+    cleanup();
+    return row;
+}
+
 void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (!out)
         return;
@@ -13502,6 +13779,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     // The selftest exercises every kernel; the vision bring-up mask only
     // applies to model graphs.
     gpu().elem_mask = 0xFFu;
+    // The headless selftest has no GGUF model to set the architecture; expose
+    // the qwen35 shortconv fusion so its synthetic cases prove engagement.
+    const model_arch_t saved_arch = get_model_arch();
+    set_model_arch(static_cast<model_arch_t>(LLM_ARCH_QWEN35));
     const std::string selected = read_local_text("d3d12-selftest-cases.txt");
     const bool no_filter = selected.find_first_not_of(" \t\r\n,") == std::string::npos;
     const auto include = [&](const char* type, int n = 0, int k = 0, int ncols = 0) {
@@ -13859,8 +14140,15 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         if (include("rmsnorm_strided", 128, 16, 64))
             out->push_back(run_rmsnorm_case(backend, "rmsnorm_strided", 128, 16, 64, 2, false));
     }
+    if (gpu().vision && gpu().ln_affine && gpu().ln_ready && gpu().t1_param >= 0 &&
+        gpu().t2_param >= 0 && include("ln_affine"))
+        out->push_back(run_ln_affine_case(backend));
+    if (gpu().vision && gpu().gemm_epilogue && gpu().f32x && gpu().gemm_q80_fast_ready &&
+        gpu().t1_param >= 0 && gpu().t2_param >= 0 && include("gemm_epilogue"))
+        out->push_back(run_gemm_epilogue_case(backend));
     if (!no_filter && out->empty())
         log_output("[xllama] d3d12be: no cases matched d3d12-selftest-cases.txt\n");
+    set_model_arch(saved_arch);
     ggml_backend_free(backend);
 }
 

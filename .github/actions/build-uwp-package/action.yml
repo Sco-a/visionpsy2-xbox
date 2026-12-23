@@ -108,6 +108,7 @@ runs:
         python scripts/check-uwp-sources.py
 
     - name: Cache NuGet packages
+      id: nuget-cache
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: |
@@ -118,6 +119,7 @@ runs:
           nuget-${{ runner.os }}-
 
     - name: Restore NuGet packages
+      if: steps.nuget-cache.outputs.cache-hit != 'true'
       shell: pwsh
       working-directory: uwp
       run: nuget restore packages.config -PackagesDirectory packages -NonInteractive
@@ -144,6 +146,7 @@ runs:
         SCCACHE_GHA_ENABLED: "true"
         SCCACHE_BASEDIRS: ${{ github.workspace }}
         XLLAMA_CCACHE_CL_DIR: ${{ runner.temp }}\sccache-cl
+        XLLAMA_CL_WRAPPER_DEBUG: ${{ runner.temp }}\cl-wrapper-debug.log
       run: |
         $buildArgs = @{
           Configuration = 'Release'
@@ -156,6 +159,13 @@ runs:
           $buildArgs.StoreSku = $true
         }
         ./scripts/build-uwp.ps1 @buildArgs
+
+    - name: Print sccache wrapper debug (temporary)
+      if: always()
+      shell: pwsh
+      run: |
+        $p = Join-Path $env:RUNNER_TEMP "cl-wrapper-debug.log"
+        if (Test-Path $p) { Get-Content -Raw $p } else { Write-Host "no wrapper debug log" }
 
     - name: Fail if a model file is bundled in the MSIX
       shell: pwsh
