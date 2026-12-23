@@ -132,6 +132,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v2_f32_dxil.h" \
 	"shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" "kGgmlD3d12GdnPrefillV2F32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v3_f32_dxil.h" \
+	"shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" "kGgmlD3d12GdnPrefillV3F32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k.hlsl" "kGgmlD3d12GemmQ4KDxil"
@@ -175,6 +178,18 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" "kGgmlD3d12GemmQ6KF32xDxil"
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_v2.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q4_k_f32x_v2.hlsl" "kGgmlD3d12GemmQ4KF32xV2Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h"
+	echo "WARNING: fxc refused gemm_q4_k_f32x_v2 (cs_5_1); skipping q4k v2 header" >&2
+fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_v2.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_v2_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q6_k_f32x_v2.hlsl" "kGgmlD3d12GemmQ6KF32xV2Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_v2_dxil.h"
+	echo "WARNING: fxc refused gemm_q6_k_f32x_v2 (cs_5_1); skipping q6k v2 header" >&2
+fi
 if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" "kGgmlD3d12GemmQ6KF32xPipeDxil"; then
@@ -258,6 +273,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_layernorm_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gelu_f32_dxil.h" \
 	"shaders/ggml_d3d12_gelu_f32.hlsl" "kGgmlD3d12GeluF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gelu_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_gelu_f32_vec4.hlsl" "kGgmlD3d12GeluF32Vec4Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gelu_quick_f32_dxil.h" \
 	"shaders/ggml_d3d12_gelu_f32.hlsl -D GELU_QUICK=1" \
@@ -303,6 +321,14 @@ compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_d256.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" "kGgmlD3d12FlashAttnF16TowerDxil"
+# QT=64 tower variant (KVSTEP=64, K/V F16 in LDS): a cs_5_1 refusal skips
+# only this header; the host __has_include guard leaves fa_tower64_ready false.
+if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower64.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower64_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16_tower64.hlsl" "kGgmlD3d12FlashAttnF16Tower64Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower64_dxil.h"
+	echo "WARNING: fxc refused flash_attn_f16_tower64 (cs_5_1); skipping tower64 header" >&2
+fi
 # QT=48 tower variant: a refusal is a finding (H48 passo 0), not a build
 # failure, so skip only this header (the host's __has_include guard then
 # leaves fa_tower48_ready false; gemm_f16packed precedent). compile_one
@@ -366,6 +392,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_copy_strided_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_shortconv_fused_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_shortconv_fused_f32_dxil.h" \
 	"shaders/ggml_d3d12_shortconv_fused_f32.hlsl" "kGgmlD3d12ShortconvFusedF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_shortconv_fused_v2_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_shortconv_fused_v2_f32_dxil.h" \
+	"shaders/ggml_d3d12_shortconv_fused_v2_f32.hlsl" "kGgmlD3d12ShortconvFusedV2F32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_shortconv_state_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_shortconv_state_f32_dxil.h" \
 	"shaders/ggml_d3d12_shortconv_state_f32.hlsl" "kGgmlD3d12ShortconvStateF32Dxil"

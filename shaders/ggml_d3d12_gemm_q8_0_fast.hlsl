@@ -7,7 +7,9 @@
 // Root constants b0 (8 dwords), identical to v1:
 //   c[0]=n (rows of W), c[1]=k_dim (multiple of 32), c[2]=ncols,
 //   c[3]=w_row_bytes, c[4]=x_stride (BYTES, K*4), c[5]=y_stride (floats),
-//   c[6]=nchunk (reserved, unused), c[7]=0.
+//   c[6]=nchunk (reserved, unused), c[7]=epilogue flags
+//   (bit0 bias in t1, bit1 residual in t2, bit2 GELU). Bits 0-2 are zero on
+//   every non-epilogue dispatch and t1/t2 are bound to a valid SRV.
 // Dispatch(ceil(n/64), ceil(ncols/64), 1) -- same as v1, so integration is a
 // PSO swap only.
 //
@@ -47,12 +49,22 @@ cbuffer Params : register(b0) {
     uint x_stride;
     uint y_stride;
     uint nchunk;
-    uint pad0;
+    uint flags;
 };
 
 ByteAddressBuffer W : register(t0);
+ByteAddressBuffer Bias : register(t1);
+ByteAddressBuffer Resid : register(t2);
 RWByteAddressBuffer X : register(u1);
 RWStructuredBuffer<float> Y : register(u0);
+
+// Same tanh GELU expression as ggml_d3d12_gelu_f32.hlsl (GELU_QUICK 0),
+// so a fused GELU epilogue matches the standalone kernel's arithmetic.
+float gelu_tanh(float x) {
+    const float t = 0.7978845608f * x * (1.0f + 0.044715f * x * x);
+    const float th = 1.0f - 2.0f / (exp(2.0f * t) + 1.0f);
+    return 0.5f * x * (1.0f + th);
+}
 
 #define TILE 64u
 #define K_TILE 32u
@@ -256,8 +268,16 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         for (uint sc = 0; sc < 4u; ++sc) {
             const uint row = row0 + wr0 + sr;
             const uint col = col0 + xc0 + 16u * sc; // matches the interleaved read
-            if (row < n && col < ncols)
-                Y[col * y_stride + row] = acc[sr][sc];
+            if (row < n && col < ncols) {
+                float y = acc[sr][sc];
+                if ((flags & 1u) != 0u)
+                    y += asfloat(Bias.Load(row * 4u));
+                if ((flags & 2u) != 0u)
+                    y += asfloat(Resid.Load((col * y_stride + row) * 4u));
+                if ((flags & 4u) != 0u)
+                    y = gelu_tanh(y);
+                Y[col * y_stride + row] = y;
+            }
         }
     }
 }

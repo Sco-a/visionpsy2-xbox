@@ -269,6 +269,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v2_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV2F32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v3_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v3_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV3F32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k.hlsl" -Symbol "kGgmlD3d12GemmQ4KDxil"
@@ -302,6 +305,16 @@ catch {
     $pipeQ4Out = Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h"
     if (Test-Path $pipeQ4Out) { Remove-Item -Force $pipeQ4Out }
 }
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_v2.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_v2.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xV2Dxil" -FastMath
+}
+catch {
+    Write-Host "WARNING: fxc refused gemm_q4_k_f32x_v2 (cs_5_1); skipping q4k v2 header"
+    $q4kV2Out = Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h"
+    if (Test-Path $q4kV2Out) { Remove-Item -Force $q4kV2Out }
+}
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_r128_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl -D ROWS_TILE=128" `
@@ -325,6 +338,16 @@ catch {
     Write-Host "WARNING: fxc refused gemm_q6_k_f32x_pipe (cs_5_1); skipping pipe header"
     $pipeQ6Out = Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h"
     if (Test-Path $pipeQ6Out) { Remove-Item -Force $pipeQ6Out }
+}
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_v2.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_v2_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_v2.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xV2Dxil" -FastMath
+}
+catch {
+    Write-Host "WARNING: fxc refused gemm_q6_k_f32x_v2 (cs_5_1); skipping q6k v2 header"
+    $q6kV2Out = Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_v2_dxil.h"
+    if (Test-Path $q6kV2Out) { Remove-Item -Force $q6kV2Out }
 }
 foreach ($cols in @(8, 16, 32)) {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_n.hlsl") `
@@ -453,6 +476,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_layernorm_f32.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gelu_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gelu_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gelu_f32.hlsl" -Symbol "kGgmlD3d12GeluF32Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gelu_f32_vec4.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gelu_f32_vec4_dxil.h") `
+    -Source "shaders/ggml_d3d12_gelu_f32_vec4.hlsl" -Symbol "kGgmlD3d12GeluF32Vec4Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gelu_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gelu_quick_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gelu_f32.hlsl -D GELU_QUICK=1" `
@@ -489,6 +515,10 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_upscale_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_upscale_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_upscale_f32.hlsl" `
     -Symbol "kGgmlD3d12UpscaleF32Dxil" -FastMath
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_upscale_v2_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_upscale_v2_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_upscale_v2_f32.hlsl" `
+    -Symbol "kGgmlD3d12UpscaleV2F32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided3d_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_copy_strided3d_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_copy_strided3d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided3dF32Dxil" -FastMath
@@ -510,6 +540,18 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_d256.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower_dxil.h") `
     -Source "shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" -Symbol "kGgmlD3d12FlashAttnF16TowerDxil" -FastMath
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower64.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower64_dxil.h") `
+        -Source "shaders/ggml_d3d12_flash_attn_f16_tower64.hlsl" `
+        -Symbol "kGgmlD3d12FlashAttnF16Tower64Dxil" -FastMath
+}
+catch {
+    Write-Host "WARNING: fxc refused flash_attn_f16_tower64 (cs_5_1); skipping tower64 header"
+    $tower64Out = Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower64_dxil.h"
+    if (Test-Path $tower64Out) { Remove-Item -Force $tower64Out }
+}
+Dump-DxilCounts -Name "flash_attn_f16_tower64" -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower64.hlsl") -FastMath
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower48.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower48_dxil.h") `
@@ -592,6 +634,10 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_shortconv_fused_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_shortconv_fused_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_shortconv_fused_f32.hlsl" `
     -Symbol "kGgmlD3d12ShortconvFusedF32Dxil"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_shortconv_fused_v2_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_shortconv_fused_v2_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_shortconv_fused_v2_f32.hlsl" `
+    -Symbol "kGgmlD3d12ShortconvFusedV2F32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_shortconv_state_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_shortconv_state_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_shortconv_state_f32.hlsl" `
