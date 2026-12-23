@@ -124,6 +124,7 @@
         $(ProjectDir)..\llama.cpp\include;
         $(ProjectDir)..\llama.cpp\common;
         $(ProjectDir)..\llama.cpp\ggml\include;
+        $(ProjectDir)..\llama.cpp\src;
         $(ProjectDir)..\llama.cpp\tools\mtmd;
         $(ProjectDir)..\llama.cpp\vendor;
         %(AdditionalIncludeDirectories)
