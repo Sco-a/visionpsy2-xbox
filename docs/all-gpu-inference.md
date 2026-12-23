@@ -38,26 +38,26 @@ The two paths share the D3D12 device but not the model graph.
 
 ## 2. Controls
 
-| Knob                             | Meaning                                                                                                                |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `d3d12-vision.txt=1`             | registers the D3D12 backend for the vision session and enables the encoder/LLM GPU path                                |
-| `d3d12-flash-attn.txt=1`         | D3D12 flash attention for the LLM (32/8 GQA, F16 mask); required for the all-GPU LLM path in the measured build        |
-| `d3d12-fa-d128.txt=0`            | opt-out: the d=128 FA (Ministral 3B) stays on the CPU; default on                                                      |
-| `d3d12-rope-yarn.txt=0`          | opt-out: YaRN RoPE stays on the CPU; default on (the cache applies the ramp and mscale)                                |
-| `d3d12-f32x.txt=1`               | raw-F32 activation GEMM/MMV for Q4_0/Q8_0/F16; on the One S it also enables the Q4_K F32X default                      |
-| `d3d12-q4k-f32x.txt=1`           | force Q4_K on F32X (`0` forces q8_K); default: on for SM <= 5.1 (One S), off for Series S/X                            |
-| `d3d12-gemm-pipe.txt=0`          | One S default-on H78 Q4_K/Q6_K pipelined GEMM; other SMs opt-in; missing blob falls back                               |
-| `d3d12-gemm-q8super.txt=1`       | opt-in Q8_0 64x128 supertile GEMM; needs the CI-generated DXIL blob, strict shape gate; unvalidated on console         |
-| `d3d12-shortconv-fused.txt=1`    | opt-in fused SSM shortconv (patch 0018 keep-alives pin the reads); console engagement/A/B pending                      |
-| `d3d12-elementwise.txt=1`        | F32 elementwise kernels (norm, GELU, bcast MUL/ADD, bias)                                                              |
-| `d3d12-kv-ops.txt=1`             | KV writes, CPY/CONT 3D and CONCAT                                                                                      |
-| `d3d12-softmax.txt=1`            | F32 softmax                                                                                                            |
-| `d3d12-vision-max-ops.txt=6`     | ops per submission; the default. `1` is the bring-up value; 1/6/23 did not move the encoder time in the measured build |
-| `d3d12-vision-oplog.txt=1`       | one `vision batch` line per submission (debug)                                                                         |
-| `d3d12-sched-debug.txt=1`        | `GGML_SCHED_DEBUG=2`: prints splits and nodes. It inflates the vision prefill (log I/O); use only to inspect the graph |
-| `d3d12-vision-cpu.txt=1`         | opt-out: the vision LLM stays on the CPU (`llm_gpu=0`)                                                                 |
-| `d3d12-vision-encoder-cpu.txt=1` | opt-out: the clip encoder stays on the CPU (`encoder_gpu=0`)                                                           |
-| `pithos-backend.flag`            | the LFM2.5-1.2B text path uses the Pithos GPU backend                                                                  |
+| Knob                             | Meaning                                                                                                                                              |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `d3d12-vision.txt=1`             | registers the D3D12 backend for the vision session and enables the encoder/LLM GPU path                                                              |
+| `d3d12-flash-attn.txt=1`         | D3D12 flash attention for the LLM (32/8 GQA, F16 mask); required for the all-GPU LLM path in the measured build                                      |
+| `d3d12-fa-d128.txt=0`            | opt-out: the d=128 FA (Ministral 3B) stays on the CPU; default on                                                                                    |
+| `d3d12-rope-yarn.txt=0`          | opt-out: YaRN RoPE stays on the CPU; default on (the cache applies the ramp and mscale)                                                              |
+| `d3d12-f32x.txt=1`               | raw-F32 activation GEMM/MMV for Q4_0/Q8_0/F16; on the One S it also enables the Q4_K F32X default                                                    |
+| `d3d12-q4k-f32x.txt=1`           | force Q4_K on F32X (`0` forces q8_K); default: on for SM <= 5.1 (One S), off for Series S/X                                                          |
+| `d3d12-gemm-pipe.txt=0`          | One S default-on H78 Q4_K/Q6_K pipelined GEMM; other SMs opt-in; missing blob falls back                                                             |
+| `d3d12-gemm-q8super.txt=1`       | opt-in Q8_0 64x128 supertile GEMM; needs the CI-generated DXIL blob, strict shape gate; unvalidated on console                                       |
+| `d3d12-shortconv-fused.txt=0`    | opt-out: fused SSM shortconv for qwen35/qwen35moe (patch 0018 keep-alives pin the reads; console A/B ~96 ms TTFT); lfm2/lfm2moe stay opt-in via `=1` |
+| `d3d12-elementwise.txt=1`        | F32 elementwise kernels (norm, GELU, bcast MUL/ADD, bias)                                                                                            |
+| `d3d12-kv-ops.txt=1`             | KV writes, CPY/CONT 3D and CONCAT                                                                                                                    |
+| `d3d12-softmax.txt=1`            | F32 softmax                                                                                                                                          |
+| `d3d12-vision-max-ops.txt=6`     | ops per submission; the default. `1` is the bring-up value; 1/6/23 did not move the encoder time in the measured build                               |
+| `d3d12-vision-oplog.txt=1`       | one `vision batch` line per submission (debug)                                                                                                       |
+| `d3d12-sched-debug.txt=1`        | `GGML_SCHED_DEBUG=2`: prints splits and nodes. It inflates the vision prefill (log I/O); use only to inspect the graph                               |
+| `d3d12-vision-cpu.txt=1`         | opt-out: the vision LLM stays on the CPU (`llm_gpu=0`)                                                                                               |
+| `d3d12-vision-encoder-cpu.txt=1` | opt-out: the clip encoder stays on the CPU (`encoder_gpu=0`)                                                                                         |
+| `pithos-backend.flag`            | the LFM2.5-1.2B text path uses the Pithos GPU backend                                                                                                |
 
 Without `d3d12-vision.txt` no vision backend is registered. The One S H78 GEMM
 default is independent of that flag and applies to the GGML D3D12 text path;

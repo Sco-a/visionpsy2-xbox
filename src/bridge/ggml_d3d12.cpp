@@ -1567,6 +1567,7 @@ struct Gpu {
     bool cpy_f32_f16_ready = false;
     ComPtr<ID3D12PipelineState> pso_shortconv_fused, pso_shortconv_state;
     bool shortconv_fused = false, shortconv_fused_ready = false;
+    bool shortconv_fused_explicit = false;
     // Cumulative matched layers over every prescan; the selftest uses the
     // delta to prove the fused path ran (the unfused chain is also correct).
     std::size_t shortconv_fused_seen = 0;
@@ -2330,11 +2331,21 @@ bool init_gpu(Gpu& g) {
     }
             #endif
         #endif
+    // Opt-out knobs: absent/empty/"1" = on, exact "0" content = off.
+    const auto knob_opt_out = [](const char* name) {
+        const std::string raw = read_local_text(name);
+        const auto first = raw.find_first_not_of(" \t\r\n");
+        return first != std::string::npos && raw[first] == '0' &&
+               raw.find_first_not_of(" \t\r\n", first + 1) == std::string::npos;
+    };
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     g.kv_ops = d3d12_flag_enabled(read_local_text("d3d12-kv-ops.txt"));
         #endif
         #ifdef XLLAMA_D3D12_HAS_SHORTCONV_FUSED
-    g.shortconv_fused = d3d12_flag_enabled(read_local_text("d3d12-shortconv-fused.txt"));
+    // Default on for qwen35/qwen35moe (validated on console, patch 0018);
+    // other architectures keep the explicit opt-in. Exact "0" opts out.
+    g.shortconv_fused_explicit = d3d12_flag_enabled(read_local_text("d3d12-shortconv-fused.txt"));
+    g.shortconv_fused = !knob_opt_out("d3d12-shortconv-fused.txt");
         #endif
         #ifdef XLLAMA_D3D12_HAS_ELEM
     g.elementwise = d3d12_flag_enabled(read_local_text("d3d12-elementwise.txt"));
@@ -2351,13 +2362,6 @@ bool init_gpu(Gpu& g) {
     g.softmax = d3d12_flag_enabled(read_local_text("d3d12-softmax.txt"));
     g.swiglu = d3d12_flag_enabled(read_local_text("d3d12-swiglu.txt"));
         #endif
-    // Opt-out knobs: absent/empty/"1" = on, exact "0" content = off.
-    const auto knob_opt_out = [](const char* name) {
-        const std::string raw = read_local_text(name);
-        const auto first = raw.find_first_not_of(" \t\r\n");
-        return first != std::string::npos && raw[first] == '0' &&
-               raw.find_first_not_of(" \t\r\n", first + 1) == std::string::npos;
-    };
         #ifdef XLLAMA_D3D12_HAS_GDN_PREFILL
     g.gdn_prefill = !knob_opt_out("d3d12-gdn-prefill.txt");
         #endif
@@ -6062,8 +6066,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     // C8: recognise the shortconv chain (CONCAT(state,bx) -> CPY(state)
     // and SSM_CONV; LFM2 taps=3, qwen35 taps=4) and replace it with two
     // kernels that read the state directly. Anything other than the
-    // single-slot, n_seq=1 causal path is left untouched. The knob is off
-    // by default; this only builds a plan.
+    // single-slot, n_seq=1 causal path is left untouched; this only builds
+    // a plan.
     struct FusedShortconv {
         const ggml_tensor* ssm;
         const ggml_tensor* bx;
@@ -6072,13 +6076,15 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     };
     std::unordered_map<const ggml_tensor*, FusedShortconv> sc_fuse;
     std::unordered_set<const ggml_tensor*> sc_skip;
-    // Arch-aware shortconv fusion: only enabled for qwen35 and lfm2
-    // (architectures that have the OUTPUT pinning patch 0018 applied).
-    // Other architectures may not have the required tensor lifetime guarantees.
-    const bool shortconv_arch_ok = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35) ||
-                                   g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35MOE) ||
-                                   g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2) ||
-                                   g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2MOE);
+    // Arch-aware shortconv fusion: default on for qwen35/qwen35moe (patch 0018
+    // pins the reads); lfm2/lfm2moe stay opt-in via d3d12-shortconv-fused.txt=1
+    // until validated on console. Other architectures keep the knob ignored.
+    const bool shortconv_qwen35 = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35) ||
+                                  g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35MOE);
+    const bool shortconv_lfm2 = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2) ||
+                                g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2MOE);
+    const bool shortconv_arch_ok =
+        shortconv_qwen35 || (shortconv_lfm2 && g.shortconv_fused_explicit);
 
     if (g.shortconv_fused_ready && shortconv_arch_ok) {
         for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
