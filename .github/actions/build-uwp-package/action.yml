@@ -146,7 +146,6 @@ runs:
         SCCACHE_GHA_ENABLED: "true"
         SCCACHE_BASEDIRS: ${{ github.workspace }}
         XLLAMA_CCACHE_CL_DIR: ${{ runner.temp }}\sccache-cl
-        XLLAMA_CL_WRAPPER_DEBUG: ${{ runner.temp }}\cl-wrapper-debug.log
       run: |
         $buildArgs = @{
           Configuration = 'Release'
@@ -159,13 +158,6 @@ runs:
           $buildArgs.StoreSku = $true
         }
         ./scripts/build-uwp.ps1 @buildArgs
-
-    - name: Print sccache wrapper debug (temporary)
-      if: always()
-      shell: pwsh
-      run: |
-        $p = Join-Path $env:RUNNER_TEMP "cl-wrapper-debug.log"
-        if (Test-Path $p) { Get-Content -Raw $p } else { Write-Host "no wrapper debug log" }
 
     - name: Fail if a model file is bundled in the MSIX
       shell: pwsh

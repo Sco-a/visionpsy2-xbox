@@ -6796,6 +6796,22 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             ln_affine_skip.insert(mul);
             if (add)
                 ln_affine_skip.insert(add);
+            if (g.vision_oplog) {
+                static int dbg = 0;
+                if (dbg < 8) {
+                    ++dbg;
+                    const ggml_tensor* outt = add ? add : mul;
+                    char msg[512];
+                    std::snprintf(
+                        msg, sizeof(msg),
+                        "[xllama] d3d12: ln_dbg ln=%s x=%s mul=%s add=%s out=%s w=%s b=%s "
+                        "x_data=%p add_data=%p mul_data=%p ln_data=%p w=%p b=%p\n",
+                        ln->name, x->name, mul->name, add ? add->name : "-", outt->name, w->name,
+                        bias ? bias->name : "-", x->data, outt->data, mul->data, ln->data, w->data,
+                        bias ? bias->data : nullptr);
+                    log_output(msg);
+                }
+            }
         }
     }
 
@@ -6895,6 +6911,23 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
             gemm_epi.emplace(mat, GemmEpi{out, bias, resid, flags});
             gemm_epi_skip.insert(add);
+            if (g.vision_oplog) {
+                static int dbg = 0;
+                if (dbg < 8) {
+                    ++dbg;
+                    const ggml_tensor* xin = mat->src[1];
+                    char msg[512];
+                    std::snprintf(
+                        msg, sizeof(msg),
+                        "[xllama] d3d12: epi_dbg mat=%s n=%lld nc=%lld add=%s out=%s resid=%s "
+                        "next=%s flags=%u mat_data=%p out_data=%p x_data=%p resid_data=%p\n",
+                        mat->name, static_cast<long long>(mat->ne[0]),
+                        static_cast<long long>(mat->ne[1]), add->name, out->name,
+                        resid ? resid->name : "-", next ? next->name : "-", flags, mat->data,
+                        out->data, xin ? xin->data : nullptr, resid ? resid->data : nullptr);
+                    log_output(msg);
+                }
+            }
         }
         if (!gemm_epi.empty()) {
             g.gemm_epi_seen += gemm_epi.size();

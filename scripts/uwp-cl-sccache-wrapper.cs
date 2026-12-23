@@ -266,18 +266,6 @@ internal static class SccacheClWrapper
             {
                 cmd.Append(' ').Append(Quote(arg));
             }
-            string debugPath = Environment.GetEnvironmentVariable("XLLAMA_CL_WRAPPER_DEBUG");
-            if (!string.IsNullOrEmpty(debugPath) && !File.Exists(debugPath))
-            {
-                var dbg = new StringBuilder();
-                dbg.AppendLine("raw=" + Environment.CommandLine);
-                dbg.AppendLine("CL=" + Environment.GetEnvironmentVariable("CL"));
-                dbg.AppendLine("_CL_=" + Environment.GetEnvironmentVariable("_CL_"));
-                dbg.AppendLine("args=" + args.Length + " " + string.Join(" || ", args));
-                dbg.AppendLine("forwarded=" + forwarded.Count + " " + string.Join(" || ", forwarded.ToArray()));
-                dbg.AppendLine("cmd=" + cmd.ToString());
-                File.WriteAllText(debugPath, dbg.ToString());
-            }
             var psi = new ProcessStartInfo
             {
                 FileName = sccache,
