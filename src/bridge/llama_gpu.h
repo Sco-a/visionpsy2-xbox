@@ -8,9 +8,9 @@
 
 #include "ggml-cpu.h"
 #include "gguf.h"
+#include "llama-arch.h"
 #include "llama.h"
 #include "xllama/ggml_d3d12.h"
-#include "llama-arch.h"
 #include "xllama/platform.h"
 #include "xllama/speculative.h"
 

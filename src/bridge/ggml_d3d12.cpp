@@ -9,8 +9,8 @@
     #include "xllama/d3d12_quant_cache.h"
     #include "xllama/local_knob.h"
 
-    #include "llama-arch.h"
     #include "ggml-cpu.h"
+    #include "llama-arch.h"
 
     #include <algorithm>
     #include <cmath>
