@@ -27,6 +27,8 @@ jobs:
     name: build (linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -44,7 +46,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake build-essential libcurl4-openssl-dev \
-            python3-pip
+            python3-pip ccache
           # Pinned like the other two linters. apt's ShellCheck is older and
           # does not report findings 0.11 does — so an image bump could turn
           # this red on files nobody touched, and a contributor's newer local
@@ -164,6 +166,14 @@ jobs:
             python3 scripts/validate-benchmark-sidecar.py "$file"
           done
 
+      - name: Cache ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            ccache-linux-${{ runner.os }}-
+
       - name: Compile benchmark and catalogue tooling
         run: |
           python3 -m py_compile scripts/hash-model-artifacts.py \
@@ -211,12 +221,16 @@ jobs:
           minimum="$RUNNER_TEMP/cmake-min/cmake/data/bin/cmake"
           "$minimum" --version
           "$minimum" --list-presets=all
-          "$minimum" --preset linux-test -B "$RUNNER_TEMP/build-min-test"
-          "$minimum" --preset linux-debug
+          "$minimum" --preset linux-test -B "$RUNNER_TEMP/build-min-test" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          "$minimum" --preset linux-debug \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           "$minimum" --build --preset linux-debug
 
       - name: Configure (with tests)
-        run: cmake --preset linux-test
+        run: |
+          cmake --preset linux-test \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
         run: cmake --build build/linux-test -j$(nproc)
