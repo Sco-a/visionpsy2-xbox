@@ -1513,12 +1513,9 @@ struct Gpu {
     bool gemm_f32x_v2 = false; // d3d12-gemm-f32x-v2.txt: float4 LDS variants
     bool gemm_f32x_v2_q4k_ready = false;
     bool gemm_f32x_v2_q6k_ready = false;
-    bool gemm_epilogue = false;   // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
-    bool gemm_q8_v2 = false;      // d3d12-gemm-q8-v2.txt: float4-LDS Q8 v2 A/B
-    bool ln_affine = false;       // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
-    int ln_affine_limit = -1;     // debug bisect: max LN chains fused (-1 = all)
-    int ln_affine_skip_first = 0; // debug bisect: skip first N eligible LN chains
-    int gemm_epi_limit = -1;      // debug bisect: max GEMM epilogues fused (-1 = all)
+    bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
+    bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 v2 A/B
+    bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
     bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
@@ -2512,29 +2509,6 @@ bool init_gpu(Gpu& g) {
     g.gemm_epilogue = d3d12_flag_enabled(read_local_text("d3d12-gemm-epilogue.txt"));
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
     g.ln_affine = d3d12_flag_enabled(read_local_text("d3d12-ln-affine.txt"));
-    {
-        const std::string raw = read_local_text("d3d12-ln-affine-limit.txt");
-        if (!raw.empty()) {
-            char* end = nullptr;
-            const long v = std::strtol(raw.c_str(), &end, 10);
-            if (end && end != raw.c_str() && v >= 0)
-                g.ln_affine_limit = static_cast<int>(v);
-        }
-        const std::string raw_skip = read_local_text("d3d12-ln-affine-skip-first.txt");
-        if (!raw_skip.empty()) {
-            char* end = nullptr;
-            const long v = std::strtol(raw_skip.c_str(), &end, 10);
-            if (end && end != raw_skip.c_str() && v >= 0)
-                g.ln_affine_skip_first = static_cast<int>(v);
-        }
-        const std::string raw2 = read_local_text("d3d12-gemm-epilogue-limit.txt");
-        if (!raw2.empty()) {
-            char* end = nullptr;
-            const long v = std::strtol(raw2.c_str(), &end, 10);
-            if (end && end != raw2.c_str() && v >= 0)
-                g.gemm_epi_limit = static_cast<int>(v);
-        }
-    }
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
@@ -5639,24 +5613,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     }
                     cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.t2_param),
                                                          op.norm_b ? op.add_b_va : src0_va);
-                    if (op.norm_w && g.vision_oplog) {
-                        static int lln_dbg = 0;
-                        if (lln_dbg < 12) {
-                            ++lln_dbg;
-                            char msg[320];
-                            std::snprintf(
-                                msg, sizeof(msg),
-                                "[xllama] d3d12: lln_dbg node=%s n=%u rows=%u flags=%u t0=%llx "
-                                "t1=%llx t2=%llx u0=%llx\n",
-                                node->name, op.total, op.rows,
-                                (op.norm_w ? 1u : 0u) | (op.norm_b ? 2u : 0u),
-                                static_cast<unsigned long long>(src0_va),
-                                static_cast<unsigned long long>(op.fused_weight_va),
-                                static_cast<unsigned long long>(op.add_b_va),
-                                static_cast<unsigned long long>(tensor_va(node)));
-                            log_output(msg);
-                        }
-                    }
                 }
                 if (op.elem == 1) {
                     // The norm shader declares t2 (B) for the fused ADD; bind
@@ -6764,7 +6720,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && t->buffer &&
                    (ggml_backend_buffer_is_host(t->buffer) || t->buffer->buft == &kWeightsBuft);
         };
-        int ln_eligible = 0;
         for (const ggml_tensor* ln : mm) {
             if (ln->op != GGML_OP_NORM || !ln->src[0])
                 continue;
@@ -6837,38 +6792,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 bias = b;
                 break;
             }
-            if (ln_eligible++ < g.ln_affine_skip_first)
-                continue;
-            if (g.ln_affine_limit >= 0 && static_cast<int>(ln_affine.size()) >= g.ln_affine_limit)
-                continue;
             ln_affine.emplace(ln, LnAffine{w, bias, add ? add : mul});
             ln_affine_skip.insert(mul);
             if (add)
                 ln_affine_skip.insert(add);
-            if (g.vision_oplog) {
-                static int dbg = 0;
-                if (dbg < 40) {
-                    ++dbg;
-                    const ggml_tensor* outt = add ? add : mul;
-                    char msg[640];
-                    std::snprintf(
-                        msg, sizeof(msg),
-                        "[xllama] d3d12: ln_dbg ln=%s x=%s mul=%s add=%s out=%s w=%s b=%s "
-                        "n=%lld rows=%lld x_data=%p add_data=%p mul_data=%p ln_data=%p "
-                        "x_off=%zu out_off=%zu w_off=%zu b_off=%zu w_va=%llx b_va=%llx "
-                        "x_va=%llx out_va=%llx\n",
-                        ln->name, x->name, mul->name, add ? add->name : "-", outt->name, w->name,
-                        bias ? bias->name : "-", static_cast<long long>(ln->ne[0]),
-                        static_cast<long long>(ggml_nrows(ln)), x->data, outt->data, mul->data,
-                        ln->data, tensor_offset(x), tensor_offset(outt), tensor_offset(w),
-                        bias ? tensor_offset(bias) : 0,
-                        static_cast<unsigned long long>(tensor_va(w)),
-                        static_cast<unsigned long long>(bias ? tensor_va(bias) : 0),
-                        static_cast<unsigned long long>(tensor_va(x)),
-                        static_cast<unsigned long long>(tensor_va(outt)));
-                    log_output(msg);
-                }
-            }
         }
     }
 
@@ -6903,8 +6830,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             return uses == 1 ? only : nullptr;
         };
         for (const ggml_tensor* mat : mm) {
-            if (g.gemm_epi_limit >= 0 && static_cast<int>(gemm_epi.size()) >= g.gemm_epi_limit)
-                break;
             if (mat->op != GGML_OP_MUL_MAT || !mat->src[0] || !mat->src[1] ||
                 mat->src[0]->type != GGML_TYPE_Q8_0)
                 continue;
@@ -6970,23 +6895,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
             gemm_epi.emplace(mat, GemmEpi{out, bias, resid, flags});
             gemm_epi_skip.insert(add);
-            if (g.vision_oplog) {
-                static int dbg = 0;
-                if (dbg < 64) {
-                    ++dbg;
-                    const ggml_tensor* xin = mat->src[1];
-                    char msg[512];
-                    std::snprintf(
-                        msg, sizeof(msg),
-                        "[xllama] d3d12: epi_dbg mat=%s n=%lld nc=%lld add=%s out=%s resid=%s "
-                        "next=%s flags=%u mat_data=%p out_data=%p x_data=%p resid_data=%p\n",
-                        mat->name, static_cast<long long>(mat->ne[0]),
-                        static_cast<long long>(mat->ne[1]), add->name, out->name,
-                        resid ? resid->name : "-", next ? next->name : "-", flags, mat->data,
-                        out->data, xin ? xin->data : nullptr, resid ? resid->data : nullptr);
-                    log_output(msg);
-                }
-            }
         }
         if (!gemm_epi.empty()) {
             g.gemm_epi_seen += gemm_epi.size();
@@ -8197,6 +8105,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (staged_pos) {
                 std::memcpy(g.xq_ptr + used, pos->data, pos_bytes);
                 o.tab_off = used; // u2 for the vision/mrope kernel: staged positions
+                used += (pos_bytes + 255) & ~std::size_t(255);
             } else {
                 o.tab_off = tab->off;
             }
@@ -13697,30 +13606,6 @@ D3d12SelftestRow run_ln_affine_case(ggml_backend_t backend) {
     const std::size_t engaged = gpu().ln_affine_seen - before;
     std::vector<float> got(xv.size());
     ggml_backend_tensor_get(add, got.data(), 0, got.size() * sizeof(float));
-    // Diagnostic: run the same graph through the unfused path and compare.
-    std::vector<float> base_out(xv.size());
-    std::size_t base_max_diff_idx = 0;
-    double base_max_diff = 0.0;
-    bool base_exact = false;
-    {
-        gpu().ln_affine = false;
-        ggml_backend_tensor_set(x, xv.data(), 0, xv.size() * sizeof(float));
-        const bool base_ran = ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS;
-        gpu().ln_affine = true;
-        if (base_ran) {
-            ggml_backend_tensor_get(add, base_out.data(), 0, base_out.size() * sizeof(float));
-            base_exact = true;
-            for (std::size_t i = 0; i < got.size(); ++i) {
-                const double d = std::fabs(double(got[i]) - double(base_out[i]));
-                if (d > 0.0)
-                    base_exact = false;
-                if (d > base_max_diff) {
-                    base_max_diff = d;
-                    base_max_diff_idx = i;
-                }
-            }
-        }
-    }
     double max_ref = 0.0, max_diff = 0.0;
     bool finite = true;
     std::size_t bad = got.size();
@@ -13739,10 +13624,9 @@ D3d12SelftestRow run_ln_affine_case(ggml_backend_t backend) {
     char msg[320];
     std::snprintf(msg, sizeof(msg),
                   "ln_affine diag: engaged=%zu rel=%.3g bad=%zu got=%.6f ref=%.6f got0=%.4f "
-                  "ref0=%.4f base_exact=%d base_diff=%.3g base_bad=%zu",
+                  "ref0=%.4f",
                   engaged, row.rel_err, bad, bad < got.size() ? got[bad] : 0.f,
-                  bad < got.size() ? expected[bad] : 0.0, got[0], expected[0], base_exact ? 1 : 0,
-                  base_max_diff, base_max_diff_idx);
+                  bad < got.size() ? expected[bad] : 0.0, got[0], expected[0]);
     log_output(std::string("[xllama] d3d12be: ") + msg + "\n");
     if (!row.ok)
         row.error = !finite        ? "non-finite ln_affine output"
