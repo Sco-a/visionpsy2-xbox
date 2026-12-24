@@ -67,6 +67,18 @@ TEST_CASE("qwen3 detection excludes Qwen2.5-Coder") {
     CHECK_FALSE(model_is_qwen3("lfm25-350m"));
 }
 
+TEST_CASE("VisionPsy2-490M uses the Qwen3.5 hybrid detection") {
+    CHECK(model_is_visionpsy2("visionpsy2-490m"));
+    CHECK(model_is_visionpsy2("VisionPsy2-490M-q4_k_m-imat.gguf"));
+    CHECK(model_is_visionpsy2("/models/VisionPsy2-490M-q4_k_m-imat.gguf"));
+    CHECK_FALSE(model_is_visionpsy2("qwen35-0.8b"));
+    CHECK(model_is_qwen3("visionpsy2-490m"));
+    CHECK(model_is_qwen3("VisionPsy2-490M-q4_k_m-imat.gguf"));
+    CHECK(model_is_qwen35("visionpsy2-490m"));
+    CHECK(model_is_qwen35("VisionPsy2-490M-q4_k_m-imat.gguf"));
+    CHECK_FALSE(model_is_thinking("visionpsy2-490m"));
+}
+
 TEST_CASE("qwen no-think generation suffix") {
     const std::string suffix = qwen_no_think_gen_suffix("qwen35-0.8b");
     CHECK_FALSE(suffix.empty());

@@ -518,6 +518,11 @@ a model without a thinking path cannot be turned on. All of this is checked
 before compute admission. The catalogue's Ministral 3 Reasoning is thinking-only: `"none"`
 is 400, while `"low"`, `"medium"`, `"high"` and a token count cap its thinking.
 
+The product model `visionpsy2-490m` is a Qwen3.5 hybrid: `/v1/models` reports
+`capabilities.reasoning: false` (reasoning is off by default) and
+`capabilities.reasoning_control: true`, so a request can turn its thinking
+block on or off with the fields above. The same applies to its GGUF filename.
+
 The effective value is what both paths render: plain chat takes the
 template's no-think prefill (off) or its thinking path (on, where a template
 that opens `<think>` in the prompt is split as such), and a tool proposal

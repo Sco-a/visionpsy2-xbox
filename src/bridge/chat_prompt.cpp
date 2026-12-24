@@ -56,11 +56,17 @@ bool model_is_qwen(const std::string& model_id) {
     return to_lower(model_basename(model_id)).find("qwen") != std::string::npos;
 }
 
+bool model_is_visionpsy2(const std::string& model_id) {
+    return to_lower(model_basename(model_id)).find("visionpsy2") != std::string::npos;
+}
+
 bool model_is_qwen3(const std::string& model_id) {
     // Qwen3 / Qwen3.5 thinking models. Must NOT match Qwen2.5 / Qwen2.5-Coder
-    // (basename "qwen25-coder-1.5b", "Qwen2.5-Coder-…").
+    // (basename "qwen25-coder-1.5b", "Qwen2.5-Coder-…"). VisionPsy2-490M is the
+    // Qwen3.5-pruned VLM product model and uses the same hybrid template.
     const std::string b = to_lower(model_basename(model_id));
-    return b.find("qwen3") != std::string::npos || b.find("qwen-3") != std::string::npos;
+    return b.find("qwen3") != std::string::npos || b.find("qwen-3") != std::string::npos ||
+           model_is_visionpsy2(model_id);
 }
 
 bool model_is_qwen35(const std::string& model_id) {
@@ -68,7 +74,7 @@ bool model_is_qwen35(const std::string& model_id) {
     for (const char* tag : {"qwen35", "qwen3.5", "qwen3_5", "qwen-3.5"})
         if (b.find(tag) != std::string::npos)
             return true;
-    return false;
+    return model_is_visionpsy2(model_id);
 }
 
 bool model_is_gemma(const std::string& model_id) {
