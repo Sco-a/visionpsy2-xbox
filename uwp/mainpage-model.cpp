@@ -282,7 +282,6 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                     self->SetStatus(L"Ready", StatusKind::Success);
                     self->m_runButton.IsEnabled(true);
                     self->m_model_ready.store(true);
-                    self->EnsureGpuModelIfNeeded();
                     self->PreloadSessionAsync();
                 }
                 co_return;
@@ -447,7 +446,6 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                     self->SetStatus(L"Ready", StatusKind::Success);
                     self->m_runButton.IsEnabled(true);
                     self->m_model_ready.store(true);
-                    self->EnsureGpuModelIfNeeded();
                     self->PreloadSessionAsync();
                 }
                 co_return;
@@ -534,7 +532,6 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                     self->SetStatus(L"Model ready", StatusKind::Success);
                     self->LoadModelName();
                     self->m_model_ready.store(true);
-                    self->EnsureGpuModelIfNeeded();
                     self->PreloadSessionAsync();
                 }
             });
