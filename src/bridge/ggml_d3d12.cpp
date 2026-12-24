@@ -1213,6 +1213,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GEMM_Q80_FAST 1
             #include "ggml_d3d12_gemm_q8_0_fast_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q8_0_vec2_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q80_VEC2 1
+            #include "ggml_d3d12_gemm_q8_0_vec2_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_gemm_q8_0_vec4_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q80_VEC4 1
+            #include "ggml_d3d12_gemm_q8_0_vec4_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q8_0_super_dxil.h")
             #define XLLAMA_D3D12_HAS_GEMM_Q8SUPER 1
             #include "ggml_d3d12_gemm_q8_0_super_dxil.h"
@@ -1410,6 +1418,22 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_Q6K_PIPE 1
             #include "ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_vec2_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q4K_VEC2 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_vec2_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_vec4_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q4K_VEC4 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_vec4_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q6K_VEC2 1
+            #include "ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_gemm_q6_k_f32x_vec4_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q6K_VEC4 1
+            #include "ggml_d3d12_gemm_q6_k_f32x_vec4_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h")
             #define XLLAMA_D3D12_HAS_Q4K_F32X_V2 1
             #include "ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h"
@@ -1513,6 +1537,12 @@ struct Gpu {
     bool gemm_f32x_v2 = false; // d3d12-gemm-f32x-v2.txt: float4 LDS variants
     bool gemm_f32x_v2_q4k_ready = false;
     bool gemm_f32x_v2_q6k_ready = false;
+    // Row-major vectorized-LDS GEMMs: d3d12-gemm-vec.txt = 2 (float2) or 4
+    // (float4) selects the opt-in PSOs for Q8_0/Q4_K/Q6_K 64-column tiles.
+    int gemm_vec = 0;
+    bool gemm_vec_q4k_ready = false;
+    bool gemm_vec_q6k_ready = false;
+    bool gemm_vec_q80_ready = false;
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
     bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 v2 A/B
     bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
@@ -1840,12 +1870,13 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 
         #ifdef XLLAMA_D3D12_HAS_F32X
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 gemm128x64
-// (Q4_K only), 7 software-pipelined Q4_K/Q6_K A/B variant.
+// (Q4_K only), 7 software-pipelined Q4_K/Q6_K A/B variant, 8 transposed v2
+// A/B variant, 9/10 row-major vectorized-LDS variant (float2/float4).
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[9] = {};
-    static ID3D12PipelineState* q6k[9] = {};
-    static ID3D12PipelineState* q80[9] = {};
-    static ID3D12PipelineState* f16[9] = {};
+    static ID3D12PipelineState* q4k[11] = {};
+    static ID3D12PipelineState* q6k[11] = {};
+    static ID3D12PipelineState* q80[11] = {};
+    static ID3D12PipelineState* f16[11] = {};
     switch (type) {
     case GGML_TYPE_Q4_K:
         return q4k;
@@ -1912,6 +1943,22 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             #else
             return false; // no q4k v2 blob: keep the pipe PSO
             #endif
+        case 9:
+            #ifdef XLLAMA_D3D12_HAS_Q4K_VEC2
+            blob = kGgmlD3d12GemmQ4KF32xVec2Dxil;
+            size = kGgmlD3d12GemmQ4KF32xVec2DxilSize;
+            break;
+            #else
+            return false; // no vectorized q4k blob: keep the default PSO
+            #endif
+        case 10:
+            #ifdef XLLAMA_D3D12_HAS_Q4K_VEC4
+            blob = kGgmlD3d12GemmQ4KF32xVec4Dxil;
+            size = kGgmlD3d12GemmQ4KF32xVec4DxilSize;
+            break;
+            #else
+            return false; // no vectorized q4k blob: keep the default PSO
+            #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
             size = kGgmlD3d12GemmQ4KF32xDxilSize;
@@ -1956,6 +2003,22 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
                 #else
             return false; // no q6k v2 blob: keep the pipe PSO
                 #endif
+        case 9:
+                #ifdef XLLAMA_D3D12_HAS_Q6K_VEC2
+            blob = kGgmlD3d12GemmQ6KF32xVec2Dxil;
+            size = kGgmlD3d12GemmQ6KF32xVec2DxilSize;
+            break;
+                #else
+            return false; // no vectorized q6k blob: keep the default PSO
+                #endif
+        case 10:
+                #ifdef XLLAMA_D3D12_HAS_Q6K_VEC4
+            blob = kGgmlD3d12GemmQ6KF32xVec4Dxil;
+            size = kGgmlD3d12GemmQ6KF32xVec4DxilSize;
+            break;
+                #else
+            return false; // no vectorized q6k blob: keep the default PSO
+                #endif
         default:
             blob = kGgmlD3d12GemmQ6KF32xDxil;
             size = kGgmlD3d12GemmQ6KF32xDxilSize;
@@ -1995,6 +2058,22 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
                 #ifdef XLLAMA_D3D12_HAS_Q80_NARROW
             blob = kGgmlD3d12GemmQ8_0F32xN32Dxil;
             size = kGgmlD3d12GemmQ8_0F32xN32DxilSize;
+            break;
+                #else
+            return false;
+                #endif
+        case 9:
+                #ifdef XLLAMA_D3D12_HAS_Q80_VEC2
+            blob = kGgmlD3d12GemmQ80Vec2Dxil;
+            size = kGgmlD3d12GemmQ80Vec2DxilSize;
+            break;
+                #else
+            return false;
+                #endif
+        case 10:
+                #ifdef XLLAMA_D3D12_HAS_Q80_VEC4
+            blob = kGgmlD3d12GemmQ80Vec4Dxil;
+            size = kGgmlD3d12GemmQ80Vec4DxilSize;
             break;
                 #else
             return false;
@@ -2506,6 +2585,9 @@ bool init_gpu(Gpu& g) {
                       ? !knob_opt_out("d3d12-gemm-pipe.txt")
                       : d3d12_flag_enabled(read_local_text("d3d12-gemm-pipe.txt"));
     g.gemm_f32x_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-f32x-v2.txt"));
+    g.gemm_vec = read_local_int_in("d3d12-gemm-vec.txt", 0, 0, 4);
+    if (g.gemm_vec != 2 && g.gemm_vec != 4)
+        g.gemm_vec = 0;
     g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
     g.ln_affine = !knob_opt_out("d3d12-ln-affine.txt");
@@ -2939,6 +3021,16 @@ bool init_gpu(Gpu& g) {
             if (!g.gemm_f32x_v2_q4k_ready || !g.gemm_f32x_v2_q6k_ready)
                 log_output("[xllama] d3d12: GEMM f32x v2 blob/PSO unavailable; using pipe GEMM\n");
         }
+        if (g.gemm_vec == 2 || g.gemm_vec == 4) {
+            ID3D12PipelineState* p = nullptr;
+            const int vec_idx = g.gemm_vec == 2 ? 9 : 10;
+            g.gemm_vec_q4k_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, vec_idx, &p);
+            g.gemm_vec_q6k_ready = raw_f32x_pso(g, GGML_TYPE_Q6_K, vec_idx, &p);
+            g.gemm_vec_q80_ready = raw_f32x_pso(g, GGML_TYPE_Q8_0, vec_idx, &p);
+            if (!g.gemm_vec_q4k_ready || !g.gemm_vec_q6k_ready || !g.gemm_vec_q80_ready)
+                log_output(std::string("[xllama] d3d12: GEMM vec") + std::to_string(g.gemm_vec) +
+                           " blob/PSO unavailable; using default GEMM for missing types\n");
+        }
         for (int i : {0, 1, 4}) {
             ID3D12PipelineState* p = nullptr;
             raw_f32x_pso(g, GGML_TYPE_F16, i, &p);
@@ -2966,10 +3058,12 @@ bool init_gpu(Gpu& g) {
         " tile128=" + (g.gemm_tile128 ? "1" : "0") + " gemm_pipe=" + (g.gemm_pipe ? "1" : "0") +
         " pipe_q4=" + (g.gemm_pipe_q4k_ready ? "1" : "0") + " pipe_q6=" +
         (g.gemm_pipe_q6k_ready ? "1" : "0") + " q4k_v2=" + (g.gemm_f32x_v2_q4k_ready ? "1" : "0") +
-        " q6k_v2=" + (g.gemm_f32x_v2_q6k_ready ? "1" : "0") + " gemm_epilogue=" +
-        (g.gemm_epilogue ? "1" : "0") + " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") +
-        " q6k_mmv128=" + (g.f32x_mmv_q6k_ready[1] ? "1" : "0") +
-        " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
+        " q6k_v2=" + (g.gemm_f32x_v2_q6k_ready ? "1" : "0") + " gemm_vec=" +
+        std::to_string(g.gemm_vec) + " vec_q4=" + (g.gemm_vec_q4k_ready ? "1" : "0") + " vec_q6=" +
+        (g.gemm_vec_q6k_ready ? "1" : "0") + " vec_q80=" + (g.gemm_vec_q80_ready ? "1" : "0") +
+        " gemm_epilogue=" + (g.gemm_epilogue ? "1" : "0") +
+        " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") + " q6k_mmv128=" +
+        (g.f32x_mmv_q6k_ready[1] ? "1" : "0") + " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
         " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") + " q80_mmv128=" +
         (g.f32x_mmv_q80_ready[1] ? "1" : "0") + " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
         " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
@@ -6096,24 +6190,33 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             }
             if (fx) {
                 if (fx_pipe) {
-                    const bool pipe_ready = sw_w->type == GGML_TYPE_Q4_K ? g.gemm_pipe_q4k_ready
-                                                                         : g.gemm_pipe_q6k_ready;
-                    const bool v2_ready =
-                        g.gemm_f32x_v2 && (sw_w->type == GGML_TYPE_Q4_K ? g.gemm_f32x_v2_q4k_ready
-                                                                        : g.gemm_f32x_v2_q6k_ready);
-                    if (pipe_ready) {
-                        ID3D12PipelineState* pso = nullptr;
-                        fx_pipe = false;
-                        if (v2_ready && raw_f32x_pso(g, sw_w->type, 8, &pso)) {
-                            cl->SetPipelineState(pso);
-                            fx_pipe = true;
-                        } else if (raw_f32x_pso(g, sw_w->type, 7, &pso)) {
-                            cl->SetPipelineState(pso);
-                            fx_pipe = true;
-                        }
-                    } else {
-                        fx_pipe = false;
+                    ID3D12PipelineState* pso = nullptr;
+                    bool selected = false;
+                    const bool vec_ready =
+                        g.gemm_vec != 0 && (sw_w->type == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready
+                                                                         : g.gemm_vec_q6k_ready);
+                    if (vec_ready && raw_f32x_pso(g, sw_w->type, g.gemm_vec == 2 ? 9 : 10, &pso)) {
+                        cl->SetPipelineState(pso);
+                        selected = true;
                     }
+                    if (!selected) {
+                        const bool pipe_ready = sw_w->type == GGML_TYPE_Q4_K
+                                                    ? g.gemm_pipe_q4k_ready
+                                                    : g.gemm_pipe_q6k_ready;
+                        const bool v2_ready = g.gemm_f32x_v2 && (sw_w->type == GGML_TYPE_Q4_K
+                                                                     ? g.gemm_f32x_v2_q4k_ready
+                                                                     : g.gemm_f32x_v2_q6k_ready);
+                        if (pipe_ready) {
+                            if (v2_ready && raw_f32x_pso(g, sw_w->type, 8, &pso)) {
+                                cl->SetPipelineState(pso);
+                                selected = true;
+                            } else if (raw_f32x_pso(g, sw_w->type, 7, &pso)) {
+                                cl->SetPipelineState(pso);
+                                selected = true;
+                            }
+                        }
+                    }
+                    fx_pipe = selected;
                     if (!fx_pipe) {
                         static bool fallback_logged = false;
                         if (!fallback_logged) {
@@ -6168,6 +6271,14 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                             log_output("[xllama] d3d12: gemm_q8_0_super dispatch\n");
                         }
                         cl->SetPipelineState(g.pso_gemm_q8super.Get());
+                    } else if (fx_cols == 64 && g.gemm_vec_q80_ready) {
+                        // Row-major vectorized-LDS Q8_0 (float2/float4).
+                        ID3D12PipelineState* pso = nullptr;
+                        if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, g.gemm_vec == 2 ? 9 : 10, &pso)) {
+                            missing_pso = true;
+                            return;
+                        }
+                        cl->SetPipelineState(pso);
                     } else if (fx_cols == 64 && g.gemm_q8_v2 && g.gemm_q80_v2_ready) {
                         // float4-LDS Q8 A/B (inner-loop test).
                         cl->SetPipelineState(g.pso_gemm_q80_v2.Get());
@@ -6217,8 +6328,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             cl->SetComputeRootUnorderedAccessView(3,
                                                   op.staged ? xq_va + op.xq_off : tensor_va(sw_x));
             if (g.t1_param >= 0 && g.t2_param >= 0 && sw_w->type == GGML_TYPE_Q8_0 && fx_gemm &&
-                fx_cols == 64 && g.gemm_v2 && g.gemm_q80_fast_ready && !fx_q8super) {
-                // The epilogue-capable Q8 fast shader declares t1/t2;
+                fx_cols == 64 && !fx_q8super &&
+                ((g.gemm_v2 && g.gemm_q80_fast_ready) || g.gemm_vec_q80_ready)) {
+                // The epilogue-capable Q8 fast/vec shaders declare t1/t2;
                 // bind valid SRVs even when the flags are off.
                 const D3D12_GPU_VIRTUAL_ADDRESS xsv =
                     op.staged ? xq_va + op.xq_off : tensor_va(sw_x);

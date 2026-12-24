@@ -361,6 +361,20 @@ catch {
     $pipeQ4Out = Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h"
     if (Test-Path $pipeQ4Out) { Remove-Item -Force $pipeQ4Out }
 }
+foreach ($vec in @(2, 4)) {
+    try {
+        Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_vec.hlsl") `
+            -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_vec${vec}_dxil.h") `
+            -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_vec.hlsl -D GEMM_VEC=$vec" `
+            -Symbol "kGgmlD3d12GemmQ4KF32xVec${vec}Dxil" `
+            -Defines @("/D", "GEMM_VEC=$vec") -FastMath -Dump "gemm_q4_k_vec${vec}"
+    }
+    catch {
+        Write-Host "WARNING: fxc refused gemm_q4_k_f32x_vec${vec} (cs_5_1); skipping vector header"
+        $vecQ4Out = Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_vec${vec}_dxil.h"
+        if (Test-Path $vecQ4Out) { Remove-Item -Force $vecQ4Out }
+    }
+}
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_v2.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h") `
@@ -394,6 +408,20 @@ catch {
     Write-Host "WARNING: fxc refused gemm_q6_k_f32x_pipe (cs_5_1); skipping pipe header"
     $pipeQ6Out = Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h"
     if (Test-Path $pipeQ6Out) { Remove-Item -Force $pipeQ6Out }
+}
+foreach ($vec in @(2, 4)) {
+    try {
+        Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_vec.hlsl") `
+            -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_vec${vec}_dxil.h") `
+            -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl -D GEMM_VEC=$vec" `
+            -Symbol "kGgmlD3d12GemmQ6KF32xVec${vec}Dxil" `
+            -Defines @("/D", "GEMM_VEC=$vec") -FastMath -Dump "gemm_q6_k_vec${vec}"
+    }
+    catch {
+        Write-Host "WARNING: fxc refused gemm_q6_k_f32x_vec${vec} (cs_5_1); skipping vector header"
+        $vecQ6Out = Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_vec${vec}_dxil.h"
+        if (Test-Path $vecQ6Out) { Remove-Item -Force $vecQ6Out }
+    }
 }
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_v2.hlsl") `
@@ -443,6 +471,20 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_v2.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_fast.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_fast_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" -Symbol "kGgmlD3d12GemmQ80FastDxil" -FastMath
+foreach ($vec in @(2, 4)) {
+    try {
+        Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_vec.hlsl") `
+            -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_vec${vec}_dxil.h") `
+            -Source "shaders/ggml_d3d12_gemm_q8_0_vec.hlsl -D GEMM_VEC=$vec" `
+            -Symbol "kGgmlD3d12GemmQ80Vec${vec}Dxil" `
+            -Defines @("/D", "GEMM_VEC=$vec") -FastMath -Dump "gemm_q8_0_vec${vec}"
+    }
+    catch {
+        Write-Host "WARNING: fxc refused gemm_q8_0_vec${vec} (cs_5_1); skipping vector header"
+        $vecQ8Out = Join-Path $Generated "ggml_d3d12_gemm_q8_0_vec${vec}_dxil.h"
+        if (Test-Path $vecQ8Out) { Remove-Item -Force $vecQ8Out }
+    }
+}
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_super.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_super_dxil.h") `

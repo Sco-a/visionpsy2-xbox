@@ -162,6 +162,15 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h"
 	echo "WARNING: fxc refused gemm_q4_k_f32x_pipe (cs_5_1); skipping pipe header" >&2
 fi
+for vec in 2 4; do
+	if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_vec.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_vec${vec}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q4_k_f32x_vec.hlsl -D GEMM_VEC=${vec}" \
+		"kGgmlD3d12GemmQ4KF32xVec${vec}Dxil" /D "GEMM_VEC=${vec}"; then
+		rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_vec${vec}_dxil.h"
+		echo "WARNING: fxc refused gemm_q4_k_f32x_vec${vec} (cs_5_1); skipping vector header" >&2
+	fi
+done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_r128_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl -D ROWS_TILE=128" \
@@ -196,6 +205,15 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h"
 	echo "WARNING: fxc refused gemm_q6_k_f32x_pipe (cs_5_1); skipping pipe header" >&2
 fi
+for vec in 2 4; do
+	if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_vec${vec}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl -D GEMM_VEC=${vec}" \
+		"kGgmlD3d12GemmQ6KF32xVec${vec}Dxil" /D "GEMM_VEC=${vec}"; then
+		rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_vec${vec}_dxil.h"
+		echo "WARNING: fxc refused gemm_q6_k_f32x_vec${vec} (cs_5_1); skipping vector header" >&2
+	fi
+done
 for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_n${cols}_dxil.h" \
@@ -222,6 +240,15 @@ compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_fast_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" "kGgmlD3d12GemmQ80FastDxil"
+for vec in 2 4; do
+	if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_vec.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_vec${vec}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q8_0_vec.hlsl -D GEMM_VEC=${vec}" \
+		"kGgmlD3d12GemmQ80Vec${vec}Dxil" /D "GEMM_VEC=${vec}"; then
+		rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_vec${vec}_dxil.h"
+		echo "WARNING: fxc refused gemm_q8_0_vec${vec} (cs_5_1); skipping vector header" >&2
+	fi
+done
 if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_super.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_super_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q8_0_super.hlsl" "kGgmlD3d12GemmQ8SuperDxil"; then
