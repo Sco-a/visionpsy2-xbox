@@ -530,6 +530,7 @@ function md(src) {
 /* ---------------- rendering ---------------- */
 function fmtSecs(ms) { const s = ms / 1000; return s < 10 ? s.toFixed(1) + " s" : Math.round(s) + " s"; }
 
+/* xllama: TTFT, prefill and decode metrics from the standardized chat timings. */
 function statsText(st) {
   if (!st) return "";
   const p = [];
@@ -1112,6 +1113,7 @@ function thinkLevel() {
   return r && settings.reasoning && r.levels.includes(settings.reasoning) ? settings.reasoning : null;
 }
 
+/* xllama: reasoning levels come from /props.reasoning (warning/recommended included). */
 function renderThinkSel() {
   const r = server.reasoning, chip = $("thinkChip"), sel = $("thinkSel");
   chip.hidden = !r || !r.levels || r.levels.length < 2;

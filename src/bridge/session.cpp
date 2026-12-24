@@ -854,6 +854,7 @@ class LlamaSession final : public Session {
         }
 
         const auto t_decode0 = std::chrono::steady_clock::now();
+        double live_ttft_ms = 0.0;
 
         // Clean stop at the context end (#173): each generated token needs a KV
         // slot, so the loop must not outrun n_ctx - (kv_len + prompt). Clamped
@@ -908,7 +909,6 @@ class LlamaSession final : public Session {
         dlp.abort_flag = gp.abort_flag;
         dlp.on_token = gp.on_token;
         if (gp.on_generation_timings) {
-            double live_ttft_ms = 0.0;
             dlp.on_generated = [&gp, &res, t_decode0, &live_ttft_ms](int n_generated) {
                 const auto now = std::chrono::steady_clock::now();
                 const double decode_ms =
