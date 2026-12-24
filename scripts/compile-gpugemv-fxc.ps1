@@ -458,30 +458,6 @@ foreach ($vec in @(2, 4)) {
     }
 }
 try {
-    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_vec.hlsl") `
-        -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_vec2_swz_dxil.h") `
-        -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_vec.hlsl -D GEMM_VEC=2 -D LDS_SWIZZLE=1" `
-        -Symbol "kGgmlD3d12GemmQ4KF32xVec2SwzDxil" `
-        -Defines @("/D", "GEMM_VEC=2", "/D", "LDS_SWIZZLE=1") -FastMath -Dump "gemm_q4_k_vec2_swz"
-}
-catch {
-    Write-Host "WARNING: fxc refused gemm_q4_k_f32x_vec2_swz (cs_5_1); skipping swizzle header"
-    $swzQ4Out = Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_vec2_swz_dxil.h"
-    if (Test-Path $swzQ4Out) { Remove-Item -Force $swzQ4Out }
-}
-try {
-    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_vec.hlsl") `
-        -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_vec2_swz_dxil.h") `
-        -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl -D GEMM_VEC=2 -D LDS_SWIZZLE=1" `
-        -Symbol "kGgmlD3d12GemmQ6KF32xVec2SwzDxil" `
-        -Defines @("/D", "GEMM_VEC=2", "/D", "LDS_SWIZZLE=1") -FastMath -Dump "gemm_q6_k_vec2_swz"
-}
-catch {
-    Write-Host "WARNING: fxc refused gemm_q6_k_f32x_vec2_swz (cs_5_1); skipping swizzle header"
-    $swzQ6Out = Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_vec2_swz_dxil.h"
-    if (Test-Path $swzQ6Out) { Remove-Item -Force $swzQ6Out }
-}
-try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_v2.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_v2_dxil.h") `
         -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_v2.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xV2Dxil" -FastMath
