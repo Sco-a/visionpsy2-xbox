@@ -813,7 +813,7 @@ class ChatStream {
             choice.Insert(L"finish_reason", JsonValue::CreateNullValue());
             JsonArray choices;
             choices.Append(choice);
-            send_choices(choices, nullptr, nullptr, nullptr, &progress);
+            send_choices(choices, nullptr, nullptr, &progress);
         } catch (...) {
             stop();
         }
