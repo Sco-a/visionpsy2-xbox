@@ -135,6 +135,14 @@ compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v3_f32_dxil.h" \
 	"shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" "kGgmlD3d12GdnPrefillV3F32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v4_f32_dxil.h" \
+	"shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl -D GDN_SPLIT_J=0" "kGgmlD3d12GdnPrefillV4F32Dxil" \
+	/D "GDN_SPLIT_J=0"
+compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v4_split_f32_dxil.h" \
+	"shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl -D GDN_SPLIT_J=1" "kGgmlD3d12GdnPrefillV4SplitF32Dxil" \
+	/D "GDN_SPLIT_J=1"
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k.hlsl" "kGgmlD3d12GemmQ4KDxil"
