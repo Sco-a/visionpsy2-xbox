@@ -7139,6 +7139,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (!add || add->op != GGML_OP_ADD || !add->src[0] || !add->src[1] ||
                 (add->src[0] != mat && add->src[1] != mat))
                 continue;
+            if (norm_add_skip.count(add))
+                continue; // already fused into RMSNorm; the norm reads both addends
             const ggml_tensor* other = add->src[0] == mat ? add->src[1] : add->src[0];
             if (!other || other->type != GGML_TYPE_F32 || !ggml_is_contiguous(other) ||
                 !other->buffer ||
