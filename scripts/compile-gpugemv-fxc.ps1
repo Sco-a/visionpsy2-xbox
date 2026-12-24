@@ -512,6 +512,17 @@ foreach ($vec in @(2, 4)) {
     }
 }
 try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_vec4x8.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_vec4x8_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q8_0_vec4x8.hlsl" `
+        -Symbol "kGgmlD3d12GemmQ80Vec4x8Dxil" -FastMath -Dump "gemm_q8_0_vec4x8"
+}
+catch {
+    Write-Host "WARNING: fxc refused gemm_q8_0_vec4x8 (cs_5_1); skipping 4x8 header"
+    $vec48Out = Join-Path $Generated "ggml_d3d12_gemm_q8_0_vec4x8_dxil.h"
+    if (Test-Path $vec48Out) { Remove-Item -Force $vec48Out }
+}
+try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_super.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_super_dxil.h") `
         -Source "shaders/ggml_d3d12_gemm_q8_0_super.hlsl" -Symbol "kGgmlD3d12GemmQ8SuperDxil" -FastMath `

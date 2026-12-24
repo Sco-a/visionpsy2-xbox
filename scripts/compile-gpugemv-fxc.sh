@@ -249,6 +249,12 @@ for vec in 2 4; do
 		echo "WARNING: fxc refused gemm_q8_0_vec${vec} (cs_5_1); skipping vector header" >&2
 	fi
 done
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_vec4x8.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_vec4x8_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q8_0_vec4x8.hlsl" "kGgmlD3d12GemmQ80Vec4x8Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_vec4x8_dxil.h"
+	echo "WARNING: fxc refused gemm_q8_0_vec4x8 (cs_5_1); skipping 4x8 header" >&2
+fi
 if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_super.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_super_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q8_0_super.hlsl" "kGgmlD3d12GemmQ8SuperDxil"; then
