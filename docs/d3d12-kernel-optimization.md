@@ -16,7 +16,7 @@ the image it sees.
 - **Kernel work only.** Keep 512x512 input, the full token grid, the model
   weights and the quantization. Do not reduce resolution, merge 4x4 patches,
   prune, add early exit, or move work back to the CPU. Structural changes are
-  owner decisions, not optimization results.
+  out of scope for this campaign.
 - **Rewrite the kernel, not the knob.** A useful change is real HLSL work:
   LDS layout, vectorized loads, thread ownership, coalesced global access,
   tile geometry, or a new attention schedule. Knob-only tuning is not a kernel
@@ -186,20 +186,22 @@ PSO.
 
 ## 6. Reproduce
 
-```bash
-# filtered selftest on the production shapes (artifact 1.12.1.198)
-.handoff/xbox-knob.sh d3d12-gemm-vec.txt 2
-.handoff/xbox-knob.sh d3d12-fa-tower-v2.txt 1
-.handoff/xbox-knob.sh d3d12-selftest-cases.txt \
-  'q8_0:768:768:1024 q8_0:2304:768:1024 q8_0:768:3072:1024 q8_0:3072:768:1024 \
-   q4_k:6144:1024:304 q4_k:2048:1024:304 q4_k:1024:2048:304 q4_k:4096:1024:304 q4_k:512:1024:304 \
-   q6_k:6144:1024:304 q6_k:2048:1024:304 q6_k:1024:2048:304 q6_k:4096:1024:304 q6_k:512:1024:304 \
-   flash_attn_tower gemm_epilogue'
-.handoff/xbox-knob.sh d3d12be.flag 1
-./scripts/deploy.sh stop-app && ./scripts/deploy.sh start-app
+Write these files into the app's `LocalState` (Device Portal file API) and
+restart the app:
 
-# image A/B (warmup discarded, 5 reps, median)
-python3 .handoff/xbox_image_bench.py --host "$XBOX_IP" --port 11434 \
-  --payload .handoff/xbox-red-background-en.json --warmup 1 --repeats 5 \
-  --out /tmp/xbox-result.json
+```text
+d3d12-gemm-vec.txt = 2
+d3d12-fa-tower-v2.txt = 1
+d3d12-selftest-cases.txt =
+  q8_0:768:768:1024 q8_0:2304:768:1024 q8_0:768:3072:1024 q8_0:3072:768:1024
+  q4_k:6144:1024:304 q4_k:2048:1024:304 q4_k:1024:2048:304 q4_k:4096:1024:304 q4_k:512:1024:304
+  q6_k:6144:1024:304 q6_k:2048:1024:304 q6_k:1024:2048:304 q6_k:4096:1024:304 q6_k:512:1024:304
+  flash_attn_tower gemm_epilogue
+d3d12be.flag = 1
 ```
+
+Then fetch `d3d12be-result.csv` from `LocalState` and run
+`python3 scripts/verify-d3d12-selftest.py <csv> --device one-s`. For the image
+A/B, use the LAN API with the same image and prompt, discard the warmup
+request, and take the median of at least 5 timed requests; `scripts/deploy.sh
+get-log` shows the server `vision: ttft_ms` lines.
