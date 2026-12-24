@@ -18,6 +18,12 @@ package `Pithos.Xbox`).
    from raw evidence + policy; do not reflow them by hand.
 5. **English only** for docs, code comments, and commit messages (project
    convention).
+6. **Docs are the current reference, not agent memory.** Repository docs and
+   code comments describe the current system: behavior, contracts, limits,
+   operation and usage. Experiment logs, hypotheses, A/B trajectories,
+   rejected-variant lists and agent working notes do not belong in repository
+   docs; keep them outside version control. Historical results belong in dated
+   evidence/research files marked as historical, or in release notes.
 
 The active consolidation program is [Engineering excellence execution — 2026-11-07](audit/excellence/execution-2026-11-07.md). Its dated discovery receipt does not replace the owners below. The [November standards review](audit/excellence/standards-2026-11-27/README.md) applies [proposed ADR 0011](adr/0011-standard-first-and-upstream-first.md) to the v1.10 release. The [28 November architecture review](audit/excellence/architecture-2026-11-28/README.md) records the storage, compute-admission and personalization fixes with their Series S tests. The [hardware-aware performance report](research/gpu-acceleration-report.md) links the critical path, measured opportunities, host replay and open device gates in [#694](https://github.com/gianlucamazza/xllama/issues/694).
 
@@ -53,7 +59,7 @@ The active consolidation program is [Engineering excellence execution — 2026-1
 | Runtime NuGet pins                                                                                      | [recommended-config.md](./recommended-config.md) (narrative) + [`../uwp/packages.config`](../uwp/packages.config) (data)                                                                                                                                  |
 | Patched-DLL lifecycle (historical, upstream)                                                            | [vendor-lifecycle-plan.md](./vendor-lifecycle-plan.md)                                                                                                                                                                                                    |
 | LAN HTTP protocol                                                                                       | [api-endpoint.md](./api-endpoint.md)                                                                                                                                                                                                                      |
-| Pithos.X reuse wave (MIT attribution, additive API/TV knobs)                                            | [`../NOTICE`](../NOTICE) + [api-endpoint.md](./api-endpoint.md); research/integration plans live outside this repo in `../docs/10-pithos-reuse-and-remaining-work.md` and `../Plano/Agentes/OneS-GPU/40-PITHOS/`                                          |
+| Pithos.X reuse wave (MIT attribution, additive API/TV knobs)                                            | [`../NOTICE`](../NOTICE) + [api-endpoint.md](./api-endpoint.md)                                                                                                                                                                                           |
 | App gamepad UI (demo shell: chat, settings, images)                                                     | [using-the-app.md](./using-the-app.md)                                                                                                                                                                                                                    |
 | Version / current product state                                                                         | [`../CHANGELOG.md`](../CHANGELOG.md) + [`../ROADMAP.md`](../ROADMAP.md)                                                                                                                                                                                   |
 | User-facing app release notes                                                                           | [releases/](./releases/) (one file per cut; numbers still link to [benchmarks.md](./benchmarks.md))                                                                                                                                                       |
@@ -67,7 +73,6 @@ The active consolidation program is [Engineering excellence execution — 2026-1
 | MoE contribution stages, source review, checks and numerical preparation                                | [research/moe-upstream-readiness.md](research/moe-upstream-readiness.md)                                                                                                                                                                                  |
 | GGUF GPU decode design (architecture, cost model, D1–D3/FA gates, controls and verdicts)                | [gguf-gpu-decode.md](./gguf-gpu-decode.md)                                                                                                                                                                                                                |
 | All-GPU vision + LLM pipeline (SmolVLM encoder and LLM on D3D12, Pithos text, knobs and measured split) | [all-gpu-inference.md](./all-gpu-inference.md)                                                                                                                                                                                                            |
-| D3D12 kernel optimization campaign (VisionPsy2-490M, methodology, measured results, rejected variants)  | [d3d12-kernel-optimization.md](./d3d12-kernel-optimization.md)                                                                                                                                                                                            |
 | Shape speed gate for a Series S–shaped SLM (random-weight GGUFs, predeclared gates)                     | [shape-gate-plan.md](./shape-gate-plan.md)                                                                                                                                                                                                                |
 | Citable research package and claim provenance                                                           | [`../paper/`](../paper/) + [`../CITATION.cff`](../CITATION.cff)                                                                                                                                                                                           |
 | Agent / contributor quick map                                                                           | [`../AGENTS.md`](../AGENTS.md)                                                                                                                                                                                                                            |
@@ -118,7 +123,6 @@ historical (removed ORT/DML lane, kept as evidence):
 [../bench/README.md](../bench/README.md)
 
 **Evidence / history:** [benchmarks.md](./benchmarks.md) ·
-[d3d12-kernel-optimization.md](./d3d12-kernel-optimization.md) ·
 [model-matrix.md](./model-matrix.md) ·
 [phase7-hypotheses.md](./phase7-hypotheses.md) ·
 [phase15-re-opt.md](./phase15-re-opt.md) (RE + optimization campaign) ·
