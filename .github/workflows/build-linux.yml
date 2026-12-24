@@ -81,7 +81,7 @@ jobs:
           (
             pip3 install --user 'clang-format==22.1.5'
             echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
-            pip3 install 'numpy==2.3.5' 'httpx2==2.18.1' 'openai==3.66.0'
+            pip3 install 'numpy==2.3.5' 'pyyaml==6.0.2' 'httpx2==2.18.1' 'openai==3.66.0'
           ) > /tmp/pip-install.log 2>&1 & pip_pid=$!
           # Pinned for the same reason as clang-format: prettier changes
           # Markdown output between minors, and an unpinned formatter turns an
