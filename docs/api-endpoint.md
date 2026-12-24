@@ -471,11 +471,11 @@ same ones; only the reply is written as native Ollama objects.
 ```bash
 curl -N http://<console-ip>:11434/api/chat \
   -H 'Content-Type: application/json' \
-  -d '{"model":"lfm25-350m","messages":[{"role":"user","content":"Say hi"}]}'
+  -d '{"model":"visionpsy2-490m","messages":[{"role":"user","content":"Say hi"}]}'
 
 curl -s http://<console-ip>:11434/api/generate \
   -H 'Content-Type: application/json' \
-  -d '{"model":"lfm25-350m","prompt":"Say hi","stream":false,"options":{"num_predict":32}}'
+  -d '{"model":"visionpsy2-490m","prompt":"Say hi","stream":false,"options":{"num_predict":32}}'
 ```
 
 ### Reasoning control (`reasoning_effort`, `enable_thinking`, `think`)
@@ -506,16 +506,18 @@ changes it on a model with `reasoning_control: false` is 400 with
 `code: "reasoning_control_unsupported"` and `param` naming the field: a model
 that always reasons (its template has no off switch) cannot be turned off, and
 a model without a thinking path cannot be turned on. All of this is checked
-before compute admission. The catalogue's Ministral 3 Reasoning is thinking-only: `"none"`
-is 400, while `"low"`, `"medium"`, `"high"` and a token count cap its thinking.
+before compute admission.
+
+The product model `visionpsy2-490m` is a Qwen3.5 hybrid: `/v1/models` reports
+`capabilities.reasoning: false` (reasoning is off by default) and
+`capabilities.reasoning_control: true`, so a request can turn its thinking
+block on or off with the fields above. The same applies to its GGUF filename.
 
 The effective value is what both paths render: plain chat takes the
 template's no-think prefill (off) or its thinking path (on, where a template
 that opens `<think>` in the prompt is split as such), and a tool proposal
-passes it as the template's `enable_thinking`. Mistral / Ministral use the
-square `[THINK]` / `[/THINK]` tokens: the model emits its own opener and both
-tokens are preserved as text. A finite budget forces `[/THINK]` when the
-thinking phase spends it. With reasoning on, the reply carries it as
+passes it as the template's `enable_thinking`. A finite budget forces a closer
+when the thinking phase spends it. With reasoning on, the reply carries it as
 `reasoning_content` (`thinking` on the native routes) and counts it in
 `reasoning_tokens`, as for a model that reasons by default.
 
