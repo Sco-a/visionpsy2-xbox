@@ -3,8 +3,9 @@
 // walks i = tid, tid+128, ... twice (sum, then store). Root constants b0:
 //   c[0] = n (elements per row, any positive value), c[1] = rows,
 //   c[2] = asuint(eps), c[3] = flags (bit0 fused MUL weight, bit1 fused ADD,
-//   bit2 strided X rows), c[4] = s1 (X stride of ne[1] in floats),
-//   c[5] = s2 (X stride of ne[2] in floats), c[6] = ne1 (rows per token).
+//   bit2 strided X rows, bit3 fused SCALE), c[4] = s1 (X stride of ne[1] in
+//   floats), c[5] = s2 (X stride of ne[2] in floats), c[6] = ne1 (rows per
+//   token), c[7] = asuint(scale) when bit3 is set.
 // With bit2 set, row decomposes as h = row % ne1, t = row / ne1 and X is
 // read at h*s1 + t*s2 + i while Y (and the fused-ADD sum) stay dense at
 // row*n + i. Without it the indexing is exactly the dense row*n form.
@@ -23,7 +24,7 @@ cbuffer Params : register(b0) {
     uint s1;
     uint s2;
     uint ne1r;
-    uint pad1;
+    uint scale_bits;
 };
 
 StructuredBuffer<float> X : register(t0);
@@ -43,6 +44,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const bool has_w = (pad0 & 1u) != 0u;   // fused MUL(weight)
     const bool has_add = (pad0 & 2u) != 0u; // fused ADD(a,b): also write the sum
     const bool strided = (pad0 & 4u) != 0u; // X rows strided, Y dense
+    const bool has_scale = (pad0 & 8u) != 0u; // fused SCALE(s, 0)
+    const float out_scale = asfloat(scale_bits);
     uint xbase = ybase;
     if (strided && ne1r > 0u)
         xbase = (row % ne1r) * s1 + (row / ne1r) * s2;
@@ -69,6 +72,9 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         if (has_add)
             SUM[ybase + i] = x;
         const float w = has_w ? W[i] : 1.0f;
-        Y[ybase + i] = x * scale * w;
+        float y = x * scale * w;
+        if (has_scale)
+            y *= out_scale;
+        Y[ybase + i] = y;
     }
 }

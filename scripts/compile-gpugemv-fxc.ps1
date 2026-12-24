@@ -243,6 +243,20 @@ function Write-DxilCounts {
             $_.Substring(0, [Math]::Min(110, $_.Length))
         }) -join " || "
         Write-Host ("DXIL-LDS {0} lds={1} idxTemp={2} sample={3}" -f $Name, $ldsLines.Count, $idxTemp, $ldsSample)
+        $ops = @{}
+        $allLines = $text -split "`r?`n"
+        foreach ($line in $allLines) {
+            if ($line -match '^\s*(?:[0-9a-fA-F]+:\s*)?([a-zA-Z_][a-zA-Z0-9_]*)') {
+                $mn = $Matches[1].ToLowerInvariant()
+                if ($ops.ContainsKey($mn)) { $ops[$mn]++ } else { $ops[$mn] = 1 }
+            }
+        }
+        $top = ($ops.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 14 |
+            ForEach-Object { "$($_.Key)=$($_.Value)" }) -join " "
+        Write-Host ("DXIL-OPS {0} {1}" -f $Name, $top)
+        if ($Name -eq "gemm_q8_0_vec2") {
+            $allLines | Select-Object -First 30 | ForEach-Object { Write-Host ("DXIL-HEAD {0}" -f $_) }
+        }
     }
     catch {
         Write-Host "DXIL-DUMP $Name FAILED ($($_.Exception.Message)); continuing (diagnostic only)"
@@ -363,7 +377,8 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h") `
-        -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xPipeDxil" -FastMath
+        -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl" -Symbol "kGgmlD3d12GemmQ4KF32xPipeDxil" -FastMath `
+        -Dump "gemm_q4_k_pipe"
 }
 catch {
     Write-Host "WARNING: fxc refused gemm_q4_k_f32x_pipe (cs_5_1); skipping pipe header"
@@ -411,7 +426,8 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h") `
-        -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xPipeDxil" -FastMath
+        -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xPipeDxil" -FastMath `
+        -Dump "gemm_q6_k_pipe"
 }
 catch {
     Write-Host "WARNING: fxc refused gemm_q6_k_f32x_pipe (cs_5_1); skipping pipe header"
@@ -479,7 +495,8 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_v2.hlsl") `
     -Source "shaders/ggml_d3d12_gemm_q8_0_v2.hlsl" -Symbol "kGgmlD3d12GemmQ80V2Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_fast.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_fast_dxil.h") `
-    -Source "shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" -Symbol "kGgmlD3d12GemmQ80FastDxil" -FastMath
+    -Source "shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" -Symbol "kGgmlD3d12GemmQ80FastDxil" -FastMath `
+    -Dump "gemm_q8_0_fast"
 foreach ($vec in @(2, 4)) {
     try {
         Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_vec.hlsl") `

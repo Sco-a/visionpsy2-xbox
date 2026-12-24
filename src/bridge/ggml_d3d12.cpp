@@ -1676,6 +1676,7 @@ struct Gpu {
     std::size_t shortconv_fused_seen = 0;
     std::size_t ln_affine_seen = 0;
     std::size_t gemm_epi_seen = 0;
+    std::size_t norm_scale_seen = 0;
     // Model architecture (from GGUF general.architecture). Used for arch-aware
     // feature gating (e.g., shortconv_fused only for qwen35, lfm2).
     llm_arch model_arch = LLM_ARCH_UNKNOWN;
@@ -4595,12 +4596,13 @@ struct Op {
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
     std::uint32_t sc_flags = 0;                           // fused shortconv flags (bit0 SiLU)
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
-    bool vec4 = false;      // elementwise vec4 PSO selected (Load4/Store4, 256 elems/group)
-    bool f32x = false;      // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
-    bool swap_f32x = false; // conv_2d F32X: src[0]=activation, src[1]=F16 kernel
-    bool norm_w = false;    // fused RMSNorm+MUL: multiply by the weight in t1
-    bool norm_add = false;  // fused ADD+RMSNorm: read b in t2, write the sum to u1
-    bool norm_b = false;    // fused LayerNorm affine: bias in t2 (flags bit1)
+    bool vec4 = false;       // elementwise vec4 PSO selected (Load4/Store4, 256 elems/group)
+    bool f32x = false;       // Q4_0 F32X: u1 is raw F32, xq_row is its byte stride
+    bool swap_f32x = false;  // conv_2d F32X: src[0]=activation, src[1]=F16 kernel
+    bool norm_w = false;     // fused RMSNorm+MUL: multiply by the weight in t1
+    bool norm_add = false;   // fused ADD+RMSNorm: read b in t2, write the sum to u1
+    bool norm_b = false;     // fused LayerNorm affine: bias in t2 (flags bit1)
+    bool norm_scale = false; // fused RMSNorm+SCALE: multiply by scale_bits (flags bit3)
     // RMS_NORM strided rows (elem==1 only): X at h*rms_s1 + t*rms_s2 + i with
     // h = row % rms_ne1, t = row / rms_ne1; Y stays dense. False = dense rows.
     std::uint32_t rms_s1 = 0, rms_s2 = 0, rms_ne1 = 0;
@@ -5370,15 +5372,17 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     c[2] = op.elem == 1 ? op.eps_bits : (op.elem == 5 ? op.sc_t : 0);
                     c[3] = op.elem == 5
                                ? op.sc_s
-                               : (op.elem == 14 ? ((op.norm_w ? 1u : 0u) | (op.norm_b ? 2u : 0u))
-                                                : ((op.norm_w ? 1u : 0u) | (op.norm_add ? 2u : 0u) |
-                                                   (op.rms_strided ? 4u : 0u)));
-                    // elem==1 only: c[4..6] are otherwise zero (the array
+                               : (op.elem == 14
+                                      ? ((op.norm_w ? 1u : 0u) | (op.norm_b ? 2u : 0u))
+                                      : ((op.norm_w ? 1u : 0u) | (op.norm_add ? 2u : 0u) |
+                                         (op.rms_strided ? 4u : 0u) | (op.norm_scale ? 8u : 0u)));
+                    // elem==1 only: c[4..7] are otherwise zero (the array
                     // is zero-initialised and elem 14 uses just c[0..3]).
                     if (op.elem == 1) {
                         c[4] = op.rms_strided ? op.rms_s1 : 0u;
                         c[5] = op.rms_strided ? op.rms_s2 : 0u;
                         c[6] = op.rms_strided ? op.rms_ne1 : 0u;
+                        c[7] = op.norm_scale ? op.scale_bits : 0u;
                     }
                 }
                 if (op.elem == 1)
@@ -6358,10 +6362,15 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             cl->SetComputeRootUnorderedAccessView(2, tensor_va(out_tensor));
             cl->SetComputeRootUnorderedAccessView(3,
                                                   op.staged ? xq_va + op.xq_off : tensor_va(sw_x));
-            if (g.t1_param >= 0 && g.t2_param >= 0 && sw_w->type == GGML_TYPE_Q8_0 && fx_gemm &&
-                fx_cols == 64 && !fx_q8super &&
-                ((g.gemm_v2 && g.gemm_q80_fast_ready) || g.gemm_vec_q80_ready)) {
-                // The epilogue-capable Q8 fast/vec shaders declare t1/t2;
+            const bool epi_q8 = sw_w->type == GGML_TYPE_Q8_0 && fx_gemm && fx_cols == 64 &&
+                                !fx_q8super &&
+                                ((g.gemm_v2 && g.gemm_q80_fast_ready) || g.gemm_vec_q80_ready);
+            const bool epi_qk =
+                (sw_w->type == GGML_TYPE_Q4_K || sw_w->type == GGML_TYPE_Q6_K) && fx_gemm &&
+                fx_cols == 64 && g.gemm_vec != 0 && g.gemm_pipe && !fx_q4k_tile128 &&
+                (sw_w->type == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready : g.gemm_vec_q6k_ready);
+            if (g.t1_param >= 0 && g.t2_param >= 0 && (epi_q8 || epi_qk)) {
+                // The epilogue-capable Q8/Q4_K/Q6_K vec shaders declare t1/t2;
                 // bind valid SRVs even when the flags are off.
                 const D3D12_GPU_VIRTUAL_ADDRESS xsv =
                     op.staged ? xq_va + op.xq_off : tensor_va(sw_x);
@@ -6847,6 +6856,68 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
     }
 
+    // RMSNorm + SCALE: the GDN l2-norm chain is RMS_NORM -> SCALE(1/sqrt(n))
+    // with zero bias. Fold the scalar multiply into the RMSNorm store and skip
+    // the SCALE dispatch. Only the plain RMS_NORM path (no norm_mul/norm_add)
+    // is claimed here.
+    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_scale; // rms_norm -> scale
+    std::unordered_set<const ggml_tensor*> norm_scale_skip;                // scale nodes
+    if (g.elementwise && g.rmsnorm_ready) {
+        for (const ggml_tensor* node : mm) {
+            if (node->op != GGML_OP_SCALE || !node->src[0])
+                continue;
+            const ggml_tensor* norm = node->src[0];
+            if (norm->op != GGML_OP_RMS_NORM || !norm->src[0])
+                continue;
+            if (norm_mul.count(norm) || norm_add.count(norm))
+                continue;
+            float s = 0.0f, b = 0.0f;
+            std::memcpy(&s, node->op_params, sizeof(s));
+            std::memcpy(&b, node->op_params + 1, sizeof(b));
+            if (b != 0.0f)
+                continue;
+            if (node->type != GGML_TYPE_F32 || !ggml_is_contiguous(node) ||
+                node->nb[0] != sizeof(float) || node->ne[0] != norm->ne[0] ||
+                node->ne[1] != norm->ne[1] || node->ne[2] != norm->ne[2] ||
+                node->ne[3] != norm->ne[3] || !node->buffer || !is_ours(node->buffer->buft))
+                continue;
+            if (!norm->buffer || !is_ours(norm->buffer->buft))
+                continue;
+            int uses = 0;
+            bool other = false;
+            for (const ggml_tensor* m : mm) {
+                if (m == norm)
+                    continue;
+                bool refs = m->view_src == norm;
+                for (int k = 0; k < 4; ++k)
+                    if (m->src[k] == norm)
+                        refs = true;
+                if (!refs)
+                    continue;
+                ++uses;
+                if (m != node)
+                    other = true;
+            }
+            if (uses != 1 || other)
+                continue;
+            if (std::find(mm.begin(), mm.end(), norm) == mm.end())
+                continue;
+            norm_scale.emplace(norm, node);
+            norm_scale_skip.insert(node);
+        }
+        if (!norm_scale.empty()) {
+            g.norm_scale_seen += norm_scale.size();
+            static bool ns_logged = false;
+            if (!ns_logged) {
+                ns_logged = true;
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "[xllama] d3d12: rmsnorm_scale fused=%zu\n",
+                              norm_scale.size());
+                log_output(msg);
+            }
+        }
+    }
+
     // LayerNorm affine: NORM -> MUL(1-D weight) [-> ADD(1-D bias)] folded
     // into the existing layernorm shader (flags bit0/bit1). Only when each
     // output has exactly one consumer and the weight/bias are readable
@@ -6973,11 +7044,24 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             return uses == 1 ? only : nullptr;
         };
         for (const ggml_tensor* mat : mm) {
-            if (mat->op != GGML_OP_MUL_MAT || !mat->src[0] || !mat->src[1] ||
-                mat->src[0]->type != GGML_TYPE_Q8_0)
+            if (mat->op != GGML_OP_MUL_MAT || !mat->src[0] || !mat->src[1])
                 continue;
-            if (!f32x_available(g, mat) || !f32x_gemm(g, mat) || f32x_gemm_cols(g, mat) != 64 ||
-                !g.gemm_v2 || !g.gemm_q80_fast_ready || g.gemm_q8_v2 || q8super_shape_ok(g, mat))
+            const ggml_type wt = mat->src[0]->type;
+            bool epi_ok = false;
+            if (wt == GGML_TYPE_Q8_0) {
+                epi_ok = f32x_available(g, mat) && f32x_gemm(g, mat) &&
+                         f32x_gemm_cols(g, mat) == 64 && g.gemm_v2 && g.gemm_q80_fast_ready &&
+                         !g.gemm_q8_v2 && !q8super_shape_ok(g, mat);
+            } else if (wt == GGML_TYPE_Q4_K || wt == GGML_TYPE_Q6_K) {
+                const bool vec_ready =
+                    g.gemm_vec != 0 &&
+                    (wt == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready : g.gemm_vec_q6k_ready);
+                epi_ok = vec_ready && g.gemm_pipe && f32x_available(g, mat) && f32x_gemm(g, mat) &&
+                         f32x_gemm_cols(g, mat) == 64 &&
+                         !(wt == GGML_TYPE_Q4_K && g.gemm_tile128 &&
+                           d3d12_gemm_q4k_tile128(mat->src[0]->ne[1], mat->ne[1]));
+            }
+            if (!epi_ok)
                 continue;
             const ggml_tensor* add = sole_consumer(mat);
             if (!add || add->op != GGML_OP_ADD || !add->src[0] || !add->src[1] ||
@@ -7314,6 +7398,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             continue; // emitted by the fused RMSNorm below
         if (norm_add_skip.count(node))
             continue; // emitted by the fused ADD+RMSNorm below
+        if (norm_scale_skip.count(node))
+            continue; // emitted by the fused RMSNorm+SCALE on the RMS_NORM node
         if (ln_affine_skip.count(node))
             continue; // emitted by the fused LayerNorm affine on the NORM node
         if (gemm_epi_skip.count(node))
@@ -7966,7 +8052,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 return fail();
             if (need && !ensure_xq_slot(g, cur_slot, used + need))
                 return fail();
-            Op o{node, 0, 0, true};
+            const auto ns_it = norm_scale.find(node);
+            const ggml_tensor* out_node = ns_it != norm_scale.end() ? ns_it->second : node;
+            Op o{out_node, 0, 0, true};
             if (abytes && !hazard_guard(a))
                 return fail();
             if (bbytes && !hazard_guard(b))
@@ -8029,7 +8117,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 const ggml_tensor* va = node->src[0];
                 const ggml_tensor* vb = node->src[1];
                 if (aligned16(node) && aligned16(va) && aligned16(vb)) {
-                    if (o.elem == 1 && g.rmsnorm_vec4_ready)
+                    if (o.elem == 1 && g.rmsnorm_vec4_ready && ns_it == norm_scale.end())
                         o.vec4 = true;
                     else if (o.elem == 2 && g.silu_vec4_ready)
                         o.vec4 = true;
@@ -8054,6 +8142,12 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 float eps = 0.0f;
                 std::memcpy(&eps, node->op_params, sizeof(eps));
                 std::memcpy(&o.eps_bits, &eps, sizeof(eps));
+            }
+            if (o.elem == 1 && ns_it != norm_scale.end()) {
+                float s = 0.0f;
+                std::memcpy(&s, ns_it->second->op_params, sizeof(s));
+                std::memcpy(&o.scale_bits, &s, sizeof(s));
+                o.norm_scale = true;
             }
             if (o.elem == 25) { // SCALE: op_params are the floats {s, b}
                 float s = 0.0f, b = 0.0f;
@@ -8149,7 +8243,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 }
             }
             ops.push_back(o);
-            produced.push_back(base_of(node));
+            produced.push_back(base_of(out_node));
             continue;
         }
         if (node->op == GGML_OP_ROPE) {
@@ -13799,13 +13893,13 @@ D3d12SelftestRow run_ln_affine_case(ggml_backend_t backend) {
     return row;
 }
 
-// Q8_0 fast GEMM epilogue: bias ADD + residual ADD + GELU in one dispatch.
-// Reproduces the tower chain at a compact shape (n=64, k=768, ncols=64) with
-// bias in D3D12_Weights and the residual/activation in D3D12_Host.
-D3d12SelftestRow run_gemm_epilogue_case(ggml_backend_t backend) {
-    constexpr int N = 64, K = 768, NCOLS = 64;
+// Q8_0/Q4_K/Q6_K GEMM epilogue: bias ADD + residual ADD + GELU in one
+// dispatch. Reproduces the tower/LM chain at a compact shape with bias in
+// D3D12_Weights and the residual/activation in D3D12_Host.
+D3d12SelftestRow run_gemm_epilogue_case(ggml_backend_t backend, ggml_type type, int N, int K,
+                                        int NCOLS, const char* name) {
     D3d12SelftestRow row;
-    row.type = "gemm_epilogue";
+    row.type = name;
     row.n = N;
     row.k = K;
     row.ncols = NCOLS;
@@ -13824,7 +13918,7 @@ D3d12SelftestRow run_gemm_epilogue_case(ggml_backend_t backend) {
         row.error = "context allocation failed";
         return row;
     }
-    ggml_tensor* w = ggml_new_tensor_2d(ctx_w, GGML_TYPE_Q8_0, K, N);
+    ggml_tensor* w = ggml_new_tensor_2d(ctx_w, type, K, N);
     ggml_tensor* bias = ggml_new_tensor_1d(ctx_w, GGML_TYPE_F32, N);
     ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, &kWeightsBuft);
     ggml_tensor* x = ggml_new_tensor_2d(ctx_in, GGML_TYPE_F32, K, NCOLS);
@@ -13857,7 +13951,7 @@ D3d12SelftestRow run_gemm_epilogue_case(ggml_backend_t backend) {
     for (float& v : wf)
         v = uni(rng);
     std::vector<std::uint8_t> wq(ggml_nbytes(w));
-    ggml_quantize_chunk(GGML_TYPE_Q8_0, wf.data(), wq.data(), 0, N, K, nullptr);
+    ggml_quantize_chunk(type, wf.data(), wq.data(), 0, N, K, nullptr);
     std::vector<float> biasf(N), xf(static_cast<std::size_t>(K) * NCOLS),
         residf(static_cast<std::size_t>(N) * NCOLS);
     for (float& v : biasf)
@@ -13873,8 +13967,8 @@ D3d12SelftestRow run_gemm_epilogue_case(ggml_backend_t backend) {
     std::vector<float> wr(K);
     std::vector<double> expected(static_cast<std::size_t>(N) * NCOLS);
     for (int r = 0; r < N; ++r) {
-        ggml_get_type_traits(GGML_TYPE_Q8_0)
-            ->to_float(wq.data() + static_cast<std::size_t>(r) * w->nb[1], wr.data(), K);
+        ggml_get_type_traits(type)->to_float(wq.data() + static_cast<std::size_t>(r) * w->nb[1],
+                                             wr.data(), K);
         for (int c = 0; c < NCOLS; ++c) {
             double sum = 0.0;
             const float* xc = xf.data() + static_cast<std::size_t>(c) * K;
@@ -13924,7 +14018,7 @@ D3d12SelftestRow run_gemm_epilogue_case(ggml_backend_t backend) {
     if (!row.ok)
         row.error = !finite        ? "non-finite gemm_epilogue output"
                     : engaged == 0 ? "gemm epilogue fusion did not engage"
-                                   : "mismatch vs double Q8 GEMM reference";
+                                   : "mismatch vs double GEMM reference";
     cleanup();
     return row;
 }
@@ -14309,7 +14403,18 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_ln_affine_case(backend));
     if (gpu().vision && gpu().gemm_epilogue && gpu().f32x && gpu().gemm_q80_fast_ready &&
         gpu().t1_param >= 0 && gpu().t2_param >= 0 && include("gemm_epilogue"))
-        out->push_back(run_gemm_epilogue_case(backend));
+        out->push_back(
+            run_gemm_epilogue_case(backend, GGML_TYPE_Q8_0, 64, 768, 64, "gemm_epilogue"));
+    if (gpu().vision && gpu().gemm_epilogue && gpu().f32x && gpu().gemm_pipe &&
+        gpu().gemm_vec != 0 && gpu().gemm_vec_q4k_ready && gpu().t1_param >= 0 &&
+        gpu().t2_param >= 0 && include("gemm_epilogue_q4k"))
+        out->push_back(
+            run_gemm_epilogue_case(backend, GGML_TYPE_Q4_K, 64, 1024, 64, "gemm_epilogue_q4k"));
+    if (gpu().vision && gpu().gemm_epilogue && gpu().f32x && gpu().gemm_pipe &&
+        gpu().gemm_vec != 0 && gpu().gemm_vec_q6k_ready && gpu().t1_param >= 0 &&
+        gpu().t2_param >= 0 && include("gemm_epilogue_q6k"))
+        out->push_back(
+            run_gemm_epilogue_case(backend, GGML_TYPE_Q6_K, 64, 1024, 64, "gemm_epilogue_q6k"));
     if (!no_filter && out->empty())
         log_output("[xllama] d3d12be: no cases matched d3d12-selftest-cases.txt\n");
     set_model_arch(saved_arch);

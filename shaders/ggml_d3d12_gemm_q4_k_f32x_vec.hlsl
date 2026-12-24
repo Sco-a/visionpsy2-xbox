@@ -46,12 +46,21 @@ cbuffer Params : register(b0) {
     uint x_stride;
     uint y_stride;
     uint nchunk;
-    uint pad0;
+    uint flags;
 };
 
 ByteAddressBuffer W : register(t0);
+ByteAddressBuffer Bias : register(t1);
+ByteAddressBuffer Resid : register(t2);
 RWByteAddressBuffer X : register(u1);
 RWStructuredBuffer<float> Y : register(u0);
+
+// Same tanh GELU expression as ggml_d3d12_gelu_f32.hlsl (GELU_QUICK 0).
+float gelu_tanh(float x) {
+    const float t = 0.7978845608f * x * (1.0f + 0.044715f * x * x);
+    const float th = 1.0f - 2.0f / (exp(2.0f * t) + 1.0f);
+    return 0.5f * x * (1.0f + th);
+}
 
 #define TILE 64u
 #define K_TILE 32u
@@ -254,8 +263,16 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         for (uint sc = 0; sc < 4u; ++sc) {
             const uint row = row0 + tx + 16u * sr;
             const uint col = col0 + ty + 16u * sc;
-            if (row < n && col < ncols)
-                Y[col * y_stride + row] = acc[sr][sc];
+            if (row < n && col < ncols) {
+                float y = acc[sr][sc];
+                if ((flags & 1u) != 0u)
+                    y += asfloat(Bias.Load(row * 4u));
+                if ((flags & 2u) != 0u)
+                    y += asfloat(Resid.Load((col * y_stride + row) * 4u));
+                if ((flags & 4u) != 0u)
+                    y = gelu_tanh(y);
+                Y[col * y_stride + row] = y;
+            }
         }
     }
 }
