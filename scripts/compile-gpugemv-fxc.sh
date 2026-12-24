@@ -385,6 +385,12 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower48.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower48_dxil.h"
 	echo "WARNING: fxc refused flash_attn_f16_tower48 (cs_5_1); skipping tower48 header" >&2
 fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower_v2.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_v2_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16_tower_v2.hlsl" "kGgmlD3d12FlashAttnF16TowerV2Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_v2_dxil.h"
+	echo "WARNING: fxc refused flash_attn_f16_tower_v2 (cs_5_1); skipping tower v2 header" >&2
+fi
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_splitk_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" "kGgmlD3d12FlashAttnF16SplitkDxil"

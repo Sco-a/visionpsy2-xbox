@@ -234,6 +234,15 @@ function Write-DxilCounts {
         if ($vgprMatch.Success) { $vgpr = $vgprMatch.Groups[1].Value }
         Write-Host ("DXIL-DUMP {0} mad2={1} madScalar={2} madVec={3} cvt={4} maxRegProxy=r{5} lds={6} vgpr={7} dump={8}" -f `
             $Name, $mad2, $madScalar, $madVec, $cvt, $maxReg, $lds, $vgpr, $Dump)
+        $ldsLines = @()
+        foreach ($line in ($text -split "`r?`n")) {
+            if ($line -match '(?i)\blds') { $ldsLines += $line.Trim() }
+        }
+        $idxTemp = ([regex]::Matches($text, '(?i)indexableTemp')).Count
+        $ldsSample = ($ldsLines | Select-Object -First 3 | ForEach-Object {
+            $_.Substring(0, [Math]::Min(110, $_.Length))
+        }) -join " || "
+        Write-Host ("DXIL-LDS {0} lds={1} idxTemp={2} sample={3}" -f $Name, $ldsLines.Count, $idxTemp, $ldsSample)
     }
     catch {
         Write-Host "DXIL-DUMP $Name FAILED ($($_.Exception.Message)); continuing (diagnostic only)"
@@ -666,6 +675,17 @@ catch {
     Write-Host "WARNING: fxc refused flash_attn_f16_tower48 (cs_5_1); skipping tower48 header"
     $tower48Out = Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower48_dxil.h"
     if (Test-Path $tower48Out) { Remove-Item -Force $tower48Out }
+}
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower_v2.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower_v2_dxil.h") `
+        -Source "shaders/ggml_d3d12_flash_attn_f16_tower_v2.hlsl" `
+        -Symbol "kGgmlD3d12FlashAttnF16TowerV2Dxil" -FastMath -Dump "flash_attn_f16_tower_v2"
+}
+catch {
+    Write-Host "WARNING: fxc refused flash_attn_f16_tower_v2 (cs_5_1); skipping tower v2 header"
+    $towerV2Out = Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower_v2_dxil.h"
+    if (Test-Path $towerV2Out) { Remove-Item -Force $towerV2Out }
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_d128_dxil.h") `

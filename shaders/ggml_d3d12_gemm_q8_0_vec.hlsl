@@ -3,20 +3,22 @@
 // Same contract as ggml_d3d12_gemm_q8_0_fast.hlsl: 64x64 tile, 256 threads,
 // one thread owns a 4x4 output sub-tile, K_TILE=32. The fill, the software
 // pipeline (next tile's raw W/X loads issued before the current tile's FMA),
-// the interleaved column map (tx + 16*lc), the epilogue and the K summation
-// order are unchanged.
+// the epilogue arithmetic and the K summation order are unchanged.
 //
-// Only the LDS geometry changes: the two 64x32 tiles are stored row-major as
-// vectors along k (float2 with stride 34, or float4 with stride 36), so the
-// inner loop reads each W/X vector with one ds_read_b64/b128 instead of two
-// or four scalar loads. Instructions per k drop from 24 to 20 (float2) or 18
-// (float4); 3 workgroups/CU still fit in 64 KiB LDS (17408 / 18432 B).
-//
-// GEMM_VEC=4 also uses a strided row ownership (row = ty + 16*sr instead of
-// ty*4 + sr): with the 36-float stride the four W rows of a wavefront then
-// land on distinct bank quads, avoiding the 2-way conflict the contiguous
-// mapping would hit. Both maps are permutations of the same 4x4 tile, and
-// the K order per output is unchanged.
+// What changes:
+//   1. The two 64x32 LDS tiles are stored row-major as vectors along k
+//      (float2 stride 34 or float4 stride 36), so the inner loop reads each
+//      W/X vector with one ds_read_b64/b128 instead of 2/4 scalar loads:
+//      24 -> 20 (float2) or 18 (float4) instructions per k, 3 workgroups/CU
+//      still fit in 64 KiB LDS (17408 / 18432 B).
+//   2. Thread ownership is swapped: rows are tx + 16*sr and columns are
+//      ty + 16*sc (tx = tid&15, ty = tid>>4). Lanes 0..15 of a wavefront
+//      now share one column and write 16 consecutive rows, so the Y store
+//      and the residual load are 64-byte coalesced segments instead of 16
+//      scattered cache lines; the bias load is coalesced the same way. The
+//      LDS bank map stays conflict-free: W rows tx+16*ar give 16 distinct
+//      banks (float2) or 8 quads at the 2-cycle bandwidth floor (float4),
+//      and X rows ty+16*ac broadcast four distinct addresses per wavefront.
 //
 // Root constants b0 (8 dwords), identical to gemm_q8_0_fast:
 //   c[0]=n (rows of W), c[1]=k_dim (multiple of 32), c[2]=ncols,
@@ -108,21 +110,17 @@ void load_w_raw(uint blk, uint w_row, uint klocal, out float d, out uint q0, out
 }
 
 void store_w_deq(float d, uint q0, uint q1, uint row_l, uint klocal) {
-    float f[8];
-    [unroll]
-    for (uint i = 0u; i < 8u; ++i) {
-        const uint wd = i < 4u ? q0 : q1;
-        f[i] = d * (float)sb8(wd, (i & 3u) * 8u);
-    }
     const uint g = klocal / GEMM_VEC;
 #if GEMM_VEC == 2
-    [unroll]
-    for (uint j = 0u; j < 4u; ++j)
-        sW[row_l][g + j] = float2(f[2u * j], f[2u * j + 1u]);
+    sW[row_l][g + 0u] = float2(d * (float)sb8(q0, 0u), d * (float)sb8(q0, 8u));
+    sW[row_l][g + 1u] = float2(d * (float)sb8(q0, 16u), d * (float)sb8(q0, 24u));
+    sW[row_l][g + 2u] = float2(d * (float)sb8(q1, 0u), d * (float)sb8(q1, 8u));
+    sW[row_l][g + 3u] = float2(d * (float)sb8(q1, 16u), d * (float)sb8(q1, 24u));
 #else
-    [unroll]
-    for (uint j = 0u; j < 2u; ++j)
-        sW[row_l][g + j] = float4(f[4u * j], f[4u * j + 1u], f[4u * j + 2u], f[4u * j + 3u]);
+    sW[row_l][g + 0u] = float4(d * (float)sb8(q0, 0u), d * (float)sb8(q0, 8u),
+                               d * (float)sb8(q0, 16u), d * (float)sb8(q0, 24u));
+    sW[row_l][g + 1u] = float4(d * (float)sb8(q1, 0u), d * (float)sb8(q1, 8u),
+                               d * (float)sb8(q1, 16u), d * (float)sb8(q1, 24u));
 #endif
 }
 
@@ -164,21 +162,11 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             acc[ai][aj] = 0.0f;
     }
 
-    const uint xc0 = tx;
     const uint row_l = tid >> 2;
     const uint qi = tid & 3u;
     const uint klocal = qi * 8u;
     const uint w_row = min(row0 + row_l, n - 1u) * w_row_bytes;
     const uint x_col = min(col0 + row_l, ncols - 1u) * x_stride + klocal * 4u;
-#if GEMM_VEC == 4
-    // Strided rows: rows ty + 16*ar keep the four wavefront W rows on
-    // distinct bank quads with the 36-float LDS stride.
-    const uint wr0 = ty;
-    const uint row_step = 16u;
-#else
-    const uint wr0 = ty * 4u;
-    const uint row_step = 1u;
-#endif
 
     if (k_dim != 0u) {
         {
@@ -208,37 +196,49 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 #if GEMM_VEC == 2
             [unroll]
             for (uint kk = 0u; kk < K_TILE / 2u; ++kk) {
-                float2 xc[4];
-                [unroll]
-                for (uint lc = 0u; lc < 4u; ++lc)
-                    xc[lc] = sX[xc0 + 16u * lc][kk];
+                const float2 x0 = sX[ty + 0u][kk];
+                const float2 x1 = sX[ty + 16u][kk];
+                const float2 x2 = sX[ty + 32u][kk];
+                const float2 x3 = sX[ty + 48u][kk];
                 [unroll]
                 for (uint ar = 0u; ar < 4u; ++ar) {
-                    const float2 w = sW[wr0 + ar][kk];
-                    [unroll]
-                    for (uint ac = 0u; ac < 4u; ++ac) {
-                        acc[ar][ac] += w.x * xc[ac].x;
-                        acc[ar][ac] += w.y * xc[ac].y;
-                    }
+                    const float2 w = sW[tx + 16u * ar][kk];
+                    acc[ar][0] += w.x * x0.x;
+                    acc[ar][0] += w.y * x0.y;
+                    acc[ar][1] += w.x * x1.x;
+                    acc[ar][1] += w.y * x1.y;
+                    acc[ar][2] += w.x * x2.x;
+                    acc[ar][2] += w.y * x2.y;
+                    acc[ar][3] += w.x * x3.x;
+                    acc[ar][3] += w.y * x3.y;
                 }
             }
 #else
             [unroll]
             for (uint kk = 0u; kk < K_TILE / 4u; ++kk) {
-                float4 xc[4];
-                [unroll]
-                for (uint lc = 0u; lc < 4u; ++lc)
-                    xc[lc] = sX[xc0 + 16u * lc][kk];
+                const float4 x0 = sX[ty + 0u][kk];
+                const float4 x1 = sX[ty + 16u][kk];
+                const float4 x2 = sX[ty + 32u][kk];
+                const float4 x3 = sX[ty + 48u][kk];
                 [unroll]
                 for (uint ar = 0u; ar < 4u; ++ar) {
-                    const float4 w = sW[wr0 + row_step * ar][kk];
-                    [unroll]
-                    for (uint ac = 0u; ac < 4u; ++ac) {
-                        acc[ar][ac] += w.x * xc[ac].x;
-                        acc[ar][ac] += w.y * xc[ac].y;
-                        acc[ar][ac] += w.z * xc[ac].z;
-                        acc[ar][ac] += w.w * xc[ac].w;
-                    }
+                    const float4 w = sW[tx + 16u * ar][kk];
+                    acc[ar][0] += w.x * x0.x;
+                    acc[ar][0] += w.y * x0.y;
+                    acc[ar][0] += w.z * x0.z;
+                    acc[ar][0] += w.w * x0.w;
+                    acc[ar][1] += w.x * x1.x;
+                    acc[ar][1] += w.y * x1.y;
+                    acc[ar][1] += w.z * x1.z;
+                    acc[ar][1] += w.w * x1.w;
+                    acc[ar][2] += w.x * x2.x;
+                    acc[ar][2] += w.y * x2.y;
+                    acc[ar][2] += w.z * x2.z;
+                    acc[ar][2] += w.w * x2.w;
+                    acc[ar][3] += w.x * x3.x;
+                    acc[ar][3] += w.y * x3.y;
+                    acc[ar][3] += w.z * x3.z;
+                    acc[ar][3] += w.w * x3.w;
                 }
             }
 #endif
@@ -255,8 +255,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     for (uint sr = 0; sr < 4u; ++sr) {
         [unroll]
         for (uint sc = 0; sc < 4u; ++sc) {
-            const uint row = row0 + wr0 + row_step * sr;
-            const uint col = col0 + xc0 + 16u * sc;
+            const uint row = row0 + tx + 16u * sr;
+            const uint col = col0 + ty + 16u * sc;
             if (row < n && col < ncols) {
                 float y = acc[sr][sc];
                 if ((flags & 1u) != 0u)
