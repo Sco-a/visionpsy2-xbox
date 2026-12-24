@@ -321,8 +321,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                         const uint off = (ubase + i * S + j0 + col) * 4u;
                         float u = asfloat(U.Load(off));
                         const uint aBase = i * (i - 1u) / 2u;
-                        for (uint pass = 0; pass < 8u; ++pass) {
-                            const uint seg = (pass + 1u) & 7u;
+                        for (uint step = 0; step < 8u; ++step) {
+                            const uint seg = (step + 1u) & 7u;
                             const uint rb = seg * 8u;
                             const uint re = min(rb + 8u, i);
                             float part = 0.0f;
