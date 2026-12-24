@@ -2445,8 +2445,8 @@ bool init_gpu(Gpu& g) {
     // other architectures keep the explicit opt-in. Exact "0" opts out.
     g.shortconv_fused_explicit = d3d12_flag_enabled(read_local_text("d3d12-shortconv-fused.txt"));
     g.shortconv_fused = !knob_opt_out("d3d12-shortconv-fused.txt");
-    g.shortconv_v2 = d3d12_flag_enabled(read_local_text("d3d12-shortconv-v2.txt"));
-    g.shortconv_silu = d3d12_flag_enabled(read_local_text("d3d12-shortconv-silu.txt"));
+    g.shortconv_v2 = !knob_opt_out("d3d12-shortconv-v2.txt");
+    g.shortconv_silu = !knob_opt_out("d3d12-shortconv-silu.txt");
         #endif
         #ifdef XLLAMA_D3D12_HAS_ELEM
     g.elementwise = d3d12_flag_enabled(read_local_text("d3d12-elementwise.txt"));
@@ -2506,9 +2506,9 @@ bool init_gpu(Gpu& g) {
                       ? !knob_opt_out("d3d12-gemm-pipe.txt")
                       : d3d12_flag_enabled(read_local_text("d3d12-gemm-pipe.txt"));
     g.gemm_f32x_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-f32x-v2.txt"));
-    g.gemm_epilogue = d3d12_flag_enabled(read_local_text("d3d12-gemm-epilogue.txt"));
+    g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
-    g.ln_affine = d3d12_flag_enabled(read_local_text("d3d12-ln-affine.txt"));
+    g.ln_affine = !knob_opt_out("d3d12-ln-affine.txt");
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
@@ -2516,7 +2516,7 @@ bool init_gpu(Gpu& g) {
     g.vision_gelu_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-gelu-cpu.txt"));
     g.vision_oplog = !read_local_text("d3d12-vision-oplog.txt").empty();
     g.vision_submit_each = !read_local_text("d3d12-vision-submit-each.txt").empty();
-    g.upscale_v2 = d3d12_flag_enabled(read_local_text("d3d12-upscale-v2.txt"));
+    g.upscale_v2 = !knob_opt_out("d3d12-upscale-v2.txt");
     g.gelu_vec4 = d3d12_flag_enabled(read_local_text("d3d12-elem-vec4.txt"));
     {
         const std::string raw = read_local_text("d3d12-vision-max-ops.txt");
@@ -12012,31 +12012,38 @@ D3d12SelftestRow run_rope_vision_case(ggml_backend_t backend) {
     ip.no_alloc = true;
     ggml_context* ctx_x = ggml_init(ip);
     ggml_context* ctx_p = ggml_init(ip);
+    ggml_context* ctx_w = ggml_init(ip);
     ggml_context* ctx_g = ggml_init(ip);
-    if (!ctx_x || !ctx_p || !ctx_g) {
+    if (!ctx_x || !ctx_p || !ctx_w || !ctx_g) {
         row.error = "context allocation failed";
         ggml_free(ctx_g);
+        ggml_free(ctx_w);
         ggml_free(ctx_p);
         ggml_free(ctx_x);
         return row;
     }
     ggml_tensor* x = ggml_new_tensor_3d(ctx_x, GGML_TYPE_F32, kHeadDim, kHeads, kTokens);
     ggml_tensor* pos = ggml_new_tensor_1d(ctx_p, GGML_TYPE_I32, 4 * kTokens);
+    ggml_tensor* bias = ggml_new_tensor_1d(ctx_w, GGML_TYPE_F32, kHeadDim);
     ggml_backend_buffer_t xbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_x, &kHostBuft);
     ggml_backend_buffer_t pbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_p, &kHostBuft);
+    ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, &kWeightsBuft);
     ggml_gallocr_t galloc = nullptr;
     auto cleanup = [&] {
         if (galloc)
             ggml_gallocr_free(galloc);
+        if (wbuf)
+            ggml_backend_buffer_free(wbuf);
         if (xbuf)
             ggml_backend_buffer_free(xbuf);
         if (pbuf)
             ggml_backend_buffer_free(pbuf);
         ggml_free(ctx_g);
+        ggml_free(ctx_w);
         ggml_free(ctx_p);
         ggml_free(ctx_x);
     };
-    if (!xbuf || !pbuf) {
+    if (!xbuf || !pbuf || !wbuf) {
         row.error = "buffer allocation failed";
         cleanup();
         return row;
@@ -12046,6 +12053,9 @@ D3d12SelftestRow run_rope_vision_case(ggml_backend_t backend) {
     std::vector<float> xf(count);
     for (float& v : xf)
         v = uni(rng);
+    std::vector<float> biasv(kHeadDim);
+    for (float& v : biasv)
+        v = uni(rng) * 0.25f;
     std::vector<std::int32_t> pv(static_cast<std::size_t>(4 * kTokens));
     for (int t = 0; t < kTokens; ++t) {
         const int hgt = t / 32, wid = t % 32; // 32x32 patch grid at 512^2
@@ -12056,13 +12066,17 @@ D3d12SelftestRow run_rope_vision_case(ggml_backend_t backend) {
     }
     ggml_backend_tensor_set(x, xf.data(), 0, count * sizeof(float));
     ggml_backend_tensor_set(pos, pv.data(), 0, pv.size() * sizeof(std::int32_t));
+    ggml_backend_tensor_set(bias, biasv.data(), 0, biasv.size() * sizeof(float));
 
     int sections[4] = {16, 16, 16, 16};
     ggml_tensor* y =
         ggml_rope_multi(ctx_g, x, pos, nullptr, kNDims, sections, GGML_ROPE_TYPE_VISION, 32768,
                         10000.0f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+    // The broadcast ADD after the ROPE forces another xq slot in the same
+    // batch; the staged position block must survive it.
+    ggml_tensor* y2 = ggml_add(ctx_g, y, bias);
     ggml_cgraph* gf_graph = ggml_new_graph(ctx_g);
-    ggml_build_forward_expand(gf_graph, y);
+    ggml_build_forward_expand(gf_graph, y2);
     galloc = ggml_gallocr_new(&kHostBuft);
     if (!ggml_gallocr_alloc_graph(galloc, gf_graph)) {
         row.error = "graph allocation failed";
@@ -12085,7 +12099,7 @@ D3d12SelftestRow run_rope_vision_case(ggml_backend_t backend) {
     std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
     row.gpu_ms = ms[ms.size() / 2];
     std::vector<float> got(count);
-    ggml_backend_tensor_get(y, got.data(), 0, count * sizeof(float));
+    ggml_backend_tensor_get(y2, got.data(), 0, count * sizeof(float));
 
     // Reference: the same ROPE VISION on ggml-cpu.
     ggml_init_params rp = {};
@@ -12112,10 +12126,12 @@ D3d12SelftestRow run_rope_vision_case(ggml_backend_t backend) {
     if (ref_ok) {
         const auto* ref = static_cast<const float*>(ry->data);
         for (std::size_t i = 0; i < count; ++i) {
+            const double expected =
+                static_cast<double>(ref[i]) + static_cast<double>(biasv[i % kHeadDim]);
             if (!std::isfinite(ref[i]) || !std::isfinite(got[i]))
                 finite = false;
-            max_ref = std::max(max_ref, std::fabs(static_cast<double>(ref[i])));
-            max_diff = std::max(max_diff, std::fabs(static_cast<double>(ref[i]) - got[i]));
+            max_ref = std::max(max_ref, std::fabs(expected));
+            max_diff = std::max(max_diff, std::fabs(expected - got[i]));
         }
     }
     ggml_free(rc);
