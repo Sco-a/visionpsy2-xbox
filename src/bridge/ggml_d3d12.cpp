@@ -1159,6 +1159,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA_TOWER_V2 1
             #include "ggml_d3d12_flash_attn_f16_tower_v2_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_tower_v3_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_TOWER_V3 1
+            #include "ggml_d3d12_flash_attn_f16_tower_v3_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f32_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_F32 1
             #include "ggml_d3d12_flash_attn_f32_dxil.h"
@@ -1722,6 +1726,9 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_fa_tower_v2; // tower FA QT=48 float4-LDS, dk=64
     bool fa_tower_v2 = false;                    // d3d12-fa-tower-v2.txt = 1 opts in
     bool fa_tower_v2_ready = false;
+    ComPtr<ID3D12PipelineState> pso_fa_tower_v3; // tower FA v3, 4 barriers/step
+    bool fa_tower_v3 = false;                    // d3d12-fa-tower-v3.txt = 1 opts in
+    bool fa_tower_v3_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_f32; // CLIP encoder, F32 K/V, d=64
     bool fa_f32_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_q8, pso_fa_d128_q8; // q8_0 KV cache
@@ -2523,6 +2530,7 @@ bool init_gpu(Gpu& g) {
         // over tower48/tower32 when the knob contains exact "1".
         g.fa_tower64 = d3d12_flag_enabled(read_local_text("d3d12-fa-tower64.txt"));
         g.fa_tower_v2 = d3d12_flag_enabled(read_local_text("d3d12-fa-tower-v2.txt"));
+        g.fa_tower_v3 = d3d12_flag_enabled(read_local_text("d3d12-fa-tower-v3.txt"));
     }
             #endif
             #ifdef XLLAMA_D3D12_HAS_FA_GQA_VEC
@@ -3323,6 +3331,23 @@ bool init_gpu(Gpu& g) {
             }
         }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_TOWER_V3
+        if (g.flash_attn && g.fa_tower_v3) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pdtv3 = {};
+            pdtv3.pRootSignature = g.root.Get();
+            pdtv3.CS.pShaderBytecode = kGgmlD3d12FlashAttnF16TowerV3Dxil;
+            pdtv3.CS.BytecodeLength = kGgmlD3d12FlashAttnF16TowerV3DxilSize;
+            const HRESULT hrtv3 =
+                g.device->CreateComputePipelineState(&pdtv3, IID_PPV_ARGS(&g.pso_fa_tower_v3));
+            if (FAILED(hrtv3)) {
+                log_output("[xllama] d3d12: FLASH_ATTN tower v3 PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hrtv3) + "\n");
+                g.pso_fa_tower_v3.Reset();
+            } else {
+                g.fa_tower_v3_ready = true;
+            }
+        }
+            #endif
             #ifdef XLLAMA_D3D12_HAS_FA_F32
         if (g.flash_attn) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd32 = {};
@@ -3393,6 +3418,7 @@ bool init_gpu(Gpu& g) {
                " fa_tower48=" + (g.fa_tower48_ready ? "1" : "0") +
                " fa_tower64=" + (g.fa_tower64_ready ? "1" : "0") +
                " fa_tower_v2=" + (g.fa_tower_v2_ready ? "1" : "0") +
+               " fa_tower_v3=" + (g.fa_tower_v3_ready ? "1" : "0") +
                " fa_gqa_vec=" + (g.fa_gqa_vec ? "1" : "0") + "\n");
         #ifdef XLLAMA_D3D12_HAS_KV_OPS
     if (g.kv_ops) {
@@ -4656,6 +4682,8 @@ struct Op {
     bool fa_tower64 = false;
     // Tower v2 (QT=48, float4-LDS rows): wins over tower64/tower48.
     bool fa_tower_v2 = false;
+    // Tower v3 (v2 + one-thread-per-row softmax, 4 barriers/step): wins over v2.
+    bool fa_tower_v3 = false;
     std::uint32_t fa_splits = 0;
     // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
     bool bcast_tok = false;
@@ -5540,6 +5568,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         missing_pso = true;
                         return;
         #endif
+                    } else if (op.fa_tower_v3) {
+                        // Tower v3 dk=64 no-mask PSO (4 barriers/step).
+                        cl->SetPipelineState(g.pso_fa_tower_v3.Get());
                     } else if (op.fa_tower_v2) {
                         // Tower v2 dk=64 no-mask PSO (QT=48, vectorized LDS).
                         cl->SetPipelineState(g.pso_fa_tower_v2.Get());
@@ -5950,7 +5981,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         // on y (QT=32 query rows, KVSTEP=64).
                         cl->Dispatch(static_cast<UINT>((op.sc_e + 31u) / 32u),
                                      static_cast<UINT>(op.sc_t), 1);
-                    } else if (op.fa_tower_v2 || op.fa_tower48) {
+                    } else if (op.fa_tower_v3 || op.fa_tower_v2 || op.fa_tower48) {
                         // Transposed tower48/v2 dispatch: tiles on x, heads
                         // on y (sc_e = N tokens, sc_t = n_head), so the
                         // resident window stays on one head and its K/V
@@ -6225,6 +6256,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             bool fx_pipe = g.gemm_pipe && fx_gemm && fx_cols == 64 && !fx_q4k_tile128 &&
                            (sw_w->type == GGML_TYPE_Q4_K || sw_w->type == GGML_TYPE_Q6_K);
             bool fx_q8super = false;
+            bool fx_tile4x8 = false;
             if (fx) {
                 // F32X: x_stride is bytes. The q4_0 MMV loops 256-element
                 // chunks and indexes their eight 32-weight blocks; the q4_K
@@ -6333,14 +6365,16 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                             log_output("[xllama] d3d12: gemm_q8_0_super dispatch\n");
                         }
                         cl->SetPipelineState(g.pso_gemm_q8super.Get());
-                    } else if (fx_cols == 64 && g.gemm_tile4x8_q80_ready) {
-                        // 4x8 thread-tile Q8_0 (128 threads, float2 LDS).
+                    } else if (fx_cols == 64 && g.gemm_tile4x8_q80_ready &&
+                               (node->ne[1] % 128) == 0) {
+                        // 4x8 thread-tile Q8_0 (64x128 tile, 256 threads).
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, 11, &pso)) {
                             missing_pso = true;
                             return;
                         }
                         cl->SetPipelineState(pso);
+                        fx_tile4x8 = true;
                     } else if (fx_cols == 64 && g.gemm_vec_q80_ready) {
                         // Row-major vectorized-LDS Q8_0 (float2/float4).
                         ID3D12PipelineState* pso = nullptr;
@@ -6419,9 +6453,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 // Q4_0/F16 have no narrow variant: fx_cols is 0 there and
                 // the 64-column tile is the one the PSO expects.
                 const std::int64_t col_tile =
-                    fx_q8super
-                        ? 128
-                        : (fx_gemm ? (fx_cols > 0 ? fx_cols : kD3d12GemmTile) : kD3d12GemmTile);
+                    fx_q8super ? 128
+                               : (fx_tile4x8 ? 128
+                                             : (fx_gemm ? (fx_cols > 0 ? fx_cols : kD3d12GemmTile)
+                                                        : kD3d12GemmTile));
                 // The r128 Q4_K variant covers 128 rows per group; every
                 // other GEMM here keeps the 64-row grid.
                 const std::int64_t row_tile =
@@ -7104,58 +7139,62 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (!add || add->op != GGML_OP_ADD || !add->src[0] || !add->src[1] ||
                 (add->src[0] != mat && add->src[1] != mat))
                 continue;
-            const ggml_tensor* bias = add->src[0] == mat ? add->src[1] : add->src[0];
-            if (!bias || bias->type != GGML_TYPE_F32 || !ggml_is_contiguous(bias) ||
-                bias->ne[0] != mat->ne[0] || bias->ne[1] != 1 || bias->ne[2] != 1 ||
-                bias->ne[3] != 1 || !bias->buffer ||
-                !(ggml_backend_buffer_is_host(bias->buffer) || bias->buffer->buft == &kWeightsBuft))
+            const ggml_tensor* other = add->src[0] == mat ? add->src[1] : add->src[0];
+            if (!other || other->type != GGML_TYPE_F32 || !ggml_is_contiguous(other) ||
+                !other->buffer ||
+                !(ggml_backend_buffer_is_host(other->buffer) ||
+                  other->buffer->buft == &kWeightsBuft))
                 continue;
             if (add->type != GGML_TYPE_F32 || !ggml_is_contiguous(add) ||
                 add->nb[0] != sizeof(float) || add->ne[0] != mat->ne[0] ||
                 add->ne[1] != mat->ne[1] || add->ne[2] != mat->ne[2] || add->ne[3] != mat->ne[3] ||
                 !add->buffer || !is_ours(add->buffer->buft))
                 continue;
-            std::uint32_t flags = 1u;
+            const bool other_bias = other->ne[0] == mat->ne[0] && other->ne[1] == 1 &&
+                                    other->ne[2] == 1 && other->ne[3] == 1;
+            const bool other_resid = other->ne[0] == mat->ne[0] && other->ne[1] == mat->ne[1] &&
+                                     other->ne[2] == mat->ne[2] && other->ne[3] == mat->ne[3];
+            if (!other_bias && !other_resid)
+                continue;
+            std::uint32_t flags = 0;
             const ggml_tensor* out = add;
+            const ggml_tensor* bias = nullptr;
             const ggml_tensor* resid = nullptr;
-            const ggml_tensor* next = sole_consumer(add);
-            if (next && next->op == GGML_OP_ADD && next->src[0] && next->src[1] &&
-                (next->src[0] == add || next->src[1] == add)) {
-                const ggml_tensor* r = next->src[0] == add ? next->src[1] : next->src[0];
-                if (r && r->type == GGML_TYPE_F32 && ggml_is_contiguous(r) &&
-                    r->ne[0] == add->ne[0] && r->ne[1] == add->ne[1] && r->ne[2] == add->ne[2] &&
-                    r->ne[3] == add->ne[3] && r->buffer &&
-                    (ggml_backend_buffer_is_host(r->buffer) || r->buffer->buft == &kWeightsBuft) &&
-                    next->type == GGML_TYPE_F32 && ggml_is_contiguous(next) &&
-                    next->nb[0] == sizeof(float) && next->ne[0] == add->ne[0] &&
-                    next->ne[1] == add->ne[1] && next->ne[2] == add->ne[2] &&
-                    next->ne[3] == add->ne[3] && next->buffer && is_ours(next->buffer->buft)) {
-                    flags |= 2u;
-                    resid = r;
-                    out = next;
-                    gemm_epi_skip.insert(next);
+            if (other_bias) {
+                flags = 1u;
+                bias = other;
+                const ggml_tensor* next = sole_consumer(add);
+                if (next && next->op == GGML_OP_ADD && next->src[0] && next->src[1] &&
+                    (next->src[0] == add || next->src[1] == add)) {
+                    const ggml_tensor* r = next->src[0] == add ? next->src[1] : next->src[0];
+                    if (r && r->type == GGML_TYPE_F32 && ggml_is_contiguous(r) &&
+                        r->ne[0] == add->ne[0] && r->ne[1] == add->ne[1] &&
+                        r->ne[2] == add->ne[2] && r->ne[3] == add->ne[3] && r->buffer &&
+                        (ggml_backend_buffer_is_host(r->buffer) ||
+                         r->buffer->buft == &kWeightsBuft) &&
+                        next->type == GGML_TYPE_F32 && ggml_is_contiguous(next) &&
+                        next->nb[0] == sizeof(float) && next->ne[0] == add->ne[0] &&
+                        next->ne[1] == add->ne[1] && next->ne[2] == add->ne[2] &&
+                        next->ne[3] == add->ne[3] && next->buffer && is_ours(next->buffer->buft)) {
+                        flags |= 2u;
+                        resid = r;
+                        out = next;
+                        gemm_epi_skip.insert(next);
+                    }
                 }
+            } else {
+                flags = 2u;
+                resid = other;
             }
-            if (flags & 2u) {
-                const ggml_tensor* n2 = sole_consumer(out);
-                if (n2 && n2->op == GGML_OP_UNARY && ggml_get_unary_op(n2) == GGML_UNARY_OP_GELU &&
-                    n2->src[0] == out && n2->type == GGML_TYPE_F32 && ggml_is_contiguous(n2) &&
-                    n2->nb[0] == sizeof(float) && n2->ne[0] == out->ne[0] &&
-                    n2->ne[1] == out->ne[1] && n2->ne[2] == out->ne[2] && n2->ne[3] == out->ne[3] &&
-                    n2->buffer && is_ours(n2->buffer->buft)) {
-                    flags |= 4u;
-                    out = n2;
-                    gemm_epi_skip.insert(n2);
-                }
-            } else if (next && next->op == GGML_OP_UNARY &&
-                       ggml_get_unary_op(next) == GGML_UNARY_OP_GELU && next->src[0] == add &&
-                       next->type == GGML_TYPE_F32 && ggml_is_contiguous(next) &&
-                       next->nb[0] == sizeof(float) && next->ne[0] == add->ne[0] &&
-                       next->ne[1] == add->ne[1] && next->ne[2] == add->ne[2] &&
-                       next->ne[3] == add->ne[3] && next->buffer && is_ours(next->buffer->buft)) {
+            const ggml_tensor* n2 = sole_consumer(out);
+            if (n2 && n2->op == GGML_OP_UNARY && ggml_get_unary_op(n2) == GGML_UNARY_OP_GELU &&
+                n2->src[0] == out && n2->type == GGML_TYPE_F32 && ggml_is_contiguous(n2) &&
+                n2->nb[0] == sizeof(float) && n2->ne[0] == out->ne[0] && n2->ne[1] == out->ne[1] &&
+                n2->ne[2] == out->ne[2] && n2->ne[3] == out->ne[3] && n2->buffer &&
+                is_ours(n2->buffer->buft)) {
                 flags |= 4u;
-                out = next;
-                gemm_epi_skip.insert(next);
+                out = n2;
+                gemm_epi_skip.insert(n2);
             }
             gemm_epi.emplace(mat, GemmEpi{out, bias, resid, flags});
             gemm_epi_skip.insert(add);
@@ -7883,19 +7922,24 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             // knob/PSO and wins over tower32 (precedence tower48 >
             // tower > generic); tower32 stays selected only when
             // tower48 did not claim the op.
-            o.fa_tower_v2 = g.fa_tower_v2 && g.fa_tower_v2_ready && k->type == GGML_TYPE_F16 &&
+            o.fa_tower_v3 = g.fa_tower_v3 && g.fa_tower_v3_ready && k->type == GGML_TYPE_F16 &&
                             v->type == GGML_TYPE_F16 && q->ne[0] == 64 && mask == nullptr &&
                             q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
-            o.fa_tower64 = !o.fa_tower_v2 && g.fa_tower64 && g.fa_tower64_ready &&
+            o.fa_tower_v2 = !o.fa_tower_v3 && g.fa_tower_v2 && g.fa_tower_v2_ready &&
+                            k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
+                            q->ne[0] == 64 && mask == nullptr && q->ne[2] == k->ne[2] &&
+                            !o.fa_split && !o.fa_gqa;
+            o.fa_tower64 = !o.fa_tower_v3 && !o.fa_tower_v2 && g.fa_tower64 && g.fa_tower64_ready &&
                            k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 && q->ne[0] == 64 &&
                            mask == nullptr && q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
-            o.fa_tower48 = !o.fa_tower_v2 && !o.fa_tower64 && g.fa_tower48 && g.fa_tower48_ready &&
-                           k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 && q->ne[0] == 64 &&
-                           mask == nullptr && q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
-            o.fa_tower = !o.fa_tower_v2 && !o.fa_tower48 && !o.fa_tower64 && g.fa_tower &&
-                         g.fa_tower_ready && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
-                         q->ne[0] == 64 && mask == nullptr && q->ne[2] == k->ne[2] && !o.fa_split &&
-                         !o.fa_gqa;
+            o.fa_tower48 = !o.fa_tower_v3 && !o.fa_tower_v2 && !o.fa_tower64 && g.fa_tower48 &&
+                           g.fa_tower48_ready && k->type == GGML_TYPE_F16 &&
+                           v->type == GGML_TYPE_F16 && q->ne[0] == 64 && mask == nullptr &&
+                           q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
+            o.fa_tower = !o.fa_tower_v3 && !o.fa_tower_v2 && !o.fa_tower48 && !o.fa_tower64 &&
+                         g.fa_tower && g.fa_tower_ready && k->type == GGML_TYPE_F16 &&
+                         v->type == GGML_TYPE_F16 && q->ne[0] == 64 && mask == nullptr &&
+                         q->ne[2] == k->ne[2] && !o.fa_split && !o.fa_gqa;
             // No CPU pack: submit_ops binds Q/K/V/mask as their tensor VAs.
             // The ROPE/SET_ROWS writes in this command list are ordered by the
             // UAV barrier before the FA dispatch.
@@ -8590,7 +8634,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (epi != gemm_epi.end()) {
                 o.epi_out = epi->second.out;
                 o.epi_flags = epi->second.flags;
-                o.epi_bias_va = tensor_va(epi->second.bias);
+                if (epi->second.bias)
+                    o.epi_bias_va = tensor_va(epi->second.bias);
                 if (epi->second.resid)
                     o.epi_resid_va = tensor_va(epi->second.resid);
                 o.hazard_read0 = epi->second.bias;

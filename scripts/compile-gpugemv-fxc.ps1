@@ -254,8 +254,9 @@ function Write-DxilCounts {
         $top = ($ops.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 14 |
             ForEach-Object { "$($_.Key)=$($_.Value)" }) -join " "
         Write-Host ("DXIL-OPS {0} {1}" -f $Name, $top)
-        if ($Name -eq "gemm_q8_0_vec2") {
-            $allLines | Select-Object -First 30 | ForEach-Object { Write-Host ("DXIL-HEAD {0}" -f $_) }
+        if ($Name -eq "gemm_q8_0_vec2" -or $Name -eq "gemm_q8_0_fast") {
+            $allLines | Where-Object { $_ -match '(?i)\b(ld_structured|ld_raw|store_structured|lds)' } |
+                Select-Object -First 12 | ForEach-Object { Write-Host ("DXIL-LD {0} {1}" -f $Name, $_) }
         }
     }
     catch {
@@ -714,6 +715,17 @@ catch {
     Write-Host "WARNING: fxc refused flash_attn_f16_tower_v2 (cs_5_1); skipping tower v2 header"
     $towerV2Out = Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower_v2_dxil.h"
     if (Test-Path $towerV2Out) { Remove-Item -Force $towerV2Out }
+}
+try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16_tower_v3.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower_v3_dxil.h") `
+        -Source "shaders/ggml_d3d12_flash_attn_f16_tower_v3.hlsl" `
+        -Symbol "kGgmlD3d12FlashAttnF16TowerV3Dxil" -FastMath -Dump "flash_attn_f16_tower_v3"
+}
+catch {
+    Write-Host "WARNING: fxc refused flash_attn_f16_tower_v3 (cs_5_1); skipping tower v3 header"
+    $towerV3Out = Join-Path $Generated "ggml_d3d12_flash_attn_f16_tower_v3_dxil.h"
+    if (Test-Path $towerV3Out) { Remove-Item -Force $towerV3Out }
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_flash_attn_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_flash_attn_f16_d128_dxil.h") `
