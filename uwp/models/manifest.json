@@ -7,6 +7,13 @@
       "display": "VisionPsy2 490M Q4_K_M (GGUF \u00b7 D3D12)",
       "status": "validated",
       "kind": "gguf",
+      "reasoning_control": true,
+      "reasoning": {
+        "default": "off",
+        "levels": ["off", "low", "medium", "high"],
+        "switch": true,
+        "budget_capable": true
+      },
       "gpu_layers": 99,
       "n_ctx": 4096,
       "mmproj": "mmproj/VisionPsy2-490M-q8.gguf",

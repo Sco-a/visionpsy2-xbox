@@ -23,6 +23,10 @@ param(
     [string]$Configuration  = "Release",
     [string]$Platform       = "x64",
     [switch]$ForceNewCert   = $false,
+    [switch]$SkipRestore    = $false,
+    # CI restores ggml-uwp.lib/llama-common-uwp.lib from actions/cache keyed
+    # on their sources; skip the explicit pre-build then.
+    [switch]$SkipPrebuild   = $false,
     # llama.cpp is the only backend in this fork. 'llamacpp'/'unified' require
     # the submodule + scripts/apply-llama-patches.sh.
     [ValidateSet("llamacpp", "unified")]
@@ -139,8 +143,10 @@ if ($CrtRedistDir) {
 # ---------------------------------------------------------------------------
 # NuGet restore (packages.config in uwp\ → restores to uwp\packages\)
 # ---------------------------------------------------------------------------
-Write-Host "Restoring NuGet packages ..."
-nuget restore $SlnPath
+if (-not $SkipRestore) {
+    Write-Host "Restoring NuGet packages ..."
+    nuget restore $SlnPath
+}
 
 # ---------------------------------------------------------------------------
 # Version stamping. Major.Minor.Build (the semantic version) stays the source of
@@ -170,23 +176,13 @@ if ($StoreSku) {
 }
 
 # Native fxc: Wine's fxc miscompiles the optimized DXBC bytecode.
-# CI restores shaders/generated from the shader-hash cache and sets
-# XLLAMA_DXIL_CACHED=1; fxc is then skipped. A missing probe file forces a
-# regeneration, so a partial cache cannot ship without DXBC.
-$GeneratedDir = Join-Path $RepoRoot "shaders\generated"
-$expectedHeaders = Select-String -Path (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1") `
-    -Pattern '\$Generated "([^"]+)"' -AllMatches | ForEach-Object {
-    $_.Matches | ForEach-Object { $_.Groups[1].Value } }
-$missingHeaders = @($expectedHeaders | Where-Object {
-    -not (Test-Path (Join-Path $GeneratedDir $_)) })
-if ($env:XLLAMA_DXIL_CACHED -eq "1" -and $missingHeaders.Count -eq 0) {
-    Write-Host "Using cached D3D12 shader headers (XLLAMA_DXIL_CACHED=1)"
-} else {
-    if ($missingHeaders.Count -gt 0) {
-        Write-Host "Missing DXIL headers ($($missingHeaders -join ', ')); regenerating"
-    }
-    & (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1")
-}
+# compile-gpugemv-fxc.ps1 is incremental: shaders/generated/.dxil-manifest.json
+# records a SHA-256 fingerprint per header and diagnostic dump (source, .hlsli
+# includes, flags, fxc), so a restored cache only recompiles changed or missing
+# outputs. Calling it unconditionally replaces the old regex scrape of the
+# script, which matched `$Generated "${Type}..."` templates as literal file
+# names and forced a full 30-50 min regeneration even on a cache hit.
+& (Join-Path $RepoRoot "scripts\compile-gpugemv-fxc.ps1")
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +196,9 @@ $MsBuildArgs = @(
     "/p:PackageCertificateKeyFile=$PfxPath",
     "/p:PackageCertificatePassword=$CertPwd",
     "/p:PackageCertificateThumbprint=$($cert.Thumbprint)",
+    # The static libs were pre-built above (or restored from the CI cache):
+    # do not rebuild the ProjectReferences, only resolve their output paths.
+    "/p:BuildProjectReferences=false",
     "/m",
     "/nologo"
 )
@@ -226,25 +225,44 @@ if ($StoreSku) {
 }
 Write-Host "Backend: $Backend (links the static ggml/llama lib)"
 $MsBuildArgs += "/p:XllamaBackend=$Backend"
-# Pre-build the static ggml/llama lib explicitly: the solution maps it
-# ActiveCfg-only (no Build.0 — the ORT variants must not compile it, the
+# Pre-build the static ggml/llama libs explicitly: the solution maps them
+# ActiveCfg-only (no Build.0 — the ORT variants must not compile them, the
 # submodule may be absent there), so the solution build resolves the
-# ProjectReference path but does not build the lib itself (LNK1181).
-$GgmlProj = Join-Path $RepoRoot "uwp/ggml-uwp.vcxproj"
-Write-Host "Pre-building ggml-uwp.vcxproj ($Configuration|$Platform) ..."
-& $MsBuild $GgmlProj "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/m" "/nologo" @CacheArgs
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "ggml-uwp build failed ($LASTEXITCODE)"
-    exit $LASTEXITCODE
-}
-# Same mapping for the static llama-common lib (common/chat for tool
-# proposals, ADR 0004): ActiveCfg-only in the solution, so build it here.
-$CommonProj = Join-Path $RepoRoot "uwp/llama-common-uwp.vcxproj"
-Write-Host "Pre-building llama-common-uwp.vcxproj ($Configuration|$Platform) ..."
-& $MsBuild $CommonProj "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/m" "/nologo" @CacheArgs
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "llama-common-uwp build failed ($LASTEXITCODE)"
-    exit $LASTEXITCODE
+# ProjectReference path but does not build the libs itself (LNK1181).
+# The two libraries are independent, so run both MSBuild invocations at the
+# same time (each has its own IntDir/OutDir and generated file).
+if ($SkipPrebuild) {
+    Write-Host "Skipping pre-build of ggml-uwp / llama-common-uwp (cache hit)."
+} else {
+    $libs = @(
+        @{ Label = "ggml-uwp"; Project = (Join-Path $RepoRoot "uwp/ggml-uwp.vcxproj") },
+        @{ Label = "llama-common-uwp"; Project = (Join-Path $RepoRoot "uwp/llama-common-uwp.vcxproj") }
+    )
+    $procs = @()
+    foreach ($lib in $libs) {
+        Write-Host "Pre-building $($lib.Label).vcxproj ($Configuration|$Platform) ..."
+        $argList = @(
+            "`"$($lib.Project)`"",
+            "/p:Configuration=$Configuration",
+            "/p:Platform=$Platform",
+            "/m",
+            "/nologo"
+        )
+        foreach ($a in $CacheArgs) {
+            if ($a -match '\s') { $argList += "`"$a`"" } else { $argList += $a }
+        }
+        $procs += Start-Process -FilePath $MsBuild -ArgumentList $argList -PassThru -NoNewWindow
+    }
+    foreach ($proc in $procs) {
+        $proc.WaitForExit()
+    }
+    for ($i = 0; $i -lt $procs.Count; $i++) {
+        if ($procs[$i].ExitCode -ne 0) {
+            $label = $libs[$i].Label
+            Write-Error "$label build failed ($($procs[$i].ExitCode))"
+            exit $procs[$i].ExitCode
+        }
+    }
 }
 
 

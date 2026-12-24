@@ -145,7 +145,7 @@ python3 -m unittest tests/test_validate_benchmark.py tests/test_benchmark_sideca
 python3 -m unittest tests/test_check_sanitizer_build.py
 ```
 
-The numerical comparator tests need numpy, which CI installs for them:
+The numerical comparator tests need numpy and pyyaml (the CPU-smoke fixture imports gguf-py), which CI installs for them:
 
 ```bash
 python3 -m unittest tests/test_cpu_smoke.py tests/test_compare_logits.py tests/test_compare_tensors.py \

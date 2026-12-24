@@ -84,6 +84,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_get_rows_q6_k.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_get_rows_q4_k.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_get_rows_q4_k_dxil.h" \
 	"shaders/ggml_d3d12_get_rows_q4_k.hlsl" "kGgmlD3d12GetRowsQ4KDxil"
+compile_one "$ROOT/shaders/ggml_d3d12_get_rows_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_get_rows_f32_dxil.h" \
+	"shaders/ggml_d3d12_get_rows_f32.hlsl" "kGgmlD3d12GetRowsF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_add_bias_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_add_bias_f32_dxil.h" \
 	"shaders/ggml_d3d12_add_bias_f32.hlsl" "kGgmlD3d12AddBiasF32Dxil"
@@ -129,6 +132,17 @@ compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v2_f32_dxil.h" \
 	"shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" "kGgmlD3d12GdnPrefillV2F32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v3_f32_dxil.h" \
+	"shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" "kGgmlD3d12GdnPrefillV3F32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v4_f32_dxil.h" \
+	"shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl -D GDN_SPLIT_J=0" "kGgmlD3d12GdnPrefillV4F32Dxil" \
+	/D "GDN_SPLIT_J=0"
+compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v4_split_f32_dxil.h" \
+	"shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl -D GDN_SPLIT_J=1" "kGgmlD3d12GdnPrefillV4SplitF32Dxil" \
+	/D "GDN_SPLIT_J=1"
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k.hlsl" "kGgmlD3d12GemmQ4KDxil"
@@ -150,6 +164,21 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" "kGgmlD3d12GemmQ4KF32xDxil"
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q4_k_f32x_pipe.hlsl" "kGgmlD3d12GemmQ4KF32xPipeDxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h"
+	echo "WARNING: fxc refused gemm_q4_k_f32x_pipe (cs_5_1); skipping pipe header" >&2
+fi
+for vec in 2 4; do
+	if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_vec.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_vec${vec}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q4_k_f32x_vec.hlsl -D GEMM_VEC=${vec}" \
+		"kGgmlD3d12GemmQ4KF32xVec${vec}Dxil" /D "GEMM_VEC=${vec}"; then
+		rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_vec${vec}_dxil.h"
+		echo "WARNING: fxc refused gemm_q4_k_f32x_vec${vec} (cs_5_1); skipping vector header" >&2
+	fi
+done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_r128_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl -D ROWS_TILE=128" \
@@ -166,6 +195,40 @@ done
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q6_k_f32x.hlsl" "kGgmlD3d12GemmQ6KF32xDxil"
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_v2.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q4_k_f32x_v2.hlsl" "kGgmlD3d12GemmQ4KF32xV2Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h"
+	echo "WARNING: fxc refused gemm_q4_k_f32x_v2 (cs_5_1); skipping q4k v2 header" >&2
+fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_v2.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_v2_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q6_k_f32x_v2.hlsl" "kGgmlD3d12GemmQ6KF32xV2Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_v2_dxil.h"
+	echo "WARNING: fxc refused gemm_q6_k_f32x_v2 (cs_5_1); skipping q6k v2 header" >&2
+fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q6_k_f32x_pipe.hlsl" "kGgmlD3d12GemmQ6KF32xPipeDxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_pipe_dxil.h"
+	echo "WARNING: fxc refused gemm_q6_k_f32x_pipe (cs_5_1); skipping pipe header" >&2
+fi
+for vec in 2 4; do
+	if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_vec${vec}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl -D GEMM_VEC=${vec}" \
+		"kGgmlD3d12GemmQ6KF32xVec${vec}Dxil" /D "GEMM_VEC=${vec}"; then
+		rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_vec${vec}_dxil.h"
+		echo "WARNING: fxc refused gemm_q6_k_f32x_vec${vec} (cs_5_1); skipping vector header" >&2
+	fi
+done
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_vec2_a4_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl -D GEMM_VEC=2 -D Q6K_ALIGNED=1" \
+	"kGgmlD3d12GemmQ6KF32xVec2A4Dxil" /D "GEMM_VEC=2" /D "Q6K_ALIGNED=1"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_vec2_a4_dxil.h"
+	echo "WARNING: fxc refused gemm_q6_k_f32x_vec2_a4 (cs_5_1); skipping aligned header" >&2
+fi
 for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_n${cols}_dxil.h" \
@@ -192,6 +255,27 @@ compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_fast_dxil.h" \
 	"shaders/ggml_d3d12_gemm_q8_0_fast.hlsl" "kGgmlD3d12GemmQ80FastDxil"
+for vec in 2 4; do
+	if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_vec.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_vec${vec}_dxil.h" \
+		"shaders/ggml_d3d12_gemm_q8_0_vec.hlsl -D GEMM_VEC=${vec}" \
+		"kGgmlD3d12GemmQ80Vec${vec}Dxil" /D "GEMM_VEC=${vec}"; then
+		rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_vec${vec}_dxil.h"
+		echo "WARNING: fxc refused gemm_q8_0_vec${vec} (cs_5_1); skipping vector header" >&2
+	fi
+done
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_vec4x8.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_vec4x8_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q8_0_vec4x8.hlsl" "kGgmlD3d12GemmQ80Vec4x8Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_vec4x8_dxil.h"
+	echo "WARNING: fxc refused gemm_q8_0_vec4x8 (cs_5_1); skipping 4x8 header" >&2
+fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_super.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_super_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q8_0_super.hlsl" "kGgmlD3d12GemmQ8SuperDxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_super_dxil.h"
+	echo "WARNING: fxc refused gemm_q8_0_super (cs_5_1); skipping supertile header" >&2
+fi
 for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q8_0_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q8_0_f32x_n${cols}_dxil.h" \
@@ -215,7 +299,7 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16packed.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_f16packed_dxil.h"
 	echo "WARNING: fxc refused gemm_f16packed (cs_5_1); skipping gemm_f16packed header" >&2
 fi
-# Same skip-if-refused treatment for the H36 register-fragment sibling
+# Same skip-if-refused treatment for the register-fragment sibling
 # (elem 29): a refusal is a finding, not a build failure.
 if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16reg.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16reg_dxil.h" \
@@ -223,7 +307,7 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16reg.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_f16reg_dxil.h"
 	echo "WARNING: fxc refused gemm_f16reg (cs_5_1); skipping gemm_f16reg header" >&2
 fi
-# Same skip-if-refused treatment for the H65 geometry-2 sibling (elem 31):
+# Same skip-if-refused treatment for the geometry-2 sibling (elem 31):
 # refill W once per 64x128 supertile and reuse it across both column tiles.
 if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16lds2.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16lds2_dxil.h" \
@@ -237,6 +321,27 @@ compile_one "$ROOT/shaders/ggml_d3d12_layernorm_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gelu_f32_dxil.h" \
 	"shaders/ggml_d3d12_gelu_f32.hlsl" "kGgmlD3d12GeluF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gelu_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_gelu_f32_vec4.hlsl" "kGgmlD3d12GeluF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_add_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_add_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_add_f32_vec4.hlsl" "kGgmlD3d12AddF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_mul_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_mul_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_mul_f32_vec4.hlsl" "kGgmlD3d12MulF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_silu_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_silu_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_silu_f32_vec4.hlsl" "kGgmlD3d12SiluF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_swiglu_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_swiglu_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_swiglu_f32_vec4.hlsl" "kGgmlD3d12SwigluF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_rmsnorm_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_rmsnorm_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_rmsnorm_f32_vec4.hlsl" "kGgmlD3d12RmsNormF32Vec4Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_scale_f32_vec4.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_scale_f32_vec4_dxil.h" \
+	"shaders/ggml_d3d12_scale_f32_vec4.hlsl" "kGgmlD3d12ScaleF32Vec4Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_gelu_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gelu_quick_f32_dxil.h" \
 	"shaders/ggml_d3d12_gelu_f32.hlsl -D GELU_QUICK=1" \
@@ -261,6 +366,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_mul_broadcast_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_copy_strided3d_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_copy_strided3d_f32_dxil.h" \
 	"shaders/ggml_d3d12_copy_strided3d_f32.hlsl" "kGgmlD3d12CopyStrided3dF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_copy_strided4d_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_copy_strided4d_f32_dxil.h" \
+	"shaders/ggml_d3d12_copy_strided4d_f32.hlsl" "kGgmlD3d12CopyStrided4dF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_cpy_f32_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_cpy_f32_f16_dxil.h" \
 	"shaders/ggml_d3d12_cpy_f32_f16.hlsl" "kGgmlD3d12CpyF32F16Dxil"
@@ -279,8 +387,16 @@ compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_d256.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_dxil.h" \
 	"shaders/ggml_d3d12_flash_attn_f16_tower.hlsl" "kGgmlD3d12FlashAttnF16TowerDxil"
-# QT=48 tower variant: a refusal is a finding (H48 passo 0), not a build
-# failure, so skip only this header (the host's __has_include guard then
+# QT=64 tower variant (KVSTEP=64, K/V F16 in LDS): a cs_5_1 refusal skips
+# only this header; the host __has_include guard leaves fa_tower64_ready false.
+if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower64.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower64_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16_tower64.hlsl" "kGgmlD3d12FlashAttnF16Tower64Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower64_dxil.h"
+	echo "WARNING: fxc refused flash_attn_f16_tower64 (cs_5_1); skipping tower64 header" >&2
+fi
+# QT=48 tower variant: a refusal is not a build failure, so skip only
+# this header (the host's __has_include guard then
 # leaves fa_tower48_ready false; gemm_f16packed precedent). compile_one
 # runs under `if !`, which disables errexit inside it, so a refused
 # compile may still emit a partial header: remove it explicitly.
@@ -289,6 +405,18 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower48.hlsl" \
 	"shaders/ggml_d3d12_flash_attn_f16_tower48.hlsl" "kGgmlD3d12FlashAttnF16Tower48Dxil"; then
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower48_dxil.h"
 	echo "WARNING: fxc refused flash_attn_f16_tower48 (cs_5_1); skipping tower48 header" >&2
+fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower_v2.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_v2_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16_tower_v2.hlsl" "kGgmlD3d12FlashAttnF16TowerV2Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_v2_dxil.h"
+	echo "WARNING: fxc refused flash_attn_f16_tower_v2 (cs_5_1); skipping tower v2 header" >&2
+fi
+if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower_v3.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_v3_dxil.h" \
+	"shaders/ggml_d3d12_flash_attn_f16_tower_v3.hlsl" "kGgmlD3d12FlashAttnF16TowerV3Dxil"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower_v3_dxil.h"
+	echo "WARNING: fxc refused flash_attn_f16_tower_v3 (cs_5_1); skipping tower v3 header" >&2
 fi
 compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_splitk.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_splitk_dxil.h" \
@@ -325,6 +453,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_f16.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_f16_dxil.h" \
 	"shaders/ggml_d3d12_set_rows_f32_f16.hlsl" "kGgmlD3d12SetRowsF32F16Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_f32_dxil.h" \
+	"shaders/ggml_d3d12_set_rows_f32_f32.hlsl" "kGgmlD3d12SetRowsF32F32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_set_rows_f32_q8_0_dxil.h" \
 	"shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" "kGgmlD3d12SetRowsF32Q80Dxil"
@@ -339,6 +470,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_copy_strided_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_shortconv_fused_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_shortconv_fused_f32_dxil.h" \
 	"shaders/ggml_d3d12_shortconv_fused_f32.hlsl" "kGgmlD3d12ShortconvFusedF32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_shortconv_fused_v2_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_shortconv_fused_v2_f32_dxil.h" \
+	"shaders/ggml_d3d12_shortconv_fused_v2_f32.hlsl" "kGgmlD3d12ShortconvFusedV2F32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_shortconv_state_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_shortconv_state_f32_dxil.h" \
 	"shaders/ggml_d3d12_shortconv_state_f32.hlsl" "kGgmlD3d12ShortconvStateF32Dxil"
@@ -358,8 +492,8 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_half2_probe.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_half2_probe_f16_dxil.h"
 	echo "WARNING: fxc refused half2 probe MODE=1 (cs_5_1); skipping probe_f16 header" >&2
 fi
-# H60 decisive experiment (elem 30, H56 sec.5.1): three arms of the dressed
-# 4x4 half2 core - MODE=0 register frags, MODE=1 groupshared half2 frags,
+# half2 ldsprobe (elem 30): three arms of the dressed 4x4 half2 core -
+# MODE=0 register frags, MODE=1 groupshared half2 frags,
 # MODE=2 groupshared uint frags unpacked on read. Skip-on-refusal per arm,
 # like probe MODE=1 above (compile_one under `if !` disables errexit inside
 # it, so a refused compile may emit a partial header: remove it explicitly).

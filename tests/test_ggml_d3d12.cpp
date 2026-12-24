@@ -6,9 +6,11 @@
 #include "xllama/d3d12_quant_cache.h"
 #include "xllama/ggml_d3d12.h"
 
+#include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
+#include "llama-arch.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -225,7 +227,7 @@ TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
     CHECK_FALSE(d3d12_default_q4k_f32x(true, 0));     // query failed
 }
 
-TEST_CASE("ggml_d3d12: Q4_K 128-row GEMM tile follows the H47 wave predicate") {
+TEST_CASE("ggml_d3d12: Q4_K 128-row GEMM tile follows the wave predicate") {
     // ncols=304 is 5 column tiles: the variant needs ceil(N/128) >= 15.
     CHECK(d3d12_gemm_q4k_tile128(2048, 304));       // LM gate/up, z: 16*5 = 80 groups
     CHECK(d3d12_gemm_q4k_tile128(4096, 304));       // LM attn QG: 160 groups
@@ -470,7 +472,7 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     t.ne10 = 0; // no rows to gather: a no-op the backend still owns
     CHECK(d3d12_get_rows_supported(t));
     t = d;
-    t.src0_type = GGML_TYPE_Q4_K; // VisionPsy2 tied token_embd (H30); d has K=2048
+    t.src0_type = GGML_TYPE_Q4_K; // VisionPsy2 tied token_embd; d has K=2048
     CHECK(d3d12_get_rows_supported(t));
     t.src0_in_weight_buffer = false; // the Q4_K kernel reads only D3D12_Weights
     CHECK_FALSE(d3d12_get_rows_supported(t));
@@ -1376,7 +1378,60 @@ TEST_CASE("ggml: patch embed front-end via backend sched on CPU (0013 graph prob
     ggml_free(ctx);
 }
 
-// --- Per-request knob refresh helpers (H59 section 3.1 slice 1) ---
+// Production-shaped shortconv allocation: the SSM_CONV output must not reuse
+// the qkv_mixed or gathered-state storage while the fused prescan reads them.
+// ggml_set_output is the builder-side guard used by patch 0018.
+TEST_CASE("ggml: shortconv output pinning prevents allocator reuse") {
+    constexpr std::int64_t C = 4, rows = 12, lines = 4;
+    ggml_init_params ip = {};
+    ip.mem_size = 128 * ggml_tensor_overhead() + ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx = ggml_init(ip);
+    REQUIRE(ctx != nullptr);
+
+    ggml_tensor* cache = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, rows, lines);
+    ggml_tensor* ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+    ggml_tensor* states = ggml_reshape_2d(ctx, cache, rows, lines);
+    ggml_tensor* gathered = ggml_get_rows(ctx, states, ids);
+    ggml_tensor* output_states = ggml_view_2d(ctx, gathered, rows, 1, gathered->nb[1], 0);
+    ggml_tensor* conv_states = ggml_reshape_3d(ctx, output_states, 3, C, 1);
+    ggml_tensor* x1 = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, C, 1, 1);
+    ggml_tensor* x2 = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, C, 1, 1);
+    ggml_tensor* qkv = ggml_add(ctx, x1, x2);
+    ggml_tensor* bx = ggml_transpose(ctx, qkv);
+    ggml_tensor* concat = ggml_concat(ctx, conv_states, bx, 0);
+    ggml_tensor* last =
+        ggml_view_3d(ctx, concat, 3, C, 1, concat->nb[1], concat->nb[2], 3 * sizeof(float));
+    ggml_tensor* cpy_dst = ggml_view_2d(ctx, cache, rows, 1, cache->nb[1], 0);
+    ggml_tensor* kernel = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4, C);
+
+    ggml_cgraph* graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, output_states);
+    ggml_build_forward_expand(graph, ggml_cpy(ctx, last, cpy_dst));
+    ggml_tensor* y = ggml_ssm_conv(ctx, concat, kernel);
+    ggml_build_forward_expand(graph, y);
+    ggml_set_output(qkv);
+    ggml_set_output(output_states);
+
+    ggml_gallocr_t galloc = ggml_gallocr_new(ggml_backend_cpu_buffer_type());
+    REQUIRE(galloc != nullptr);
+    REQUIRE(ggml_gallocr_alloc_graph(galloc, graph));
+
+    const auto overlaps = [](const ggml_tensor* a, const ggml_tensor* b) {
+        if (!a->data || !b->data)
+            return true;
+        const auto abeg = reinterpret_cast<std::uintptr_t>(a->data);
+        const auto bbeg = reinterpret_cast<std::uintptr_t>(b->data);
+        return abeg < bbeg + ggml_nbytes(b) && bbeg < abeg + ggml_nbytes(a);
+    };
+    CHECK_FALSE(overlaps(y, qkv));
+    CHECK_FALSE(overlaps(y, gathered));
+
+    ggml_gallocr_free(galloc);
+    ggml_free(ctx);
+}
+
+// --- Per-request knob refresh helpers ---
 // Strict parse: exact trimmed "0"/"1" or a whole in-range integer applies;
 // absent/empty applies the init default; anything else is a discard
 // (nullopt = caller keeps the current backend value).

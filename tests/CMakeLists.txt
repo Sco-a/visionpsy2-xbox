@@ -85,6 +85,7 @@ target_link_libraries(xllama-tests PRIVATE xllama doctest::doctest)
 # Shared test infra: the vendored nlohmann/json (API/sampling tests parse JSON)
 # and the compile defs below (golden logits, chat templates, patches, catalogue).
 target_include_directories(xllama-tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/vendor)
 target_compile_definitions(xllama-tests PRIVATE
     PARITY_GOLDEN_BIN="${CMAKE_CURRENT_SOURCE_DIR}/golden/logits-smol-short.bin"

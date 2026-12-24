@@ -20,7 +20,25 @@ TEST_CASE("qwen3 detection excludes non-Qwen3 ids") {
     CHECK(model_is_qwen3("Qwen3.5-0.8B-Q4_K_M.gguf"));
     CHECK_FALSE(model_is_qwen3("llama32-3b"));
     CHECK_FALSE(model_is_qwen3("gemma3-270m"));
-    CHECK_FALSE(model_is_qwen3("visionpsy2-490m"));
+    CHECK_FALSE(model_is_qwen3("some-model"));
+}
+
+TEST_CASE("VisionPsy2-490M uses the Qwen3.5 hybrid detection") {
+    CHECK(model_is_visionpsy2("visionpsy2-490m"));
+    CHECK(model_is_visionpsy2("VisionPsy2-490M-q4_k_m-imat.gguf"));
+    CHECK(model_is_visionpsy2("/models/VisionPsy2-490M-q4_k_m-imat.gguf"));
+    CHECK_FALSE(model_is_visionpsy2("qwen35-0.8b"));
+    CHECK(model_is_qwen3("visionpsy2-490m"));
+    CHECK(model_is_qwen3("VisionPsy2-490M-q4_k_m-imat.gguf"));
+    CHECK(model_is_qwen35("visionpsy2-490m"));
+    CHECK(model_is_qwen35("VisionPsy2-490M-q4_k_m-imat.gguf"));
+    CHECK_FALSE(model_is_thinking("visionpsy2-490m"));
+    const ChatFormat off = chat_format_for("visionpsy2-490m");
+    CHECK(off.kind == ChatFormatKind::ChatML);
+    CHECK_FALSE(off.gen_suffix.empty());
+    const ChatFormat on = chat_format_for("visionpsy2-490m", true);
+    CHECK(on.reasoning_opened);
+    CHECK(on.reasoning_prefill() == "<think>");
 }
 
 TEST_CASE("qwen no-think generation suffix") {
@@ -29,12 +47,14 @@ TEST_CASE("qwen no-think generation suffix") {
     CHECK(suffix.find("qwen35") == std::string::npos);
     CHECK(suffix.find('\n') != std::string::npos);
     CHECK(qwen_no_think_gen_suffix("llama32-3b").empty());
-    // Plain ChatML models get no empty <think> prefill.
-    CHECK(qwen_no_think_gen_suffix("visionpsy2-490m").empty());
+    // Qwen3.5 and VisionPsy2 get the empty <think> no-think prefill.
+    CHECK(qwen_no_think_gen_suffix("visionpsy2-490m") ==
+          std::string("<think>") + "\n\n" + "</think>" + "\n\n");
+    CHECK(qwen_no_think_gen_suffix("some-model").empty());
 }
 
 TEST_CASE("ChatML fallback gets no think suffix") {
-    const auto fmt = chat_format_for("visionpsy2-490m");
+    const auto fmt = chat_format_for("some-model");
     CHECK(fmt.kind == ChatFormatKind::ChatML);
     CHECK(fmt.gen_suffix.empty());
     CHECK(fmt.stop_sequences.size() == 1);
@@ -65,7 +85,7 @@ TEST_CASE("thinking model detection and postprocess") {
     // Truncated mid-thought: no answer left.
     CHECK(fmt.postprocess_output(std::string("<think>") + " still going").empty());
     // Non-thinking ChatML still only strips empty think blocks.
-    const auto plain = chat_format_for("visionpsy2-490m");
+    const auto plain = chat_format_for("some-model");
     CHECK_FALSE(plain.strip_thinking_content);
     CHECK(plain.postprocess_output(raw).find("<think>") != std::string::npos);
 }
@@ -219,7 +239,7 @@ TEST_CASE("chat format selection") {
     CHECK(qwen.kind == ChatFormatKind::ChatML);
     CHECK_FALSE(qwen.gen_suffix.empty()); // Qwen no-think prefill
 
-    CHECK(chat_format_for("visionpsy2-490m").gen_suffix.empty());
+    CHECK_FALSE(chat_format_for("visionpsy2-490m").gen_suffix.empty());
     CHECK(chat_format_for("llama32-3b").gen_suffix.empty());
     CHECK(chat_format_for("phi35-mini").gen_suffix.empty());
     CHECK(chat_format_for("granite40-h-tiny").gen_suffix.empty());
@@ -298,7 +318,7 @@ TEST_CASE("chat format stop sequences") {
 }
 
 TEST_CASE("chatml render is byte-exact with the legacy hand-built prompt") {
-    const ChatFormat f = chat_format_for("visionpsy2-490m");
+    const ChatFormat f = chat_format_for("some-model");
     const std::string sys = "You are helpful.";
     const std::vector<ChatTurn> hist = {{"hi", "hello there"}};
     const std::string final_user = "how are you?";
@@ -387,7 +407,7 @@ TEST_CASE("gemma 3 keeps its template when gemma 4 is selected by id") {
 }
 
 TEST_CASE("render_delta for chatml, gemma, llama3, phi3 and prev_ended_with_stop") {
-    const ChatFormat cm = chat_format_for("visionpsy2-490m");
+    const ChatFormat cm = chat_format_for("some-model");
     CHECK(cm.render_delta("q", /*stop=*/true) ==
           "\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n");
     CHECK(cm.render_delta("q", /*stop=*/false) ==
@@ -483,7 +503,7 @@ static void check_kv_reuse_invariant(const ChatFormat& f) {
 }
 
 TEST_CASE("kv-reuse invariant holds for chatml, gemma, llama3, phi3, and granite") {
-    check_kv_reuse_invariant(chat_format_for("visionpsy2-490m"));
+    check_kv_reuse_invariant(chat_format_for("some-model"));
     check_kv_reuse_invariant(chat_format_for("gemma3-270m"));
     check_kv_reuse_invariant(chat_format_for("gemma4-e2b"));
     check_kv_reuse_invariant(chat_format_for("llama32-3b"));
@@ -615,7 +635,7 @@ TEST_CASE("smollm3 detection and existing chat formats") {
     }
     CHECK_FALSE(model_is_smollm3("smol-lm2"));
     CHECK_FALSE(model_is_smollm3("some-model"));
-    const ChatFormat plain = chat_format_for("visionpsy2-490m");
+    const ChatFormat plain = chat_format_for("some-model");
     CHECK(plain.kind == ChatFormatKind::ChatML);
     CHECK(plain.gen_suffix.empty());
     CHECK_FALSE(plain.strip_thinking_content);

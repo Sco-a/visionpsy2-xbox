@@ -123,6 +123,7 @@
         $(ProjectDir)..\llama.cpp\include;
         $(ProjectDir)..\llama.cpp\common;
         $(ProjectDir)..\llama.cpp\ggml\include;
+        $(ProjectDir)..\llama.cpp\src;
         $(ProjectDir)..\llama.cpp\tools\mtmd;
         $(ProjectDir)..\llama.cpp\vendor;
         %(AdditionalIncludeDirectories)
@@ -371,8 +372,7 @@
          and is safe to compile in every lane. C1's api_auth helper has not
          landed yet: Exists() keeps this project buildable until it does, and
          the owning workstream must drop the Condition when it adds the file.
-         C2's request is in Plano/Agentes/OneS-GPU/50-CODE/c2-vcxproj-request.md
-         (outside this repo). -->
+         -->
     <ClCompile Include="..\src\bridge\prefix_snapshot.cpp" />
     <ClCompile Include="..\src\bridge\api_auth.cpp" Condition="Exists('..\src\bridge\api_auth.cpp')" />
     <ClInclude Include="..\include\xllama\api_auth.h" Condition="Exists('..\include\xllama\api_auth.h')" />

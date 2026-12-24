@@ -20,13 +20,20 @@ bool model_is_qwen(const std::string& model_id);
 
 // True for Qwen3.x (thinking-capable) ids — not Qwen2.5 / Qwen2.5-Coder.
 // Substring "qwen3" / "qwen-3" on the basename (catalogue id qwen35-0.8b matches).
+// Also true for VisionPsy2-490M, the Qwen3.5-pruned VLM product model.
 bool model_is_qwen3(const std::string& model_id);
 
 // True for Qwen3.5 ids or filenames ("qwen35", "qwen3.5", "qwen3_5" or
 // "qwen-3.5" in the basename; catalogue id qwen35-0.8b matches). Its template
 // opens <think> in the generation prompt when thinking is on; Qwen3 leaves it
-// to the model.
+// to the model. VisionPsy2-490M uses the same hybrid template.
 bool model_is_qwen35(const std::string& model_id);
+
+// True for VisionPsy2-490M ids and filenames ("visionpsy2" in the basename),
+// the Qwen3.5-pruned VLM that is this repository's product model. It shares the
+// Qwen3.5 hybrid chat template: reasoning is off by default and a request can
+// switch it on or off.
+bool model_is_visionpsy2(const std::string& model_id);
 
 // True for catalogue ids or filenames that refer to a Gemma chat model
 // (substring "gemma", case-insensitive).

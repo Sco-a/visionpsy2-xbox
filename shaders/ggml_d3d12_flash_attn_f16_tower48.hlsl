@@ -6,10 +6,9 @@
 // FLASH_ATTN_EXT shape keeps the tower32 or generic kernel. The mask SRV
 // (t4) is bound by the host as usual but is never loaded here.
 //
-// Design: Plano/Agentes/TTFT/heavy/h48-fa-tower-pass2.md sec.5 (variant
-// S1). Same structure and barrier discipline as the tower kernel (one
-// flat K/V LDS backing store, V load fused into the softmax phase-1
-// segment, 6 barriers per KV step), retuned geometry:
+// Same structure and barrier discipline as the tower kernel (one flat
+// K/V LDS backing store, V load fused into the softmax phase-1 segment,
+// 6 barriers per KV step), with this geometry:
 //   - QT=48 query rows x KVSTEP=32 KV positions per workgroup per step
 //     (tower32 is 32x32): with 256 threads the dots per thread rise from
 //     4 to 6 and staging/barriers per FLOP fall by a third;
@@ -32,8 +31,7 @@
 // LDS budget: q 48*65*4=12480 B + kv union 2112*4=8448 B + p 48*33*4=6336 B
 // + partMax/partSum 2*768 B + mrow/lrow/alpha 576 B = 29376 B (~28.7 KiB),
 // under the 32 KiB groupshared budget. Strides 65/33 (elem+1) keep the
-// load-store patterns conflict-free (see the index simulation in
-// Plano/Agentes/TTFT/heavy/h63-fa-tower48.md).
+// load-store patterns conflict-free.
 //
 // b0 is byte-identical to the generic/tower kernels (same 16 dwords; the
 // host planner needs no tower48-specific constants):

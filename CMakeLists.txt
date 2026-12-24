@@ -142,8 +142,9 @@ target_include_directories(xllama PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 if(WIN32)
     target_include_directories(xllama PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/ggml/src)
 endif()
-# AOT DXIL blobs for Phase 15 gpubw (#211) / gpugemv (#228); host builds do not link D3D12.
+# llama-arch.h for model architecture detection (shortconv_fused arch gating)
 target_include_directories(xllama PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/src
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/generated
 )
 

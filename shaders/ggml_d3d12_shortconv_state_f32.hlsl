@@ -38,10 +38,14 @@ RWByteAddressBuffer State : register(u1);
     // this is the old two-slot write (T == 1: state[1], bx[0]; T >= 2:
     // bx[T-2], bx[T-1]).
     [loop] for (uint s = 0u; s < taps - 1u; ++s) {
-        const uint ci = n_tokens + s;
-        const float v = ci < taps - 1u
-                            ? asfloat(StateR.Load((ch * state_chan_stride + ci) * 4u))
-                            : Bx[(ci - (taps - 1u)) * bx_tok_stride + ch * bx_chan_stride];
+        const int ci = int(n_tokens) + int(s);
+        // fxc may flatten the select and evaluate both loads. Clamp both
+        // indices so the unselected side is also in bounds.
+        const uint state_i = uint(clamp(ci, 0, int(taps - 2u)));
+        const uint bx_i = uint(clamp(ci - int(taps - 1u), 0, int(n_tokens) - 1));
+        const float v = ci < int(taps - 1u)
+                            ? asfloat(StateR.Load((ch * state_chan_stride + state_i) * 4u))
+                            : Bx[bx_i * bx_tok_stride + ch * bx_chan_stride];
         State.Store((ch * state_chan_stride + s) * 4u, asuint(v));
     }
 }

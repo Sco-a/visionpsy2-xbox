@@ -14,7 +14,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests/golden/cpu-smoke.json"
-GOLDEN_SHA256 = "716df46e1214a027cc3989cf72baecca62c3f20cf2a16d287f2619d2f893ca5e"
+GOLDEN_SHA256 = "918c044015bb3410b055f0e2a5f6891cae03444223b4cf875100f4d8fc73ac3c"
 MAX_ABS = 0.006
 MAX_NMSE = 1e-5
 

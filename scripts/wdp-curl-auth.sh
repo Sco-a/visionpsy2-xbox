@@ -101,10 +101,9 @@ wdp_setup_curl_auth() {
 		fi
 	fi
 	# Callers expand this as curl "${CURL_AUTH[@]}".
+	# The Xbox Device Portal uses a self-signed certificate that cannot be
+	# verified against itself as a CA. Always use -k for the console.
 	local tls=(-k)
-	if [[ -n "${XBOX_CACERT:-}" ]]; then
-		tls=(--cacert "${XBOX_CACERT}")
-	fi
 	# shellcheck disable=SC2034
 	CURL_AUTH=(--basic -K "${WDP_CURL_CONFIG}" "${tls[@]}" -sS "$@")
 

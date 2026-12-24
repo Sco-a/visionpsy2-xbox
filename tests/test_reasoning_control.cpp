@@ -56,6 +56,8 @@ TEST_CASE("reasoning control: which models a request can switch") {
         {"qwen3-1.7b", false, true},
         {"Qwen3-4B-Q4_K_M.gguf", false, true},
         {"qwen35-0.8b", false, true},
+        {"visionpsy2-490m", false, true},
+        {"VisionPsy2-490M-q4_k_m-imat.gguf", false, true},
         {"minicpm5-1b-Q4_K_M.gguf", false, true},
         {"smollm3-3b", false, true},
         // Thinking-only: no off switch.
@@ -65,7 +67,6 @@ TEST_CASE("reasoning control: which models a request can switch") {
         // No thinking path.
         {"qwen3-4b-instruct-2507", false, false},
         {"Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", false, false},
-        {"visionpsy2-490m", false, false},
         {"llama32-3b", false, false},
         {"gemma4-e2b", false, false}, // its thought channel is not split in plain chat
     };
@@ -78,7 +79,9 @@ TEST_CASE("reasoning control: which models a request can switch") {
 
 TEST_CASE("reasoning control: decision per model family and request") {
     using S = ReasoningSwitch;
-    const char* controllable[] = {"qwen3-4b", "qwen35-0.8b", "minicpm5-1b", "smollm3-3b"};
+    const char* controllable[] = {"qwen3-4b",        "qwen35-0.8b",
+                                  "visionpsy2-490m", "VisionPsy2-490M-q4_k_m-imat.gguf",
+                                  "minicpm5-1b",     "smollm3-3b"};
     for (const char* id : controllable) {
         CAPTURE(id);
         CHECK_FALSE(decide_reasoning(id, ReasoningFields{}).thinking); // default: off
@@ -101,7 +104,7 @@ TEST_CASE("reasoning control: decision per model family and request") {
     }
 
     // No reasoning: off restates, on is refused.
-    for (const char* id : {"visionpsy2-490m", "gemma4-e2b", "some-model"}) {
+    for (const char* id : {"gemma4-e2b", "some-model"}) {
         CAPTURE(id);
         CHECK(decide_reasoning(id, effort(S::Off)).error.empty());
         ReasoningFields on;
@@ -189,7 +192,8 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
         CHECK(split.content == "answer");
     }
     SUBCASE("Qwen3.5 and MiniCPM5 open <think> in the prompt when on") {
-        for (const char* id : {"qwen35-0.8b", "minicpm5-1b-Q4_K_M.gguf"}) {
+        for (const char* id : {"qwen35-0.8b", "visionpsy2-490m", "VisionPsy2-490M-q4_k_m-imat.gguf",
+                               "minicpm5-1b-Q4_K_M.gguf"}) {
             CAPTURE(id);
             CHECK(ends_with(plain_prompt(id, false), "assistant\n" + empty_think));
             const ChatFormat on = chat_format_for(id, true);
@@ -217,6 +221,21 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
             CHECK(counter.count(true) == 3);
         }
         CHECK(chat_format_for("minicpm5-1b", true).bos == "<s>");
+        ReasoningFields low;
+        low.effort = ReasoningSwitch::On;
+        low.effort_value = "low";
+        const ReasoningDecision capped =
+            decide_reasoning_with_budget("visionpsy2-490m", low, kReasoningBudgetUnset);
+        CHECK(capped.error.empty());
+        CHECK(capped.thinking);
+        CHECK(capped.budget == kReasoningBudgetLow);
+        ReasoningFields none;
+        none.effort = ReasoningSwitch::Off;
+        none.effort_value = "none";
+        const ReasoningDecision off =
+            decide_reasoning_with_budget("visionpsy2-490m", none, kReasoningBudgetUnset);
+        CHECK(off.error.empty());
+        CHECK_FALSE(off.thinking);
     }
     SUBCASE("SmolLM3: the template's /think mode, golden from its Jinja") {
         // HuggingFaceTB-SmolLM3-3B.jinja: "Reasoning Mode: /think", no empty
@@ -234,7 +253,6 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
         CHECK(chat_format_for("smollm3-3b", true).strip_thinking_content);
     }
     SUBCASE("a template without a switch renders the same either way") {
-        CHECK(plain_prompt("visionpsy2-490m", true) == plain_prompt("visionpsy2-490m", false));
         CHECK(plain_prompt("gemma4-e2b", true) == plain_prompt("gemma4-e2b", false));
     }
 }

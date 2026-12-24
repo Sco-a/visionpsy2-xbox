@@ -25,12 +25,12 @@ are this repository's, not the upstream project's.
 
 1. **Performance toward the console targets.** The measured One S state is in
    [docs/benchmarks.md](docs/benchmarks.md) and the raw receipts in
-   [`bench/results/`](bench/results/). The incremental D3D12 kernel arms are
-   measured out (nine arms archived with receipts; only the F32X default-on
-   fix and GPU KV ops gained). Remaining levers are model-level (weight
-   reduction, catalogue changes) and must clear the same gate: host smoke,
-   console A/B with a median and byte-identical greedy output, archive with a
-   receipt on failure.
+   [`bench/results/`](bench/results/). The D3D12 kernels default to the
+   validated row-major GEMM, aligned Q6_K repack, split GDN v4 and default-on
+   vision fusions. Remaining levers are model-level (weight reduction,
+   catalogue changes) and must clear the same gate: host smoke, console A/B
+   with a median and byte-identical greedy output, archive with a receipt on
+   failure.
 2. **Release notes for 1.12.** The Developer Mode line is 1.12.1.x but has no
    curated release notes yet. Write them from the [changelog](CHANGELOG.md)
    before the next sideload wave; see

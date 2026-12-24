@@ -18,6 +18,12 @@ package `Pithos.Xbox`).
    from raw evidence + policy; do not reflow them by hand.
 5. **English only** for docs, code comments, and commit messages (project
    convention).
+6. **Docs are the current reference, not agent memory.** Repository docs and
+   code comments describe the current system: behavior, contracts, limits,
+   operation and usage. Experiment logs, hypotheses, A/B trajectories,
+   rejected-variant lists and agent working notes do not belong in repository
+   docs; keep them outside version control. Historical results belong in dated
+   evidence/research files marked as historical, or in release notes.
 
 ## Documentation ownership
 

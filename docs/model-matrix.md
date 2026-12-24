@@ -25,9 +25,9 @@ here were purged with their models.
 
 ## Product model (this repository)
 
-| Catalogue id      | Status     | n_ctx | Role | Notes                                                                                                                                                                                                                                                                      |
-| ----------------- | ---------- | ----- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `visionpsy2-490m` | `shipping` | 4096  | chat | VisionPsy2-490M Q4_K_M + Q8_0 mmproj (Apache-2.0, [qvac/VisionPsy2-490M-GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF)). First validated row of `models.tsv`, so it is the first-launch default. Kernel selftest receipt: `bench/results/vpsy2-selftest-s11.csv`. |
+| Catalogue id      | Status     | n_ctx | Role | Notes                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------- | ---------- | ----- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `visionpsy2-490m` | `shipping` | 4096  | chat | VisionPsy2-490M Q4_K_M + Q8_0 mmproj (Apache-2.0, [qvac/VisionPsy2-490M-GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF)). First validated row of `models.tsv`, so it is the first-launch default. Qwen3.5 hybrid chat template: reasoning off by default, per-request control via `reasoning_effort` / `enable_thinking` / `think`. Kernel selftest receipt: `bench/results/vpsy2-selftest-s11.csv`. |
 
 `visionpsy2-490m` is a Qwen3.5-pruned vision-language model: the Q4_K_M main
 model answers chat and the Q8_0 vision projector (`mmproj`) handles images. It
