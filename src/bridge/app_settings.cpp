@@ -19,6 +19,11 @@ namespace {
 
 using json = nlohmann::json;
 
+// Retired built-in default. Files that saved it verbatim keep no system prompt
+// now that requests without one render no system turn.
+constexpr const char* kLegacyDefaultSystemPrompt =
+    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
+
 class Reader {
   public:
     Reader(const json& obj, std::string prefix, std::vector<std::string>& rejected)
@@ -184,6 +189,8 @@ AppSettingsLoad parse_app_settings(std::string_view text) {
     AppSettings& s = out.settings;
     Reader top(root, "", out.rejected);
     top.text("system_prompt", s.system_prompt);
+    if (s.system_prompt == kLegacyDefaultSystemPrompt)
+        s.system_prompt.clear();
     top.text("model", s.model);
     top.flag("kv_reuse", s.kv_reuse);
     top.flag(kDebugDashboardSettingsKey, s.debug_dashboard);

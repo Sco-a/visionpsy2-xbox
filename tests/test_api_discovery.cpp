@@ -219,3 +219,40 @@ TEST_CASE("models_list_json reports capabilities.reasoning_control from the poli
     CHECK(caps(2)["reasoning_control"] == true);
     CHECK(caps(0).size() == 6);
 }
+
+TEST_CASE("api_timings_json uses llama-server timing fields and adds ttft_ms") {
+    xllama::GenerationTimings t;
+    t.cache_n = 12;
+    t.prompt_n = 8;
+    t.prompt_ms = 20.0;
+    t.predicted_n = 4;
+    t.predicted_ms = 100.0;
+    t.ttft_ms = 35.5;
+    const json j = json::parse(xllama::api_timings_json(t));
+    CHECK(j["cache_n"] == 12);
+    CHECK(j["prompt_n"] == 8);
+    CHECK(j["prompt_ms"].get<double>() == doctest::Approx(20.0));
+    CHECK(j["prompt_per_token_ms"].get<double>() == doctest::Approx(2.5));
+    CHECK(j["prompt_per_second"].get<double>() == doctest::Approx(400.0));
+    CHECK(j["predicted_n"] == 4);
+    CHECK(j["predicted_ms"].get<double>() == doctest::Approx(100.0));
+    CHECK(j["predicted_per_token_ms"].get<double>() == doctest::Approx(25.0));
+    CHECK(j["predicted_per_second"].get<double>() == doctest::Approx(40.0));
+    CHECK(j["ttft_ms"].get<double>() == doctest::Approx(35.5));
+    // Zero divisors and negative/NaN values serialize as zero, never null/inf.
+    const json zero = json::parse(xllama::api_timings_json(xllama::ApiTimings{}));
+    CHECK(zero["prompt_per_token_ms"].get<double>() == doctest::Approx(0.0));
+    CHECK(zero["predicted_per_token_ms"].get<double>() == doctest::Approx(0.0));
+    CHECK(zero["ttft_ms"].get<double>() == doctest::Approx(0.0));
+}
+
+TEST_CASE("api_prompt_progress_json reports total, cache, processed and time") {
+    const json j = json::parse(xllama::api_prompt_progress_json(256, 64, 128, 12.5));
+    CHECK(j == json({{"total", 256}, {"cache", 64}, {"processed", 128}, {"time_ms", 12.5}}));
+    CHECK(json::parse(xllama::api_prompt_progress_json(1, 0, 0, -1.0))["time_ms"] == 0.0);
+}
+
+TEST_CASE("api_reasoning_levels_json lists the selectable level names") {
+    CHECK(json::parse(xllama::api_reasoning_levels_json()) ==
+          json::array({"off", "low", "medium", "high"}));
+}

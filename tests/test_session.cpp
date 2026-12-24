@@ -1364,3 +1364,60 @@ TEST_CASE("Session: only preflight refusal authorizes replay (opt-in model)") {
     stale.expected_kv_epoch = epoch;
     CHECK(session->generate(stale).success);
 }
+
+TEST_CASE("Session: reports prompt progress and streaming timings (opt-in model)") {
+    const char* path = std::getenv("XLLAMA_TEST_DECODE_FAULT_MODEL");
+    if (!path)
+        path = std::getenv("XLLAMA_TEST_MODEL");
+    if (!path)
+        return;
+    xllama::SessionParams params;
+    params.model_path = path;
+    params.n_ctx = 128;
+    params.n_threads = 1;
+    std::string error;
+    auto session = xllama::Session::create(params, &error);
+    REQUIRE_MESSAGE(session, error);
+
+    struct Progress {
+        int total;
+        int cache;
+        int processed;
+        double time_ms;
+    };
+    std::vector<Progress> progress;
+    std::vector<xllama::GenerationTimings> timings;
+    auto gp = greedy_turn("abcd", false, false);
+    gp.n_predict = 4;
+    gp.on_prompt_progress = [&](int total, int cache, int processed, double time_ms) {
+        progress.push_back({total, cache, processed, time_ms});
+    };
+    gp.on_generation_timings = [&](const xllama::GenerationTimings& t) { timings.push_back(t); };
+    const auto r = session->generate(gp);
+    REQUIRE_MESSAGE(r.success, r.error_msg);
+    REQUIRE_FALSE(progress.empty());
+    CHECK(progress.front().total == r.n_prompt);
+    CHECK(progress.front().cache == r.n_prompt - r.n_p_eval);
+    CHECK(progress.front().processed == progress.front().cache);
+    CHECK(progress.back().total == r.n_prompt);
+    CHECK(progress.back().processed == r.n_prompt);
+    for (std::size_t i = 1; i < progress.size(); ++i) {
+        CHECK(progress[i].total == progress[i - 1].total);
+        CHECK(progress[i].cache == progress[i - 1].cache);
+        CHECK(progress[i].processed >= progress[i - 1].processed);
+        CHECK(progress[i].time_ms >= progress[i - 1].time_ms);
+    }
+    REQUIRE_FALSE(timings.empty());
+    CHECK(timings.back().cache_n == r.n_prompt - r.n_p_eval);
+    CHECK(timings.back().prompt_n == r.n_p_eval);
+    CHECK(timings.back().prompt_ms == doctest::Approx(r.t_p_eval_ms));
+    CHECK(timings.back().predicted_n == r.n_eval);
+    CHECK(timings.back().predicted_ms >= 0.0);
+    CHECK(timings.back().ttft_ms > 0.0);
+    CHECK(timings.size() == static_cast<std::size_t>(r.n_eval));
+    for (std::size_t i = 1; i < timings.size(); ++i) {
+        CHECK(timings[i].predicted_n == timings[i - 1].predicted_n + 1);
+        CHECK(timings[i].predicted_ms >= timings[i - 1].predicted_ms);
+        CHECK(timings[i].ttft_ms == timings[0].ttft_ms);
+    }
+}

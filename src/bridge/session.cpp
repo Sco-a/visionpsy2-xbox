@@ -733,6 +733,22 @@ class LlamaSession final : public Session {
         int n_prefilled = 0;
         bool captured_head = false;
 
+        // Streaming prompt progress: total/cache describe the whole prompt,
+        // while prefill_chunked reports only the tokens decoded by this call.
+        const int progress_total =
+            (full_prompt || shift_rebuilt) ? static_cast<int>(seq_n) : kv_len + n_pf;
+        const int progress_cache =
+            (full_prompt || shift_rebuilt) ? static_cast<int>(kv_keep) : kv_len;
+        const auto report_progress = [&](int prefill_done) {
+            if (!gp.on_prompt_progress)
+                return;
+            const double ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - t_prefill0)
+                                  .count();
+            gp.on_prompt_progress(progress_total, progress_cache, progress_cache + prefill_done,
+                                  ms);
+        };
+
         int prefill_rc = 0;
         auto prefill_failure = [&]() {
             fail_prefill(res, prefill_rc, wd);
@@ -741,6 +757,7 @@ class LlamaSession final : public Session {
             return res;
         };
 
+        report_progress(0);
         if (split_snapshot) {
             n_prefilled = static_cast<int>(seq_n - kv_keep);
             wd.enter_prefill(n_prefilled);
@@ -748,8 +765,9 @@ class LlamaSession final : public Session {
             for (const size_t point : capture_points) {
                 const bool head = point == capture_points.back();
                 const int n_seg = static_cast<int>(point - at);
-                if (n_seg > 0 && !prefill_chunked(ctx, seq_tokens.data() + at, n_seg, &wd,
-                                                  static_cast<int>(at - kv_keep), &prefill_rc))
+                if (n_seg > 0 &&
+                    !prefill_chunked(ctx, seq_tokens.data() + at, n_seg, &wd,
+                                     static_cast<int>(at - kv_keep), &prefill_rc, report_progress))
                     return prefill_failure();
                 at = point;
                 m_kv_tokens.assign(seq_tokens.begin(),
@@ -770,12 +788,12 @@ class LlamaSession final : public Session {
             }
             const int n_tail = static_cast<int>(seq_n - at);
             if (!prefill_chunked(ctx, seq_tokens.data() + at, n_tail, &wd,
-                                 static_cast<int>(at - kv_keep), &prefill_rc))
+                                 static_cast<int>(at - kv_keep), &prefill_rc, report_progress))
                 return prefill_failure();
         } else if (n_pf > 0) {
             n_prefilled = n_pf;
             wd.enter_prefill(n_pf);
-            if (!prefill_chunked(ctx, pf, n_pf, &wd, 0, &prefill_rc))
+            if (!prefill_chunked(ctx, pf, n_pf, &wd, 0, &prefill_rc, report_progress))
                 return prefill_failure();
         }
         if (n_prefilled > 0) {
@@ -889,6 +907,24 @@ class LlamaSession final : public Session {
         }
         dlp.abort_flag = gp.abort_flag;
         dlp.on_token = gp.on_token;
+        if (gp.on_generation_timings) {
+            double live_ttft_ms = 0.0;
+            dlp.on_generated = [&gp, &res, t_decode0, &live_ttft_ms](int n_generated) {
+                const auto now = std::chrono::steady_clock::now();
+                const double decode_ms =
+                    std::chrono::duration<double, std::milli>(now - t_decode0).count();
+                if (live_ttft_ms <= 0.0)
+                    live_ttft_ms = res.t_p_eval_ms + decode_ms;
+                GenerationTimings t;
+                t.cache_n = std::max(0, res.n_prompt - res.n_p_eval);
+                t.prompt_n = res.n_p_eval;
+                t.prompt_ms = res.t_p_eval_ms;
+                t.predicted_n = n_generated;
+                t.predicted_ms = decode_ms;
+                t.ttft_ms = live_ttft_ms;
+                gp.on_generation_timings(t);
+            };
+        }
         dlp.on_accepted = [this](llama_token t) { m_kv_tokens.push_back(t); };
         dlp.decode_start = t_decode0;
         dlp.watchdog = &wd;

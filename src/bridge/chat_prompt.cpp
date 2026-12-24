@@ -122,7 +122,7 @@ std::string default_system_for(const std::string& model_id, bool coding, bool re
     (void)model_id;
     (void)coding;
     (void)reasoning;
-    return kDefaultSystemPrompt;
+    return {};
 }
 
 bool model_is_thinking(const std::string& model_id) {
@@ -374,19 +374,20 @@ std::string ChatFormat::render_system_prefix(const std::string& system) const {
         (void)system;
         return bos;
     }
-    if (system_style == SystemStyle::DedicatedTurn)
+    if (system_style == SystemStyle::DedicatedTurn) {
+        if (system.empty())
+            return bos;
         return bos + turn_open + system_tag + role_sep + system + turn_close;
+    }
     return bos;
 }
 
 std::string ChatFormat::render_prompt(const std::string& system,
                                       const std::vector<ChatTurn>& history,
                                       const std::string& final_user) const {
-    // System: dedicated turn (ChatML / Llama-3 / Gemma 4 / Granite, emitted
-    // unconditionally — an empty `system` still produces an empty system turn;
-    // IBM's Granite jinja would insert a default message instead. CLI, GUI, and
-    // the LAN API always pass kDefaultSystemPrompt or the coding default today)
-    // or merged into the first user turn (Gemma 3).
+    // System: a dedicated turn (ChatML / Llama-3 / Gemma 4 / Granite) only
+    // when non-empty, or merged into the first user turn (Gemma 3). An empty
+    // system string must not inject an empty turn or a default persona.
     std::string p = render_system_prefix(system);
 
     if (kind == ChatFormatKind::SmolVLM) {

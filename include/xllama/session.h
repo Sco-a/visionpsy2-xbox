@@ -171,6 +171,12 @@ struct GenerateParams {
     // on_token receives a view into a per-iteration buffer: copy it before
     // the callback returns.
     std::function<void(std::string_view)> on_token;
+    // Prefill progress for streaming clients (processed includes cache, so it
+    // starts at cache and ends at total). Only called during prefill.
+    std::function<void(int total, int cache, int processed, double time_ms)> on_prompt_progress;
+    // Per-token timing snapshot for streaming clients that ask
+    // timings_per_token. Called after each generated token is emitted.
+    std::function<void(const GenerationTimings&)> on_generation_timings;
     std::function<void(const std::string&)> on_status;
     std::atomic<bool>* abort_flag = nullptr;
 

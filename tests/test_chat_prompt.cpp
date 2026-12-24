@@ -575,16 +575,12 @@ TEST_CASE("granite 4.x system prompt is a dedicated turn, never merged") {
           "<|start_of_role|>system<|end_of_role|>SYS<|end_of_text|>\n");
 }
 
-TEST_CASE("granite 4.x empty system still emits an empty dedicated turn") {
-    // IBM's granite-4.x jinja inserts a default system message when the caller
-    // omits one. This renderer emits the empty turn instead. CLI, GUI, and the
-    // LAN API always pass kDefaultSystemPrompt (or the coding default) today.
+TEST_CASE("granite 4.x empty system emits no dedicated turn") {
     const ChatFormat f = chat_format_for("granite40-h-tiny");
     CHECK(f.render_prompt("", {}, "ciao") ==
-          "<|start_of_role|>system<|end_of_role|><|end_of_text|>\n"
           "<|start_of_role|>user<|end_of_role|>ciao<|end_of_text|>\n"
           "<|start_of_role|>assistant<|end_of_role|>");
-    CHECK(f.render_system_prefix("") == "<|start_of_role|>system<|end_of_role|><|end_of_text|>\n");
+    CHECK(f.render_system_prefix("").empty());
 }
 
 TEST_CASE("smollm3 chat golden and history prefill") {
@@ -694,9 +690,8 @@ TEST_CASE("olmoe detection and chat template") {
     CHECK(f.render_prompt("Be concise.", {{"hi", "hello"}}, "how are you?") ==
           "<|endoftext|><|system|>\nBe concise.\n<|user|>\nhi\n"
           "<|assistant|>\nhello<|endoftext|>\n<|user|>\nhow are you?\n<|assistant|>\n");
-    // The Jinja without a system message differs by design, as with Granite.
     CHECK(f.render_prompt("", {}, "How are you doing?") ==
-          "<|endoftext|><|system|>\n\n<|user|>\nHow are you doing?\n<|assistant|>\n");
+          "<|endoftext|><|user|>\nHow are you doing?\n<|assistant|>\n");
     CHECK(f.render_system_prefix("Be concise.") == "<|endoftext|><|system|>\nBe concise.\n");
     CHECK(f.render_delta("X", true) == "\n<|user|>\nX\n<|assistant|>\n");
     CHECK(f.render_delta("X", false) == "<|endoftext|>\n<|user|>\nX\n<|assistant|>\n");

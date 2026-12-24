@@ -257,12 +257,11 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
     }
 }
 
-TEST_CASE("reasoning control: default system prompt and thinking-only budgets") {
-    // One system message for every model: the Sarah default.
-    CHECK(std::string(kDefaultSystemPrompt) == "Você é a Sarah, uma assistente de IA criada pelo "
-                                               "Alison. Responda em português brasileiro.");
-    CHECK(default_system_for("visionpsy2-490m", false) == kDefaultSystemPrompt);
-    CHECK(default_system_for("visionpsy2-490m", true) == kDefaultSystemPrompt);
+TEST_CASE("reasoning control: no default system prompt and thinking-only budgets") {
+    // No persona or language prompt is injected when a request omits system.
+    CHECK(std::string(kDefaultSystemPrompt).empty());
+    CHECK(default_system_for("visionpsy2-490m", false).empty());
+    CHECK(default_system_for("visionpsy2-490m", true).empty());
 
     // A thinking-only model: the API refuses to turn it off, but a level
     // survives as a thinking-token budget.

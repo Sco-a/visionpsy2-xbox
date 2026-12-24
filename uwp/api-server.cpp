@@ -422,6 +422,10 @@ struct ChatResponse {
     ChatWire wire = ChatWire::OpenAI;
     ChatClock::time_point started = ChatClock::now();
     double load_ms = 0; // the model load this request paid, if any
+    // OpenAI streaming options: prompt_progress events while prefill runs and a
+    // timings object on every token chunk (return_progress, timings_per_token).
+    bool return_progress = false;
+    bool timings_per_token = false;
     // Set once the request holds the session (keep_alive_action); applied by
     // KeepAliveAtEnd under the same permit and hub lock.
     std::optional<::xllama::KeepAliveAction> keep_alive;
@@ -498,15 +502,18 @@ JsonObject usage_json(const ChatUsage& u) {
     return usage;
 }
 
-// Additive Pithos-shaped timing object (api_discovery.h), for JSON and SSE
-// replies alike. The model load is reported separately in the native wire.
+// Additive llama-server-shaped timing object (api_discovery.h), for JSON and
+// SSE replies alike. prompt_n is what was processed (n_p_eval); cache_n is the
+// reused prefix, so their sum is n_prompt. The model load is reported
+// separately in the native wire.
 ::xllama::ApiTimings chat_timings(const ChatUsage& u, const ::xllama::InferenceResult& r) {
     ::xllama::ApiTimings t;
     t.cache_n = u.cached;
-    t.prompt_n = r.n_prompt;
+    t.prompt_n = r.n_p_eval;
     t.prompt_ms = r.t_p_eval_ms;
     t.predicted_n = r.n_eval;
     t.predicted_ms = r.t_eval_ms;
+    t.ttft_ms = r.t_first_token_ms;
     return t;
 }
 
@@ -786,6 +793,44 @@ class ChatStream {
         }
     }
 
+    // Prefill progress chunk (return_progress:true, OpenAI stream). The client
+    // uses it to show loading progress before the first token arrives.
+    void write_prompt_progress(int total, int cache, int processed, double time_ms) noexcept {
+        if (m_finished || native_wire(m_response) || !m_response.return_progress)
+            return;
+        try {
+            JsonObject progress =
+                parse_object(::xllama::api_prompt_progress_json(total, cache, processed, time_ms));
+            if (progress == nullptr)
+                return;
+            JsonObject delta;
+            delta.Insert(L"role", JsonValue::CreateStringValue(L"assistant"));
+            delta.Insert(L"content", JsonValue::CreateNullValue());
+            JsonObject choice;
+            choice.Insert(L"index", JsonValue::CreateNumberValue(0));
+            choice.Insert(L"delta", delta);
+            choice.Insert(L"logprobs", JsonValue::CreateNullValue());
+            choice.Insert(L"finish_reason", JsonValue::CreateNullValue());
+            JsonArray choices;
+            choices.Append(choice);
+            send_choices(choices, nullptr, nullptr, nullptr, &progress);
+        } catch (...) {
+            stop();
+        }
+    }
+
+    // Next token chunk carries these timings (timings_per_token:true). Attaching
+    // to the following delta keeps one SSE event per token piece.
+    void note_timings(const ::xllama::GenerationTimings& timings) noexcept {
+        if (m_finished || native_wire(m_response) || !m_response.timings_per_token)
+            return;
+        try {
+            m_pending_timings = parse_object(::xllama::api_timings_json(timings));
+        } catch (...) {
+            m_pending_timings = JsonObject{nullptr};
+        }
+    }
+
     // The stream is already 200 by the time generation fails, so the failure
     // travels as the last event instead of an HTTP status. Never throws: it is
     // the recovery path, and a second HTTP response is no longer possible.
@@ -841,6 +886,13 @@ class ChatStream {
     }
 
   private:
+    static JsonObject parse_object(const std::string& json) {
+        JsonObject object{nullptr};
+        if (!JsonObject::TryParse(winrt::to_hstring(json), object) || object == nullptr)
+            return JsonObject{nullptr};
+        return object;
+    }
+
     // Emits one delta chunk from text already known to end on a code-point
     // boundary.
     void emit_delta(std::string_view text, bool reasoning) {
@@ -915,11 +967,19 @@ class ChatStream {
         choice.Insert(L"finish_reason", finish_reason);
         JsonArray choices;
         choices.Append(choice);
-        send_choices(choices, usage, timings);
+        JsonObject const* effective_timings = timings;
+        const bool use_pending = effective_timings == nullptr && m_pending_timings != nullptr &&
+                                 !native_wire(m_response) && m_response.timings_per_token;
+        if (use_pending)
+            effective_timings = &m_pending_timings;
+        send_choices(choices, usage, effective_timings);
+        if (use_pending)
+            m_pending_timings = JsonObject{nullptr};
     }
 
     void send_choices(JsonArray const& choices, JsonObject const* usage,
-                      JsonObject const* timings = nullptr) {
+                      JsonObject const* timings = nullptr,
+                      JsonObject const* prompt_progress = nullptr) {
         JsonObject chunk;
         chunk.Insert(L"id", JsonValue::CreateStringValue(winrt::to_hstring(m_id)));
         chunk.Insert(L"object", JsonValue::CreateStringValue(L"chat.completion.chunk"));
@@ -932,6 +992,8 @@ class ChatStream {
             chunk.Insert(L"usage", JsonValue::CreateNullValue());
         if (timings != nullptr)
             chunk.Insert(L"timings", *timings);
+        if (prompt_progress != nullptr)
+            chunk.Insert(L"prompt_progress", *prompt_progress);
         send(winrt::to_string(chunk.Stringify()));
     }
 
@@ -969,8 +1031,9 @@ class ChatStream {
     StreamUsage m_usage_mode;
     ChatResponse m_response; // wire and timings
     std::string m_id;
-    std::string m_pending;           // trailing bytes of a split UTF-8 sequence (content)
-    std::string m_pending_reasoning; // the same for reasoning_content
+    std::string m_pending;                 // trailing bytes of a split UTF-8 sequence (content)
+    std::string m_pending_reasoning;       // the same for reasoning_content
+    JsonObject m_pending_timings{nullptr}; // timings_per_token, attached to the next delta
     std::atomic<bool>* m_abort = nullptr;
     // Written by the request thread and the keepalive thread; frames are
     // serialized by m_write_mu.
@@ -1605,18 +1668,21 @@ std::string write_tool_proposal(::xllama::GenerateParams& gp, const ::xllama::To
                             status, response);
 }
 
-// The template renders the system prompt as part of the transcript; when the
-// client omits one, the app's default keeps the tool schema and the model's
-// reasoning instructions in the same place plain chat puts them.
+// The template renders the system prompt as part of the transcript. With no
+// client system message there is no injected default; only insert one when a
+// caller later supplies an explicit default.
 void ensure_system_message(std::vector<::xllama::ChatMessage>& messages, const std::string& model,
                            bool coding, bool thinking) {
     for (const ::xllama::ChatMessage& message : messages) {
         if (message.role == ::xllama::ChatRole::System)
             return;
     }
+    const std::string default_system = ::xllama::default_system_for(model, coding, thinking);
+    if (default_system.empty())
+        return;
     ::xllama::ChatMessage system;
     system.role = ::xllama::ChatRole::System;
-    system.content = ::xllama::default_system_for(model, coding, thinking);
+    system.content = default_system;
     messages.insert(messages.begin(), std::move(system));
 }
 
@@ -1708,6 +1774,16 @@ std::string handle_tool_proposal_locked(JsonObject const& root, ::xllama::ToolRe
         if (!sse)
             return failed_body;
         gp.abort_flag = &abort;
+        ChatStream* const stream_out = sse.get();
+        if (response.return_progress)
+            gp.on_prompt_progress = [stream_out](int total, int cache, int processed,
+                                                 double time_ms) {
+                stream_out->write_prompt_progress(total, cache, processed, time_ms);
+            };
+        if (response.timings_per_token)
+            gp.on_generation_timings = [stream_out](const ::xllama::GenerationTimings& timings) {
+                stream_out->note_timings(timings);
+            };
         try {
             write_tool_proposal(gp, request, fit.messages, session, model, thinking, &tfmt, ticket,
                                 status, started, reasoning_tokens, sse.get(), abort, response);
@@ -1914,6 +1990,17 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             if (!sse)
                 return failed_body;
             vreq.abort_flag = &abort;
+            ChatStream* const stream_out = sse.get();
+            if (response.return_progress)
+                vreq.on_prompt_progress = [stream_out](int total, int cache, int processed,
+                                                       double time_ms) {
+                    stream_out->write_prompt_progress(total, cache, processed, time_ms);
+                };
+            if (response.timings_per_token)
+                vreq.on_generation_timings =
+                    [stream_out](const ::xllama::GenerationTimings& timings) {
+                        stream_out->note_timings(timings);
+                    };
         }
         ::xllama::ReasoningTokenCounter reasoning_tokens(proposal ? std::string_view{}
                                                                   : vfmt.reasoning_prefill());
@@ -1964,6 +2051,10 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
         vr.output_text = vres.text;
         vr.n_prompt = vres.n_prompt;
         vr.n_eval = vres.n_generated;
+        vr.n_p_eval = vres.n_p_eval;
+        vr.t_p_eval_ms = vres.t_p_eval_ms;
+        vr.t_eval_ms = vres.t_eval_ms;
+        vr.t_first_token_ms = vres.t_first_token_ms;
 
         if (proposal) {
             const ::xllama::ToolParseResult parsed = ::xllama::parse_tool_generation(
@@ -1988,13 +2079,16 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
         ChatUsage usage;
         usage.prompt = vres.n_prompt;
         usage.completion = vres.n_generated;
+        usage.reasoning = n_reasoning;
+        usage.cached = std::clamp(vres.n_prompt - vres.n_p_eval, 0, vres.n_prompt);
         JsonObject message;
         message.Insert(L"role", JsonValue::CreateStringValue(L"assistant"));
         message.Insert(L"content", JsonValue::CreateStringValue(winrt::to_hstring(split.content)));
         if (!split.reasoning.empty())
             message.Insert(native ? L"thinking" : L"reasoning_content",
                            JsonValue::CreateStringValue(winrt::to_hstring(split.reasoning)));
-        return completion_json(model, message, finish_reason, usage, status);
+        const ::xllama::ApiTimings timings = chat_timings(usage, vr);
+        return completion_json(model, message, finish_reason, usage, status, &timings);
     }
 
     // Roles and content parts follow the tool parser's rules (tool_request.h).
@@ -2132,10 +2226,8 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             root, request, session, model, thinking, reasoning_budget, model_is_coding,
             policy_n_ctx, n_predict, model_sampling, ticket, status, socket, stream, response);
 
-    // Small instruct models degrade badly with an empty system turn (they
-    // hallucinate the next role instead of answering); the chat UI always seeds
-    // one. Match it when the client sends no system message — coding models get
-    // the coding default so a bare LAN client does not look like general chat.
+    // No default system prompt is injected; an empty system string renders no
+    // system turn in chat_format_for.
     if (system.empty())
         system = ::xllama::default_system_for(model, model_is_coding, thinking);
 
@@ -2205,6 +2297,14 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
         if (!sse)
             return failed_body;
         gp.abort_flag = external_abort ? external_abort : &abort;
+        if (response.return_progress)
+            gp.on_prompt_progress = [&sse](int total, int cache, int processed, double time_ms) {
+                sse->write_prompt_progress(total, cache, processed, time_ms);
+            };
+        if (response.timings_per_token)
+            gp.on_generation_timings = [&sse](const ::xllama::GenerationTimings& timings) {
+                sse->note_timings(timings);
+            };
         // The decode loop reports a piece before it checks the stop list, so the
         // stream withholds any suffix that could still become a stop.
         ::xllama::StopSequenceFilter stop_filter(gp.stop_sequences);
@@ -2508,15 +2608,29 @@ std::string props_json() {
     if (n_ctx > 0)
         root.Insert(L"n_ctx", JsonValue::CreateNumberValue(n_ctx));
 
+    const bool thinking = ::xllama::model_is_thinking(model);
+    const bool reasoning_control = ::xllama::model_supports_reasoning_control(model);
+    const std::string default_level = thinking ? "high" : "off";
     JsonObject reasoning;
-    reasoning.Insert(L"default", JsonValue::CreateBooleanValue(::xllama::model_is_thinking(model)));
-    reasoning.Insert(L"control", JsonValue::CreateBooleanValue(
-                                     ::xllama::model_supports_reasoning_control(model)));
-    JsonObject levels{nullptr}; // documented in api_discovery.h; C5 owns the budget
-    if (JsonObject::TryParse(winrt::to_hstring(std::string(::xllama::api_reasoning_levels_json())),
-                             levels) &&
-        levels != nullptr)
-        reasoning.Insert(L"levels", levels);
+    reasoning.Insert(L"default", JsonValue::CreateStringValue(winrt::to_hstring(default_level)));
+    reasoning.Insert(L"control", JsonValue::CreateBooleanValue(reasoning_control));
+    reasoning.Insert(L"recommended",
+                     JsonValue::CreateStringValue(winrt::to_hstring(default_level)));
+    JsonArray levels;
+    if (reasoning_control) {
+        for (const wchar_t* level : {L"off", L"low", L"medium", L"high"})
+            levels.Append(JsonValue::CreateStringValue(level));
+    } else {
+        levels.Append(JsonValue::CreateStringValue(winrt::to_hstring(default_level)));
+    }
+    reasoning.Insert(L"levels", levels);
+    if (::xllama::model_is_visionpsy2(model)) {
+        reasoning.Insert(
+            L"warning",
+            JsonValue::CreateStringValue(
+                L"Reasoning is untested for this model and can break the answer; keep it off "
+                L"unless you need it."));
+    }
     root.Insert(L"reasoning", reasoning);
     return winrt::to_string(root.Stringify());
 }
@@ -3213,6 +3327,20 @@ struct ChatDispatchResult {
     bool streamed = false;
 };
 
+// Reads an optional boolean chat option; null counts as absent, any other type
+// is rejected before compute admission.
+bool read_boolean_option(JsonObject const& root, wchar_t const* key, bool& out) {
+    if (!root.HasKey(key))
+        return true;
+    const auto value = root.GetNamedValue(key);
+    if (value.ValueType() == JsonValueType::Null)
+        return true;
+    if (value.ValueType() != JsonValueType::Boolean)
+        return false;
+    out = value.GetBoolean();
+    return true;
+}
+
 ChatDispatchResult dispatch_chat(JsonObject const& root, const std::string& body, bool stream,
                                  const ::xllama::OllamaRequest* native_native,
                                  ChatResponse& response, StreamSocket const* socket,
@@ -3222,6 +3350,20 @@ ChatDispatchResult dispatch_chat(JsonObject const& root, const std::string& body
     const auto failure_json = [&](const std::string& message) {
         return native_native ? ollama_error_json(message) : error_json(message);
     };
+    if (!native_native) {
+        if (!read_boolean_option(root, L"return_progress", response.return_progress)) {
+            out.status = "400 Bad Request";
+            out.body =
+                error_json("'return_progress' must be boolean", "invalid_value", "return_progress");
+            return out;
+        }
+        if (!read_boolean_option(root, L"timings_per_token", response.timings_per_token)) {
+            out.status = "400 Bad Request";
+            out.body = error_json("'timings_per_token' must be boolean", "invalid_value",
+                                  "timings_per_token");
+            return out;
+        }
+    }
     if (!accepts_response_format(root)) {
         out.status = "400 Bad Request";
         out.body =

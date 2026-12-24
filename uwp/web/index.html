@@ -533,8 +533,29 @@ function fmtSecs(ms) { const s = ms / 1000; return s < 10 ? s.toFixed(1) + " s" 
 function statsText(st) {
   if (!st) return "";
   const p = [];
-  if (st.predicted_n) p.push(st.predicted_n + " tokens · " + st.predicted_per_second.toFixed(1) + " tok/s");
-  if (st.prompt_n || st.cache_n) p.push("prompt " + st.prompt_n + " tok in " + fmtSecs(st.prompt_ms) + (st.cache_n ? " (" + st.cache_n + " cached)" : ""));
+  const ttft = Number(st.ttft_ms);
+  if (Number.isFinite(ttft) && ttft > 0) p.push("TTFT " + fmtSecs(ttft));
+  const promptN = Number(st.prompt_n) || 0;
+  const cacheN = Number(st.cache_n) || 0;
+  const promptTotal = promptN + cacheN;
+  if (promptTotal > 0 || (Number(st.prompt_ms) || 0) > 0) {
+    const ms = Number(st.prompt_ms) || 0;
+    const pps = Number(st.prompt_per_second) || (ms > 0 ? promptN * 1000 / ms : 0);
+    let line = "prefill " + promptTotal + " tok";
+    if (cacheN > 0) line += " (" + cacheN + " cached)";
+    if (ms > 0) line += " in " + fmtSecs(ms);
+    if (pps > 0) line += " · " + pps.toFixed(1) + " tok/s";
+    p.push(line);
+  }
+  const predictedN = Number(st.predicted_n) || 0;
+  if (predictedN > 0) {
+    const ms = Number(st.predicted_ms) || 0;
+    const tps = Number(st.predicted_per_second) || (ms > 0 ? predictedN * 1000 / ms : 0);
+    let line = "decode " + predictedN + " tok";
+    if (ms > 0) line += " in " + fmtSecs(ms);
+    if (tps > 0) line += " · " + tps.toFixed(1) + " tok/s";
+    p.push(line);
+  }
   return p.join(" · ");
 }
 
@@ -1096,11 +1117,19 @@ function renderThinkSel() {
   chip.hidden = !r || !r.levels || r.levels.length < 2;
   if (chip.hidden) return;
   const cur = thinkLevel() || r.default;
-  sel.innerHTML = r.levels.map((l) => '<option value="' + l + '"' + (l === cur ? " selected" : "") + ">" +
-    "Reasoning: " + (THINK_LABELS[l] || l) + (l === r.default ? " (default)" : "") + "</option>").join("");
+  sel.innerHTML = r.levels.map((l) => {
+    const notes = [];
+    if (l === r.default) notes.push("default");
+    if (l === r.recommended) notes.push("recommended");
+    const suffix = notes.length ? " (" + notes.join(", ") + ")" : "";
+    return '<option value="' + l + '"' + (l === cur ? " selected" : "") + ">" +
+      "Reasoning: " + (THINK_LABELS[l] || l) + suffix + "</option>";
+  }).join("");
   $("thinkIcon").innerHTML = I.bulb;
   chip.classList.toggle("on", cur !== r.default);
-  chip.title = "Reasoning: " + (THINK_HINTS[cur] || cur);
+  chip.title = "Reasoning: " + (THINK_HINTS[cur] || cur) +
+    (cur !== "off" && r.warning ? " — " + r.warning : "");
+  sel.title = r.warning || "";
 }
 
 function renderToolList() {

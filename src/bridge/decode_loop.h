@@ -88,7 +88,8 @@ class ScopedPrefillAbort {
 // stays absolute and monotonic across calls.
 inline bool prefill_chunked(llama_context* ctx, const llama_token* tokens, int n_tokens,
                             InferenceWatchdog* wd = nullptr, int done_base = 0,
-                            int* decode_rc = nullptr) {
+                            int* decode_rc = nullptr,
+                            const std::function<void(int)>& on_progress = {}) {
     const int n_batch = std::max(1, static_cast<int>(llama_n_batch(ctx)));
     const ScopedPrefillAbort abort_scope(ctx, wd);
     for (int off = 0; off < n_tokens; off += n_batch) {
@@ -101,8 +102,11 @@ inline bool prefill_chunked(llama_context* ctx, const llama_token* tokens, int n
                 *decode_rc = rc;
             return false;
         }
+        const int done = done_base + off + chunk;
         if (wd)
-            wd->note_prefill_chunk(done_base + off + chunk);
+            wd->note_prefill_chunk(done);
+        if (on_progress)
+            on_progress(done);
     }
     return true;
 }
@@ -132,6 +136,9 @@ struct DecodeLoopParams {
     const std::atomic<bool>* abort_flag = nullptr;
     // Streamed piece-by-piece to the caller (chat UI token stream, CLI echo).
     std::function<void(std::string_view)> on_token;
+    // Called after a generated token is emitted, with the count so far
+    // (streaming timings_per_token).
+    std::function<void(int)> on_generated;
     // CLI only: mirror the stream to stdout as it decodes.
     bool echo_stdout = false;
     // Called after a token has been accepted into the cache. LlamaSession uses it
@@ -323,6 +330,8 @@ inline double since_ms(const std::chrono::steady_clock::time_point& t) {
 inline bool classic_step(const DecodeLoopParams& p, llama_token token, std::string& output_text,
                          DecodeLoopResult& out) {
     ++out.n_generated; // exposed to the caller before the KV write
+    if (p.on_generated)
+        p.on_generated(out.n_generated);
     const auto t_emit = std::chrono::steady_clock::now();
     const bool stopped = emit_token(p, token, output_text);
     out.emit_ms += since_ms(t_emit);

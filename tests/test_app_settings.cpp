@@ -48,6 +48,16 @@ TEST_CASE("app settings: a file written by the previous serializer reads back th
     CHECK(s.n_predict == 1024);
 }
 
+TEST_CASE("app settings: the retired built-in system prompt is dropped") {
+    const auto r = parse_app_settings(R"({
+        "system_prompt": "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro."
+    })");
+    CHECK(r.error.empty());
+    CHECK(r.settings.system_prompt.empty());
+    const auto custom = parse_app_settings(R"({"system_prompt": "Be brief."})");
+    CHECK(custom.settings.system_prompt == "Be brief.");
+}
+
 TEST_CASE("app settings: a pre-schema file's default sampling values inherit the model's") {
     // The old writer saved all four whether the user chose them or not.
     const auto r = parse_app_settings(R"({"sampling": {"temperature": 0.8, "top_p": 0.9,

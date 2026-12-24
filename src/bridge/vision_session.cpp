@@ -939,6 +939,9 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         const bool single_batch = !single_opt_out;
         const char* single_reason = nullptr;
         int32_t rc = -2;
+        if (request.on_prompt_progress)
+            request.on_prompt_progress(static_cast<int>(need), 0, 0,
+                                       elapsed_ms(t_begin, std::chrono::steady_clock::now()));
         bool single_ok = false;
         H20Segments h20_seg;
         const std::function<void()> on_tower_done = [&] { log_phase("vision_tower"); };
@@ -969,6 +972,9 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             return set_err("failed to evaluate prompt + image");
         const auto t_prefill = std::chrono::steady_clock::now();
         const double prefill_ms = elapsed_ms(t_begin, t_prefill);
+        if (request.on_prompt_progress)
+            request.on_prompt_progress(static_cast<int>(n_past), 0, static_cast<int>(n_past),
+                                       prefill_ms);
         {
             const double ms = prefill_ms;
             char msg[160];
@@ -1097,6 +1103,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         log_output("[xllama] vision: sample\n");
         const int n_prompt = static_cast<int>(n_past);
         std::chrono::steady_clock::time_point t_first{};
+        double ttft_ms = 0.0;
         int n_out = 0;
         bool aborted = false;
         for (int i = 0; i < budget; ++i) {
@@ -1138,6 +1145,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             if (n_out == 0) {
                 t_first = std::chrono::steady_clock::now();
                 const double ttft = elapsed_ms(t_begin, t_first);
+                ttft_ms = ttft;
                 char msg[192];
                 const float* logits = llama_get_logits_ith(r.state.ctx.get(), -1);
                 if (logits && n_vocab > 0 && tok >= 0 && tok < n_vocab) {
@@ -1160,6 +1168,16 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                 log_output(msg);
             }
             ++n_out;
+            if (request.on_generation_timings) {
+                GenerationTimings timings;
+                timings.cache_n = 0;
+                timings.prompt_n = n_prompt;
+                timings.prompt_ms = prefill_ms;
+                timings.predicted_n = n_out;
+                timings.predicted_ms = elapsed_ms(t_prefill, std::chrono::steady_clock::now());
+                timings.ttft_ms = ttft_ms;
+                request.on_generation_timings(timings);
+            }
             if (trace) {
                 char msg[192];
                 const std::string shown = escape_log(piece, 40);
@@ -1192,8 +1210,8 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         }
         llama_batch_free(batch);
         log_phase("vision_decode");
+        const auto t_end = std::chrono::steady_clock::now();
         {
-            const auto t_end = std::chrono::steady_clock::now();
             const double ms = n_out > 1 ? elapsed_ms(t_first, t_end) : 0.0;
             char msg[160];
             std::snprintf(msg, sizeof(msg),
@@ -1211,6 +1229,10 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         result->n_prompt = n_prompt;
         result->n_generated = n_out;
         result->hit_limit = n_out >= budget;
+        result->n_p_eval = n_prompt;
+        result->t_p_eval_ms = prefill_ms;
+        result->t_eval_ms = elapsed_ms(t_prefill, t_end);
+        result->t_first_token_ms = ttft_ms;
         result->ok = true;
         return true;
     } catch (const std::exception& e) {
