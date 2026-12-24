@@ -222,6 +222,13 @@ for vec in 2 4; do
 		echo "WARNING: fxc refused gemm_q6_k_f32x_vec${vec} (cs_5_1); skipping vector header" >&2
 	fi
 done
+if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_vec2_a4_dxil.h" \
+	"shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl -D GEMM_VEC=2 -D Q6K_ALIGNED=1" \
+	"kGgmlD3d12GemmQ6KF32xVec2A4Dxil" /D "GEMM_VEC=2" /D "Q6K_ALIGNED=1"; then
+	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_q6_k_f32x_vec2_a4_dxil.h"
+	echo "WARNING: fxc refused gemm_q6_k_f32x_vec2_a4 (cs_5_1); skipping aligned header" >&2
+fi
 for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_n${cols}_dxil.h" \

@@ -458,6 +458,18 @@ foreach ($vec in @(2, 4)) {
     }
 }
 try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_vec.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_vec2_a4_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_vec.hlsl -D GEMM_VEC=2 -D Q6K_ALIGNED=1" `
+        -Symbol "kGgmlD3d12GemmQ6KF32xVec2A4Dxil" `
+        -Defines @("/D", "GEMM_VEC=2", "/D", "Q6K_ALIGNED=1") -FastMath -Dump "gemm_q6_k_vec2_a4"
+}
+catch {
+    Write-Host "WARNING: fxc refused gemm_q6_k_f32x_vec2_a4 (cs_5_1); skipping aligned header"
+    $a4Q6Out = Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_vec2_a4_dxil.h"
+    if (Test-Path $a4Q6Out) { Remove-Item -Force $a4Q6Out }
+}
+try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x_v2.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_v2_dxil.h") `
         -Source "shaders/ggml_d3d12_gemm_q6_k_f32x_v2.hlsl" -Symbol "kGgmlD3d12GemmQ6KF32xV2Dxil" -FastMath

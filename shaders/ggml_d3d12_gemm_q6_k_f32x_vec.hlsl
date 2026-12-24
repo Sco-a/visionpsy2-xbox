@@ -33,6 +33,9 @@
 #if GEMM_VEC != 2 && GEMM_VEC != 4
 #error GEMM_VEC must be 2 or 4
 #endif
+#ifndef Q6K_ALIGNED
+#define Q6K_ALIGNED 0
+#endif
 
 cbuffer Params : register(b0) {
     uint n;
@@ -101,6 +104,17 @@ void load_w_raw(uint k0, uint w_row_base, uint bstride, uint klocal,
     const uint ql_off = half * 64u + ((quarter & 1u) ? 32u : 0u) + klocal;
     const uint qh_off = 128u + half * 32u + klocal;
     const uint sc_idx = half * 8u + quarter * 2u + (klocal >> 4);
+#if Q6K_ALIGNED
+    // 212-byte padded blocks (d3d12-repack-q6k): every header, scale and
+    // ql/qh word is 4-byte aligned, so dword loads need no blend funnel.
+    d = f16tof32(W.Load(bb + 208u) & 0xffffu);
+    const uint sc_word = W.Load(bb + 192u + (sc_idx & ~3u));
+    s = (float)sbyte(sc_word, sc_idx & 3u);
+    ql0 = W.Load(bb + ql_off);
+    ql1 = W.Load(bb + ql_off + 4u);
+    qh0 = W.Load(bb + qh_off);
+    qh1 = W.Load(bb + qh_off + 4u);
+#else
     d = f16tof32(ld16(bb + 208u));
     const uint sc_word = ld32(bb + 192u + (sc_idx & ~3u));
     s = (float)sbyte(sc_word, sc_idx & 3u);
@@ -108,6 +122,7 @@ void load_w_raw(uint k0, uint w_row_base, uint bstride, uint klocal,
     ql1 = ld32(bb + ql_off + 4u);
     qh0 = ld32(bb + qh_off);
     qh1 = ld32(bb + qh_off + 4u);
+#endif
 }
 
 float q6_deq(float ds, uint qlw, uint qhw, uint sh, uint ql_sh, uint qh_sh) {
