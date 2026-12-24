@@ -245,12 +245,12 @@ inline constexpr int kD3d12GdnPrefillThreads = 128;   // GDN prefill, one group 
 inline constexpr int kD3d12GdnPrefillV2Threads = 256; // GDN prefill v2 (d3d12-gdn-v2.txt)
 inline constexpr int kD3d12GemmThreads = 256;         // A2 tiled Q4_K GEMM
 inline constexpr int kD3d12GemmTile = 64;             // rows / columns per GEMM group
-// On SM 5.1 (Xbox One S), the H78 software-pipelined Q4_K/Q6_K PSO at this
+// On SM 5.1 (Xbox One S), the software-pipelined Q4_K/Q6_K PSO at this
 // 64x64 shape is default-on; exact "0" in d3d12-gemm-pipe.txt opts out. Other
 // shader models keep it opt-in. A missing or failed blob keeps the shipping PSO.
 inline constexpr int kD3d12GemmTileRows128 = 128; // rows per group of the Q4_K 128x64 variant
-// H47 section 5.4 wave predicate for the Q4_K 128-row tile (256 threads, 8x4
-// accumulators, 25.3 KiB of LDS so 2 workgroups resident per CU, 24 across
+// Wave predicate for the Q4_K 128-row tile (256 threads, 8x4 accumulators,
+// 25.3 KiB of LDS so 2 workgroups resident per CU, 24 across
 // the One S's 12 CUs): dispatch it only where the tile-128 grid covers at
 // least three full waves, ceil(N/128) * ceil(ncols/64) >= 72, and keep the
 // 64x64 tile everywhere else. At ncols=304 (5 column tiles) that is
@@ -564,11 +564,11 @@ std::string format_d3d12_backend_profile(const D3d12PhaseStats& s);
 // platform, so a missing measurement is never reported as zero activity.
 bool ggml_d3d12_take_stats(D3d12PhaseStats* out);
 
-// --- Per-request knob refresh (H59 section 3.1, slice 1) ---
+// --- Per-request knob refresh ---
 // Pure tier-S knobs only: no PSO or root-signature creation is tied to them,
 // so a flip between requests needs no new device resource. The helpers take
 // the raw knob-file content (nullopt = file absent) and return the value to
-// store. Strict parse (H59 section 3.1a): only the exact trimmed "0"/"1"
+// store. Strict parse: only the exact trimmed "0"/"1"
 // (bools) or a whole-content in-range integer (numbers) applies; absent or
 // empty content applies the knob's init default; anything else is nullopt
 // (discard: the caller keeps the current backend value and logs the discard).

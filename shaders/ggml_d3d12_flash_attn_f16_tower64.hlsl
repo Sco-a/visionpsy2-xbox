@@ -1,12 +1,11 @@
 // Strided zero-copy FLASH_ATTN specialized for the vision tower (dk=64),
-// KVSTEP=64 successor of ggml_d3d12_flash_attn_f16_tower48.hlsl. The host
+// KVSTEP=64 variant of ggml_d3d12_flash_attn_f16_tower48.hlsl. The host
 // planner selects this kernel only under the same shape predicate as the
 // tower kernels (dk==64, has_mask==0, n_head==n_head_kv, K/V F16) plus its
 // own opt-in d3d12-fa-tower64.txt knob (see ggml_d3d12.cpp); every other
 // FLASH_ATTN_EXT shape keeps tower48/tower32/the generic kernel. The mask
 // SRV (t4) is bound by the host as usual but is never loaded here.
 //
-// Design: Plano/Agentes/Perf2/20-RELATORIOS/r3-tower-fa.md (Perf2 A3).
 // Same structure and barrier discipline as tower48 (one flat K/V LDS
 // backing store, V load fused into the softmax phase-1 segment, 6 barriers
 // per KV step, online softmax), retuned for half the steps and vector LDS:

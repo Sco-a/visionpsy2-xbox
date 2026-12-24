@@ -2,7 +2,7 @@
 // scalar per-head gate): chunkwise WY scan, chunk = 64 tokens, cooperative
 // LDS-tiled rewrite of ggml_d3d12_gdn_prefill_f32.hlsl (v1). Same root
 // signature, root constants and scratch layout as v1, so the host change is
-// a PSO swap (see Plano/Agentes/TTFT/heavy/h9-gdn-v2.md).
+// a PSO swap.
 //
 // Reference semantics (llama.cpp ggml-cpu ops.cpp,
 // ggml_compute_forward_gated_delta_net_one_chunk, scalar-gate branch).
@@ -323,20 +323,19 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
         GroupMemoryBarrierWithGroupSync(); // B stores visible to the solve loads
 
-        // ---- Forward solve (I + A) U = B, paired 32-column sub-tiles (H73,
-        // H49 section 4-P2). Each pass loads UT0 (columns j0..j0+31) and UT1
+        // ---- Forward solve (I + A) U = B, paired 32-column sub-tiles.
+        // Each pass loads UT0 (columns j0..j0+31) and UT1
         // (columns j0+32..j0+63) and solves both against the same packed A:
         // thread (seg = tid>>5, col = tid&31) sums r in [seg*8, seg*8+8) of
         // row i for both sub-tiles, reading each packed A[i][r] once; segment
         // 0 reduces both sets of 8 partials, in the same subtraction order the
         // unpaired solve used per sub-tile (segments 1..7, then segment 0).
-        // Per-element arithmetic is therefore identical to the unpaired solve
-        // (verified bit-for-bit in float32 simulation, see the H73 report);
+        // Per-element arithmetic is therefore identical to the unpaired solve;
         // only the barriers halve: 2 per row per pair, 260/chunk at clen=64.
         // When S leaves a single unpaired sub-tile, UT1 is zero-filled,
         // computed and discarded (no store-back), keeping the flow uniform.
-        // Phase measurement (H71): ksnap bit1 (host knob
-        // d3d12-gdn-phase-mask.txt = 2) starts the loop past the end, so the
+        // Phase mask: ksnap bit1 (host knob d3d12-gdn-phase-mask.txt = 2)
+        // starts the loop past the end, so the
         // whole solve body -- loads, barriers, store-back -- is skipped on a
         // uniform branch and the selftest gpu_ms (recorded before the
         // compare) times the remainder. Default mask 1 runs the solve.
@@ -432,7 +431,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             GroupMemoryBarrierWithGroupSync(); // UT reuse next pass
         }
 
-        // No zero-upper fill (H71 P1): the Gram loops only visit r0 <= i0
+        // No zero-upper fill: the Gram loops only visit r0 <= i0
         // tiles, so strict-upper AMAT blocks keep stale values -- but no
         // remaining phase reads them. The paired solve reads only packed
         // r < i entries (exactly the cells the Gram A epilogue wrote), the

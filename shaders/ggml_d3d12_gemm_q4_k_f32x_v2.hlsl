@@ -1,7 +1,7 @@
-// PROTOTYPE -- NOT WIRED YET. Q4_K x F32 GEMM v2: transposed float4 LDS
-// tiles so the inner loop issues two ds_read_b128 per k instead of eight
-// scalar ds_read_b32 (the ggml_d3d12_gemm_q8_0_v2.hlsl layout, here with the
-// H78 software pipeline and the Q4_K fill kept vectorized).
+// Q4_K x F32 GEMM v2: transposed float4 LDS tiles so the inner loop issues
+// two ds_read_b128 per k instead of eight scalar ds_read_b32 (the
+// ggml_d3d12_gemm_q8_0_v2.hlsl layout, with the software-pipelined Q4_K
+// fill).
 //
 // Numerical contract with ggml_d3d12_gemm_q4_k_f32x.hlsl (ROWS_TILE=64):
 // identical root constants (b0), resource bindings, dispatch
@@ -9,7 +9,7 @@
 // ascending inside a tile), dequant math and output layout. Only the LDS
 // layout, the thread-to-output mapping and the fill mapping change; every
 // output element sums the same products in the same order, so the result is
-// expected bit-identical (the H64 parity argument).
+// expected bit-identical.
 //
 // LDS layout: both tiles are stored transposed as [K_TILE][TILE/4] float4.
 //   sW[k][g] = rows 4g..4g+3 at k (4 consecutive W rows)

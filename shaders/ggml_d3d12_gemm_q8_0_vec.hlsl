@@ -1,31 +1,29 @@
-// Opt-in vectorized-LDS Q8_0 x F32 GEMM (row-major LDS, vector loads along k).
+// Vectorized-LDS Q8_0 x F32 GEMM (row-major LDS, vector loads along k).
 //
-// Same contract as ggml_d3d12_gemm_q8_0_fast.hlsl: 64x64 tile, 256 threads,
-// one thread owns a 4x4 output sub-tile, K_TILE=32. The fill, the software
-// pipeline (next tile's raw W/X loads issued before the current tile's FMA),
-// the epilogue arithmetic and the K summation order are unchanged.
+// Contract: same root constants b0 (8 dwords), bindings, dispatch
+// (ceil(n/64), ceil(ncols/64), 1), 64x64 tile, 256 threads, 4x4 output
+// sub-tile per thread, K_TILE=32, epilogue flags (c[7]: bit0 bias in t1,
+// bit1 residual in t2, bit2 GELU), and K summation order as
+// ggml_d3d12_gemm_q8_0_fast.hlsl.
 //
-// What changes:
-//   1. The two 64x32 LDS tiles are stored row-major as vectors along k
-//      (float2 stride 34 or float4 stride 36), so the inner loop reads each
-//      W/X vector with one ds_read_b64/b128 instead of 2/4 scalar loads:
-//      24 -> 20 (float2) or 18 (float4) instructions per k, 3 workgroups/CU
-//      still fit in 64 KiB LDS (17408 / 18432 B).
-//   2. Thread ownership is swapped: rows are tx + 16*sr and columns are
-//      ty + 16*sc (tx = tid&15, ty = tid>>4). Lanes 0..15 of a wavefront
-//      now share one column and write 16 consecutive rows, so the Y store
-//      and the residual load are 64-byte coalesced segments instead of 16
-//      scattered cache lines; the bias load is coalesced the same way. The
-//      LDS bank map stays conflict-free: W rows tx+16*ar give 16 distinct
-//      banks (float2) or 8 quads at the 2-cycle bandwidth floor (float4),
-//      and X rows ty+16*ac broadcast four distinct addresses per wavefront.
+// LDS layout: the two 64x32 tiles are row-major along k with a float2 stride
+// of 34 (17 float2 slots, 17408 B) or a float4 stride of 36 (9 float4 slots,
+// 18432 B), selected by VEC_WIDTH. Three workgroups fit in 64 KiB LDS per CU.
+// Each inner-loop step reads one W vector and one X vector per k pair:
+// 20 instructions/k (float2) or 18 (float4).
 //
-// Root constants b0 (8 dwords), identical to gemm_q8_0_fast:
+// Thread ownership: tx = tid & 15, ty = tid >> 4; rows are tx + 16*sr and
+// columns are ty + 16*sc (sr, sc in 0..3). Lanes 0..15 share one column and
+// write 16 consecutive rows, so Y stores, residual loads and bias loads are
+// 64-byte coalesced segments. The LDS bank map is conflict-free: W rows
+// tx+16*ar hit 16 distinct banks (float2) or 8 quads at the 2-cycle
+// bandwidth floor (float4), and X rows ty+16*ac broadcast four distinct
+// addresses per wavefront.
+//
+// Root constants b0 (8 dwords):
 //   c[0]=n (rows of W), c[1]=k_dim (multiple of 32), c[2]=ncols,
 //   c[3]=w_row_bytes, c[4]=x_stride (BYTES, K*4), c[5]=y_stride (floats),
-//   c[6]=nchunk (reserved, unused), c[7]=epilogue flags
-//   (bit0 bias in t1, bit1 residual in t2, bit2 GELU).
-// Dispatch(ceil(n/64), ceil(ncols/64), 1) -- PSO swap only.
+//   c[6]=nchunk (reserved, unused), c[7]=epilogue flags.
 
 #ifndef NUM_THREADS
 #define NUM_THREADS 256

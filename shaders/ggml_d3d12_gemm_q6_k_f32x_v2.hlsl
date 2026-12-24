@@ -1,6 +1,6 @@
-// PROTOTYPE -- NOT WIRED YET. Q6_K x F32 GEMM v2: transposed float4 LDS
-// tiles (two ds_read_b128 per k instead of eight scalar ds_read_b32) with
-// the H78 software pipeline. Sibling of ggml_d3d12_gemm_q4_k_f32x_v2.hlsl;
+// Q6_K x F32 GEMM v2: transposed float4 LDS tiles (two ds_read_b128 per k
+// instead of eight scalar ds_read_b32) with the software pipeline. Sibling
+// of ggml_d3d12_gemm_q4_k_f32x_v2.hlsl;
 // read its header first -- the LDS layout, the fill mapping (g4 = tid&15,
 // kq = tid>>4, kk0 = 2*kq) and the pipeline structure are identical.
 //

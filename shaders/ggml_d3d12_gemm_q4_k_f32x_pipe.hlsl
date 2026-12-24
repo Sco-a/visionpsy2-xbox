@@ -1,9 +1,6 @@
-// OPT-IN A/B VARIANT -- NOT THE SHIPPING KERNEL.
-//
-// Software-pipelined (H78) variant of ggml_d3d12_gemm_q4_k_f32x.hlsl at the
-// default 64x64 tile. The host must select this blob only for the explicit
-// A/B; if this blob is missing, fails to compile, or is not selected, the
-// host MUST fall back to the shipping PSO built from
+// Software-pipelined Q4_K x F32 GEMM (64x64 tile), selected by the host
+// through d3d12-gemm-pipe.txt where available. If this blob is missing, fails
+// to compile, or is not selected, the host falls back to the PSO built from
 // ggml_d3d12_gemm_q4_k_f32x.hlsl.
 //
 // Numerical contract with ggml_d3d12_gemm_q4_k_f32x.hlsl (ROWS_TILE=64):

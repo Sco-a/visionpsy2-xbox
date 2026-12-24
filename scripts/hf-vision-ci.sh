@@ -30,9 +30,6 @@
 # Outside HF Jobs the same script works on any Linux box with network access:
 #   container: bash scripts/hf-vision-ci.sh
 #
-# Companion doc: Plano/Agentes/OneS-GPU/70-VISION-GPU/20-RELATORIOS/r8-hf-ci.md
-# (exact `hf jobs run` invocation, job id, log summary, cost and open gaps).
-#
 # Exit codes: 0 = build and tests green; 1 = configure/build failed;
 #             2 = tests failed; 3 = clone/patch/setup failed.
 set -uo pipefail

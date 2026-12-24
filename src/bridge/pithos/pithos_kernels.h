@@ -2,8 +2,7 @@
  *
  * Pure C (no Windows headers, no COM) so it compiles on the Linux host for tests. P1/P3 own the
  * device, resources and command list; this module owns only the shader bytecode, the layouts, the
- * quantization/repack math and the dispatch records. See
- * Plano/Agentes/OneS-GPU/60-PITHOS-PORT/p2-contract.md for the full binding and pass-order table.
+ * quantization/repack math and the dispatch records.
  *
  * Upstream: Pithos (MIT, Copyright (c) 2026 benmaster82), src/kernels_dx*.hlsl, src/gpu_d3d12.c,
  * src/quant.c at commit 39f9b6fab021ec610844d1ae4b3cb30721d4af1c.

@@ -284,7 +284,7 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16packed.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_f16packed_dxil.h"
 	echo "WARNING: fxc refused gemm_f16packed (cs_5_1); skipping gemm_f16packed header" >&2
 fi
-# Same skip-if-refused treatment for the H36 register-fragment sibling
+# Same skip-if-refused treatment for the register-fragment sibling
 # (elem 29): a refusal is a finding, not a build failure.
 if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16reg.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16reg_dxil.h" \
@@ -292,7 +292,7 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16reg.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_f16reg_dxil.h"
 	echo "WARNING: fxc refused gemm_f16reg (cs_5_1); skipping gemm_f16reg header" >&2
 fi
-# Same skip-if-refused treatment for the H65 geometry-2 sibling (elem 31):
+# Same skip-if-refused treatment for the geometry-2 sibling (elem 31):
 # refill W once per 64x128 supertile and reuse it across both column tiles.
 if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_f16lds2.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gemm_f16lds2_dxil.h" \
@@ -380,8 +380,8 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_flash_attn_f16_tower64.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_flash_attn_f16_tower64_dxil.h"
 	echo "WARNING: fxc refused flash_attn_f16_tower64 (cs_5_1); skipping tower64 header" >&2
 fi
-# QT=48 tower variant: a refusal is a finding (H48 passo 0), not a build
-# failure, so skip only this header (the host's __has_include guard then
+# QT=48 tower variant: a refusal is not a build failure, so skip only
+# this header (the host's __has_include guard then
 # leaves fa_tower48_ready false; gemm_f16packed precedent). compile_one
 # runs under `if !`, which disables errexit inside it, so a refused
 # compile may still emit a partial header: remove it explicitly.
@@ -477,8 +477,8 @@ if ! compile_one "$ROOT/shaders/ggml_d3d12_half2_probe.hlsl" \
 	rm -f "$ROOT/shaders/generated/ggml_d3d12_half2_probe_f16_dxil.h"
 	echo "WARNING: fxc refused half2 probe MODE=1 (cs_5_1); skipping probe_f16 header" >&2
 fi
-# H60 decisive experiment (elem 30, H56 sec.5.1): three arms of the dressed
-# 4x4 half2 core - MODE=0 register frags, MODE=1 groupshared half2 frags,
+# half2 ldsprobe (elem 30): three arms of the dressed 4x4 half2 core -
+# MODE=0 register frags, MODE=1 groupshared half2 frags,
 # MODE=2 groupshared uint frags unpacked on read. Skip-on-refusal per arm,
 # like probe MODE=1 above (compile_one under `if !` disables errexit inside
 # it, so a refused compile may emit a partial header: remove it explicitly).

@@ -1,22 +1,17 @@
 // Opt-in 4x8-thread-tile Q8_0 x F32 GEMM (64x128 tile, 256 threads).
 //
-// Same contract as ggml_d3d12_gemm_q8_0_vec.hlsl (root constants, bindings,
-// epilogue flags), but the output tile is 64 rows x 128 columns and each
-// thread owns a 4x8 sub-tile:
+// Same root constants, bindings and epilogue flags as
+// ggml_d3d12_gemm_q8_0_vec.hlsl; the output tile is 64 rows x 128 columns and
+// each thread owns a 4x8 sub-tile:
 //   - rows: tx + 16*sr (sr 0..3), cols: ty + 16*sc (sc 0..7), with
 //     tx = tid&15, ty = tid>>4 (0..15);
-//   - inner loop per 2 k: 4 W float2 + 8 X float2 = 12 LDS reads for 64 FMA
-//     (38 instructions/k, 84% issue ceiling) and 1.5 B of LDS per FMA
-//     instead of 2 B, so the LDS bandwidth that capped the 4x4 kernels drops
-//     to 75% of the FMA cycles;
+//   - inner loop per 2 k: 4 W float2 + 8 X float2 (12 LDS reads) for 64 FMA;
 //   - fill: 256 threads fill one W row each (4 threads/row, 8 floats) and two
-//     X rows each (row_l and row_l+64), so the dequant math and bank map are
-//     unchanged from the 4x4 kernel;
-//   - output: lanes 0..15 share one column and write 16 consecutive rows,
-//     keeping the 64-byte coalesced Y/residual/bias access.
-// LDS is 64*34*4 + 128*34*4 = 26112 B, so 2 workgroups fit per CU (8
-// wavefronts/CU). The host gates this PSO to ncols % 128 == 0 and uses the
-// 64-column vec2 kernel otherwise.
+//     X rows each (row_l and row_l+64), with the 4-threads-per-row mapping;
+//   - output: lanes 0..15 share one column and write 16 consecutive rows.
+// LDS is 64*34*4 + 128*34*4 = 26112 B (2 workgroups/CU). The host dispatches
+// this PSO only when ncols % 128 == 0 and uses the 64-column vec2 kernel
+// otherwise.
 
 #ifndef NUM_THREADS
 #define NUM_THREADS 256

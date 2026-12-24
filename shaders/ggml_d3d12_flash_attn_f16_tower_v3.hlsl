@@ -1,18 +1,17 @@
-// Strided zero-copy FLASH_ATTN for the vision tower (dk=64), v3.
+// Strided zero-copy FLASH_ATTN for the vision tower (dk=64), four barriers
+// per KV step.
 //
-// Same contract, root constants, bindings, dispatch(ceil(N/48), n_head, 1),
-// 256 threads, QT=48, KVSTEP=32 and float4 LDS rows as tower_v2. The change
-// is the softmax schedule: one thread per query row (tid < 48) owns all 32
-// scores, so the two partMax/partSum reduction barriers disappear and the V
-// fill overlaps the softmax in the same segment. Barriers per KV step drop
-// from 6 to 4 (K fill, QK, V+softmax, PV), and partMax/partSum LDS (1536 B)
-// is removed (LDS 28,672 B).
+// Contract: same root constants, bindings, dispatch(ceil(N/48), n_head, 1),
+// 256 threads, QT=48, KVSTEP=32 and float4 LDS rows as tower_v2.
 //
-// QK and PV are unchanged from v2: QK sweeps d in 16 float4 steps with the
-// 3x2 register tile and {sp, sp+16} slot map; PV reads one V float4 plus
-// three p scalars per KV slot for 12 FMA. The softmax sum order is the
-// natural slot order 0..31 instead of the four 8-slot partial sums; the
-// selftest tolerance is 1e-4.
+// Softmax: one thread per query row (tid < 48) owns all 32 scores, so there
+// are no partMax/partSum reductions and the V fill overlaps softmax in the
+// same segment. The group barriers per KV step are K fill, QK, V+softmax and
+// PV. LDS is 28672 B (q 13056 + kv 8704 + p 6336 + state 576).
+//
+// QK: 3x2 register tile, 16 float4 steps over d4, slots {sp, sp+16}, 3 Q +
+// 2 K float4 -> 24 FMA. PV: 3 rows x 4 contiguous dims, one V float4 + three
+// p scalars -> 12 FMA. The softmax sum runs in slot order 0..31.
 
 #ifndef NUM_THREADS
 #define NUM_THREADS 256

@@ -28,8 +28,7 @@
 // LDS budget: q 32*65*4=8320 B + kv union 2112*4=8448 B + p 32*33*4=4224 B
 // + partMax/partSum 2*1024 B + mrow/lrow/alpha 384 B = 23424 B (~22.9 KiB),
 // under the 32 KiB groupshared budget. Strides 65/33 (elem+1) keep the
-// load-store patterns conflict-free (see the index simulation in
-// Plano/Agentes/TTFT/heavy/h23-fa-tower-kernel.md).
+// load-store patterns conflict-free.
 //
 // b0 is byte-identical to the generic kernel (same 16 dwords; the host
 // planner needs no tower-specific constants):
@@ -148,7 +147,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     // K/V staging mapping (both loads): kv_local = tid>>3 (32 KV rows),
     // chunk = tid&7 loading two groups of 4 dims (d and d+32), one Load2
     // (4 x F16) per group. With these strides every store of a warp hits
-    // distinct banks (simulation in the H23 report).
+    // distinct banks.
     const uint ld_kv = tid >> 3;
     const uint ld_chunk = tid & 7u;
 

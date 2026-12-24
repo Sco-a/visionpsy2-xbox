@@ -9,7 +9,7 @@
     build regenerates them natively before MSBuild. Output symbols and header
     shape match scripts/compile-gpugemv-fxc.sh. The default /Od blobs are the
     coherent baseline; -Optimization /O2 enables the branchless FXC_O2_SAFE
-    helpers and must be validated for text coherence on the console first.
+    helpers and requires console text-coherence validation before use.
 #>
 
 param(
@@ -183,7 +183,7 @@ function Compile-One {
     }
 }
 
-# Passo 0 (H60/H56 sec.5.0): /Fc text disassembly of the cs_5_1 blob (DXBC,
+# DXIL dump: /Fc text disassembly of the cs_5_1 blob (DXBC,
 # called "DXIL" in this repo's header names) into
 # shaders/generated/dxil-dumps/<Name>.txt and one DXIL-DUMP count line per
 # shader in the CI log. The dump is requested with Compile-One -Dump, so the
@@ -583,8 +583,8 @@ try {
 }
 catch {
     # Same skip-on-refusal treatment as gemm_f16packed/gemm_f16reg above
-    # (H65 geometry 2, elem 31): a cs_5_1 refusal is a finding, not a build
-    # failure; the host's __has_include guard then leaves the
+    # (geometry 2, elem 31): a cs_5_1 refusal is not a build failure;
+    # the host's __has_include guard leaves the
     # gemm_f16lds2 case absent instead of half-measured.
     Write-Host "WARNING: fxc refused gemm_f16lds2 (cs_5_1); skipping gemm_f16lds2 header"
     $lds2F16Out = Join-Path $Generated "ggml_d3d12_gemm_f16lds2_dxil.h"
@@ -697,8 +697,8 @@ try {
 }
 catch {
     # FXC may refuse the QT=48 tower variant at cs_5_1 (e.g. groupshared
-    # budget). That refusal is itself a finding (H48 porteiro passo 0), so
-    # skip only this header: the host's __has_include guard then leaves
+    # budget). Skip only this header on refusal: the host's __has_include
+    # guard then leaves
     # fa_tower48_ready false and the planner keeps tower32/generic instead
     # of failing the whole regeneration (gemm_f16packed precedent).
     Write-Host "WARNING: fxc refused flash_attn_f16_tower48 (cs_5_1); skipping tower48 header"
@@ -822,12 +822,11 @@ catch {
     if (Test-Path $probeF16Out) { Remove-Item -Force $probeF16Out }
 }
 
-# H60 decisive experiment (elem 30, H56 sec.5.1): three arms of the dressed
-# 4x4 half2 core - MODE=0 register frags, MODE=1 groupshared half2 frags,
-# MODE=2 groupshared uint frags unpacked on read. Each arm gets the probe's
-# skip-on-refusal treatment: an FXC refusal at cs_5_1 is itself a finding
-# (packed half unreachable through that operand source), so skip only that
-# header; the host's __has_include guard requires all three headers, so the
+# half2 ldsprobe (elem 30): three arms of the dressed 4x4 half2 core -
+# MODE=0 register frags, MODE=1 groupshared half2 frags, MODE=2 groupshared
+# uint frags unpacked on read. Each arm gets the probe's skip-on-refusal
+# treatment: skip only a refused header; the host's __has_include guard
+# requires all three headers, so the
 # half2_ldsprobe case stays absent instead of half-measured.
 try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_half2_ldsprobe.hlsl") `

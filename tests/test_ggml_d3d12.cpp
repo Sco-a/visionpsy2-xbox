@@ -227,7 +227,7 @@ TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
     CHECK_FALSE(d3d12_default_q4k_f32x(true, 0));     // query failed
 }
 
-TEST_CASE("ggml_d3d12: Q4_K 128-row GEMM tile follows the H47 wave predicate") {
+TEST_CASE("ggml_d3d12: Q4_K 128-row GEMM tile follows the wave predicate") {
     // ncols=304 is 5 column tiles: the variant needs ceil(N/128) >= 15.
     CHECK(d3d12_gemm_q4k_tile128(2048, 304));       // LM gate/up, z: 16*5 = 80 groups
     CHECK(d3d12_gemm_q4k_tile128(4096, 304));       // LM attn QG: 160 groups
@@ -472,7 +472,7 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
     t.ne10 = 0; // no rows to gather: a no-op the backend still owns
     CHECK(d3d12_get_rows_supported(t));
     t = d;
-    t.src0_type = GGML_TYPE_Q4_K; // VisionPsy2 tied token_embd (H30); d has K=2048
+    t.src0_type = GGML_TYPE_Q4_K; // VisionPsy2 tied token_embd; d has K=2048
     CHECK(d3d12_get_rows_supported(t));
     t.src0_in_weight_buffer = false; // the Q4_K kernel reads only D3D12_Weights
     CHECK_FALSE(d3d12_get_rows_supported(t));
@@ -1469,7 +1469,7 @@ TEST_CASE("ggml: shortconv output pinning prevents allocator reuse") {
     ggml_free(ctx);
 }
 
-// --- Per-request knob refresh helpers (H59 section 3.1 slice 1) ---
+// --- Per-request knob refresh helpers ---
 // Strict parse: exact trimmed "0"/"1" or a whole in-range integer applies;
 // absent/empty applies the init default; anything else is a discard
 // (nullopt = caller keeps the current backend value).

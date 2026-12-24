@@ -1,30 +1,26 @@
-// Strided zero-copy FLASH_ATTN for the vision tower (dk=64), vectorized-LDS
-// successor of ggml_d3d12_flash_attn_f16_tower48.hlsl.
+// Strided zero-copy FLASH_ATTN for the vision tower (dk=64) with float4 LDS
+// rows.
 //
-// Same contract, root constants (b0, 16 dwords), bindings (Q F32 t1, K/V F16
-// t2/t3, unused Mask t4, Y F32 u0), dispatch(ceil(N/48), n_head, 1), 256
-// threads, QT=48 query rows, KVSTEP=32 KV positions, 6 barriers per KV step
-// and identical online-softmax update order.
+// Contract: root constants b0 (16 dwords), bindings (Q F32 t1, K/V F16 t2/t3,
+// unused Mask t4, Y F32 u0), dispatch(ceil(N/48), n_head, 1), 256 threads,
+// QT=48 query rows, KVSTEP=32 KV positions and online softmax in F32.
 //
-// What changes: the LDS tiles are stored row-major along the head dimension
-// as float4 (68-float stride), so QK and PV read full 128-bit vectors instead
-// of scalar elements.
-//   - QK keeps the 3x2 register tile (rows {3*rp+j}, KV slots {sp, sp+16}),
-//     but sweeps d in 16 float4 steps: per step 3 Q float4 + 2 K float4 feed
-//     24 FMA (29 instructions per 4 d, vs 22 scalar loads for 24 FMA before).
-//     Slot map {sp, sp+16} keeps the 16 lane addresses on distinct bank quads
-//     under the 17-float4 stride (the old {2*sp, 2*sp+1} map would collapse
-//     to 4 quads).
-//   - K/V fill stores one float4 per 4 dims (same global Load2 pattern,
-//     just no transpose into [d][kv]).
-//   - PV owns 3 rows x 4 contiguous dims (4*dg + 0..3) and reads one V float4
-//     + 3 p scalars per KV slot: 4 loads for 12 FMA (was 7 loads for 12 FMA).
-// LDS budget: q 48*68*4=13056 B + kv 32*68*4=8704 B + p 48*33*4=6336 B
-// + partMax/partSum 2*768 B + mrow/lrow/alpha 576 B = 30208 B (< 32 KiB).
+// LDS layout: q 48*68*4=13056 B, kv 32*68*4=8704 B, p 48*33*4=6336 B,
+// partMax/partSum 2*768 B, mrow/lrow/alpha 576 B (30208 B total, < 32 KiB).
+// Q/K/V rows are stored as float4 with a 68-float stride.
+//   - QK: 3x2 register tile (rows {3*rp+j}, KV slots {sp, sp+16}); 16 float4
+//     steps over d4, 3 Q float4 + 2 K float4 -> 24 FMA. The slot map
+//     {sp, sp+16} keeps the 16 lane addresses on distinct bank quads under
+//     the 17-float4 stride.
+//   - K/V fill stores one float4 per 4 dims (same global Load2 pattern).
+//   - PV: 3 rows x 4 contiguous dims (4*dg + 0..3), one V float4 + three p
+//     scalars per KV slot -> 12 FMA.
+//   - Softmax uses four threads per query row (192 active threads) with
+//     partMax/partSum reductions; six group barriers per KV step.
 // Precision: QK dot and PV accumulation keep d/slot ascending order in F32;
 // F16 is a load format only.
 //
-// b0 layout (identical to the other tower kernels):
+// b0 layout:
 //   c[0]=n_kv c[1]=N c[2]=n_head c[3]=n_head_kv c[4]=dk=64 c[5]=scale bits
 //   c[6]=q_nb1 c[7]=q_nb2 c[8]=k_nb1 c[9]=k_nb2 c[10]=v_nb1 c[11]=v_nb2
 //   c[12]=mask_nb1 c[13]=has_mask c[14]=kv_step_pad c[15]=flags

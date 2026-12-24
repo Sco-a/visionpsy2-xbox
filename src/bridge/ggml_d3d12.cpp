@@ -1420,8 +1420,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h"
         #endif
-  // Optional software-pipelined GEMM A/B variants. Each blob is independent:
-        // a missing header leaves the corresponding shipping PSO untouched.
+  // Optional GEMM variants. Each blob is independent: a missing header
+        // leaves the corresponding shipping PSO untouched.
         #if __has_include("ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h")
             #define XLLAMA_D3D12_HAS_Q4K_PIPE 1
             #include "ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h"
@@ -1497,7 +1497,7 @@ int pso_for(ggml_type t) {
 struct Gpu {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
-    // Async submit ring (d3d12-async-submit.txt, H28 F1): each slot owns its
+    // Async submit ring (d3d12-async-submit.txt): each slot owns its
     // allocator, command list, q8 activation scratch and timestamp readbacks,
     // so the collector can record batch N+1 into the idle slot while the GPU
     // runs batch N. The backend fence stays single and monotonic; waiting a
@@ -1542,8 +1542,8 @@ struct Gpu {
     bool f32x_gemm_q4k_n32_ready = false;
     // Q4_K 128x64 GEMM variant (raw cache idx 6): created at init only when
     // the knob is on; the dispatch falls back to the 64-row tile on any miss.
-    bool gemm_tile128 = false; // d3d12-gemm-tile128.txt = 1 enables (porteiro FAIL 2026-12-16)
-    bool gemm_pipe = false;    // d3d12-gemm-pipe.txt = 1 enables the H78 A/B PSO
+    bool gemm_tile128 = false; // d3d12-gemm-tile128.txt: 128-row Q4_K GEMM tile
+    bool gemm_pipe = false;    // d3d12-gemm-pipe.txt: software-pipelined GEMM PSO
     bool gemm_pipe_q4k_ready = false;
     bool gemm_pipe_q6k_ready = false;
     bool gemm_f32x_v2 = false; // d3d12-gemm-f32x-v2.txt: float4 LDS variants
@@ -1558,7 +1558,7 @@ struct Gpu {
     bool gemm_tile4x8 = false; // d3d12-gemm-tile4x8.txt: Q8_0 4x8 thread tile
     bool gemm_tile4x8_q80_ready = false;
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
-    bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 v2 A/B
+    bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 variant
     bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
     bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
@@ -1651,21 +1651,20 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_rmsnorm, pso_silu, pso_elem_add, pso_mul, pso_ssm_conv;
     ComPtr<ID3D12PipelineState> pso_softmax, pso_swiglu, pso_fa, pso_softplus, pso_sigmoid,
         pso_scale, pso_fill;
-    // H27 half2 probe (elem 26): MODE=0 float and MODE=1 half2 PSOs.
+    // half2 probe (elem 26): MODE=0 float and MODE=1 half2 PSOs.
     ComPtr<ID3D12PipelineState> pso_half2_probe_f32, pso_half2_probe_f16;
-    // H34 slice 1 packed GEMM (elem 28): direct submit_ops selftest only, no
-    // production gate/collector yet. Created in the elementwise block.
+    // Packed F16 GEMM (elem 28): direct submit_ops selftest only, no
+    // production gate/collector. Created in the elementwise block.
     ComPtr<ID3D12PipelineState> pso_gemm_f16packed;
-    // H36 iteration 2 register-fragment GEMM (elem 29): same direct
-    // submit_ops selftest only; no LDS operand passing (see the shader).
+    // Register-fragment F16 GEMM (elem 29): same direct submit_ops selftest
+    // only; no LDS operand passing (see the shader).
     ComPtr<ID3D12PipelineState> pso_gemm_f16reg;
-    // H65 geometry 2 packed GEMM (elem 31): 64x128 supertile, W tile filled
-    // once per K chunk and reused across both column tiles over LDS half2
-    // (the operand source the H60 probe validated at 1.130 TFLOPS).
+    // Geometry 2 packed F16 GEMM (elem 31): 64x128 supertile, W tile filled
+    // once per K chunk and reused across both column tiles over LDS half2.
     ComPtr<ID3D12PipelineState> pso_gemm_f16lds2;
-    // H60 decisive experiment (elem 30, H56 sec.5.1): MODE=0 register frags,
-    // MODE=1 groupshared half2 frags, MODE=2 groupshared uint + unpack frags.
-    // All three PSOs must exist or the half2_ldsprobe case stays absent.
+    // half2 LDS probe (elem 30): MODE=0 register frags, MODE=1 groupshared
+    // half2 frags, MODE=2 groupshared uint + unpack frags. All three PSOs
+    // must exist or the half2_ldsprobe case stays absent.
     ComPtr<ID3D12PipelineState> pso_half2_ldsprobe_reg, pso_half2_ldsprobe_ldsh,
         pso_half2_ldsprobe_ldsu;
     // C8: KV/state writes in the graph's submission, opt-in until text is gated.
@@ -1702,7 +1701,7 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_gdn_prefill_v3;
     bool gdn_split = false, gdn_prefill_v3_ready = false; // d3d12-gdn-split.txt
     bool gdn_decode = false; // d3d12-gdn-decode.txt opt-out: T == 1 via the v2 PSO
-    // H71 phase-measurement mask forwarded as fa_c[6] (shader ksnap):
+    // Phase-measurement mask forwarded as fa_c[6] (shader ksnap):
     // 1 = normal (default); bit1 (2) skips the v2 solve -- timing only,
     // results are wrong on purpose. Absent/invalid knob keeps 1.
     std::uint32_t gdn_phase_mask = 1;                            // d3d12-gdn-phase-mask.txt
@@ -1715,7 +1714,7 @@ struct Gpu {
     bool fa_d256 = true; // d3d12-fa-d256.txt = 0 disables the dk=256 FA
     bool fa_d256_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_tower; // vision-tower FA, dk=64 no-mask
-    bool fa_tower = true; // d3d12-fa-tower.txt = 0 disables (opt-out, porteiro PASS)
+    bool fa_tower = true;                     // d3d12-fa-tower.txt = 0 disables (opt-out)
     bool fa_tower_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_tower48; // tower FA QT=48 transposed, dk=64
     bool fa_tower48 = true;                     // d3d12-fa-tower48.txt = 0 disables (opt-out)
@@ -1891,8 +1890,9 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 
         #ifdef XLLAMA_D3D12_HAS_F32X
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 gemm128x64
-// (Q4_K only), 7 software-pipelined Q4_K/Q6_K A/B variant, 8 transposed v2
-// A/B variant, 9/10 row-major vectorized-LDS variant (float2/float4).
+// (Q4_K only), 7 software-pipelined Q4_K/Q6_K variant, 8 transposed float4
+// variant, 9/10 row-major vectorized-LDS variant (float2/float4), 11 Q8_0
+// 4x8 64x128 tile.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
     static ID3D12PipelineState* q4k[12] = {};
     static ID3D12PipelineState* q6k[12] = {};
@@ -2436,9 +2436,8 @@ bool init_gpu(Gpu& g) {
         err = d3d12c::hr_message("CreateCommandQueue", hr);
         return false;
     }
-    // Opt-out (default on): porteiro PASS - full selftest suite, 10-request
-    // soak clean, H20 profile wall-gpu tower 26->5 ms / lm 30->20 ms.
-    // Exact "0" content restores the synchronous slot-0 path.
+    // Opt-out (default on). Exact "0" content restores the synchronous
+    // slot-0 path.
     {
         const std::string async_knob = read_local_text("d3d12-async-submit.txt");
         const auto async_first = async_knob.find_first_not_of(" \t\r\n");
@@ -2493,11 +2492,8 @@ bool init_gpu(Gpu& g) {
     }
             #ifdef XLLAMA_D3D12_HAS_FA_TOWER
     {
-        // Opt-in (default off): the planner swaps in the tower PSO only
-        // when this knob is on, so production keeps the generic dk64 FA.
-        // Opt-out (default on): the tower FA porteiro passed on console
-        // (rel=1.49e-06, 21.74ms -> 11.88ms/layer, TTFT -~120ms). Exact "0"
-        // content falls back to the generic dk64 FA kernel.
+        // Opt-out (default on): exact "0" content falls back to the generic
+        // dk64 FA kernel.
         {
             const std::string fa_tower_knob = read_local_text("d3d12-fa-tower.txt");
             const auto fa_first = fa_tower_knob.find_first_not_of(" \t\r\n");
@@ -2509,12 +2505,9 @@ bool init_gpu(Gpu& g) {
             #endif
             #ifdef XLLAMA_D3D12_HAS_FA_TOWER48
     {
-        // Opt-in (default off): tower48 (QT=48, transposed dispatch)
-        // wins over tower32 when this knob is on; absent/0 keeps the
-        // current tower32/generic selection untouched (H48 S1).
-        // Opt-out (default on): console porteiro with the knob file present
-        // measured 10.14ms vs 11.85ms tower32 baseline. Exact "0" content
-        // falls back to tower32; planner precedence unchanged.
+        // Opt-out (default on): tower48 (QT=48, transposed dispatch).
+        // Exact "0" content falls back to tower32; planner precedence
+        // unchanged.
         {
             const std::string t48_knob = read_local_text("d3d12-fa-tower48.txt");
             const auto t48_first = t48_knob.find_first_not_of(" \t\r\n");
@@ -2551,8 +2544,8 @@ bool init_gpu(Gpu& g) {
     g.kv_ops = d3d12_flag_enabled(read_local_text("d3d12-kv-ops.txt"));
         #endif
         #ifdef XLLAMA_D3D12_HAS_SHORTCONV_FUSED
-    // Default on for qwen35/qwen35moe (validated on console, patch 0018);
-    // other architectures keep the explicit opt-in. Exact "0" opts out.
+    // Default on for qwen35/qwen35moe; other architectures keep the explicit
+    // opt-in. Exact "0" opts out.
     g.shortconv_fused_explicit = d3d12_flag_enabled(read_local_text("d3d12-shortconv-fused.txt"));
     g.shortconv_fused = !knob_opt_out("d3d12-shortconv-fused.txt");
     g.shortconv_v2 = !knob_opt_out("d3d12-shortconv-v2.txt");
@@ -2588,7 +2581,7 @@ bool init_gpu(Gpu& g) {
     g.gdn_decode = !knob_opt_out("d3d12-gdn-decode.txt");
     g.gdn_split = d3d12_flag_enabled(read_local_text("d3d12-gdn-split.txt"));
     {
-        // H71: 0..3 accepted (bit1 = skip-solve measurement); anything else
+        // 0..3 accepted (bit1 = skip-solve measurement); anything else
         // (absent, garbage, out of range) keeps the normal mask 1.
         const std::string raw = read_local_text("d3d12-gdn-phase-mask.txt");
         if (!raw.empty()) {
@@ -2602,16 +2595,11 @@ bool init_gpu(Gpu& g) {
     g.gemm_v2 = !knob_opt_out("d3d12-gemm-v2.txt");
     // Init-only: the supertile PSO is created during backend initialization.
     g.gemm_q8super = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8super.txt"));
-    // Q4_K 128x64 GEMM tile (H47 section 5.4): opt-out, absent = on, so the
-    // A/B is this knob alone with the wave predicate deciding per shape.
-    // Opt-in after console porteiro FAIL (2026-12-16, pkg .69): the 128-row
-    // tile measured 0.29-0.34 TF at LM @304 shapes vs 0.60-0.67 for 64x64
-    // (occupancy cliff under /Od, as the H70 risk register predicted). The
-    // kernel and predicate stay for reference; d3d12-gemm-tile128.txt = 1
-    // re-enables for future A/Bs.
+    // Q4_K 128x64 GEMM tile: opt-in via d3d12-gemm-tile128.txt = 1, gated by
+    // d3d12_gemm_q4k_tile128() per shape.
     g.gemm_tile128 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile128.txt"));
-    // H78 prefetch is the default on the One S (SM 5.1); exact "0" opts out.
-    // Other shader models keep the experimental opt-in behavior.
+    // Software-pipelined Q4_K/Q6_K GEMM is default-on on SM 5.1 (One S); exact
+    // "0" opts out. Other shader models keep it opt-in.
     g.gemm_pipe = g.shader_model == 0x51
                       ? !knob_opt_out("d3d12-gemm-pipe.txt")
                       : d3d12_flag_enabled(read_local_text("d3d12-gemm-pipe.txt"));
@@ -2644,7 +2632,7 @@ bool init_gpu(Gpu& g) {
         }
     }
     // Debug instrumentation reads staging/outputs right after a submission,
-    // so it forces the synchronous ring (H28 section 4.5).
+    // so it forces the synchronous ring.
     g.async_ring =
         (g.async_submit && !g.vision_oplog && !g.vision_submit_each && g.slots[1].cl) ? 2 : 1;
     log_output(std::string("[xllama] d3d12: async_submit=") + (g.async_submit ? "1" : "0") +
@@ -4680,9 +4668,9 @@ struct Op {
     bool fa_tower48 = false;
     // Tower64 variant (QT=32, KV=64, K/V F16 in LDS): wins over tower48.
     bool fa_tower64 = false;
-    // Tower v2 (QT=48, float4-LDS rows): wins over tower64/tower48.
+    // Tower attention variants for dk=64 without mask. The planner uses the
+    // first ready variant in the order v3, v2, tower64, tower48, tower32.
     bool fa_tower_v2 = false;
-    // Tower v3 (v2 + one-thread-per-row softmax, 4 barriers/step): wins over v2.
     bool fa_tower_v3 = false;
     std::uint32_t fa_splits = 0;
     // elem 16: b is a per-token [1,1,N] scale (Ministral inp_attn_scale).
@@ -5361,21 +5349,21 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 } else if (op.elem == 30) { // half2 LDS probe: same layout as elem 26
                     c[0] = op.total;
                     c[1] = op.sc_d;
-                } else if (op.elem == 28) { // GEMM F16 packed: gemm_f16 molde (8 dwords)
+                } else if (op.elem == 28) { // GEMM F16 packed: 8 dwords
                     c[0] = op.sc_d;         // n
                     c[1] = op.sc_e;         // k_dim
                     c[2] = op.sc_t;         // ncols
                     c[3] = op.sc_s;         // w_row_bytes
                     c[4] = op.eps_bits;     // x_stride (bytes)
                     c[5] = op.fa_dk;        // y_stride (floats)
-                } else if (op.elem == 29) { // GEMM F16 reg: same 8-dword molde
+                } else if (op.elem == 29) { // GEMM F16 reg: same 8-dword layout
                     c[0] = op.sc_d;         // n
                     c[1] = op.sc_e;         // k_dim
                     c[2] = op.sc_t;         // ncols
                     c[3] = op.sc_s;         // w_row_bytes
                     c[4] = op.eps_bits;     // x_stride (bytes)
                     c[5] = op.fa_dk;        // y_stride (floats)
-                } else if (op.elem == 31) { // GEMM F16 LDS geom 2: same molde
+                } else if (op.elem == 31) { // GEMM F16 LDS geom 2: same layout
                     c[0] = op.sc_d;         // n
                     c[1] = op.sc_e;         // k_dim
                     c[2] = op.sc_t;         // ncols
@@ -6247,7 +6235,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                                 : 0), // pad0 = ncols for cols2
                                   op.epi_out ? op.epi_flags : 0u};
             const bool fx_q4k = fx && sw_w->type == GGML_TYPE_Q4_K;
-            // H47 section 5.4: the 128-row Q4_K tile replaces the 64-row one
+            // The 128-row Q4_K tile replaces the 64-row one
             // only on the 64-column GEMM path (fx_cols == 64; the narrow
             // tiles and the MMV never see it), where the wave predicate
             // admits the shape and the opt-out knob is on. Q6_K is untouched.
@@ -6384,7 +6372,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         }
                         cl->SetPipelineState(pso);
                     } else if (fx_cols == 64 && g.gemm_q8_v2 && g.gemm_q80_v2_ready) {
-                        // float4-LDS Q8 A/B (inner-loop test).
+                        // float4-LDS Q8 variant.
                         cl->SetPipelineState(g.pso_gemm_q80_v2.Get());
                     } else if (fx_cols == 64 && g.gemm_v2 && g.gemm_q80_fast_ready) {
                         // gemm_q8_0_fast: same root constants, bindings and
@@ -6611,9 +6599,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     };
     std::unordered_map<const ggml_tensor*, FusedShortconv> sc_fuse;
     std::unordered_set<const ggml_tensor*> sc_skip;
-    // Arch-aware shortconv fusion: default on for qwen35/qwen35moe (patch 0018
-    // pins the reads); lfm2/lfm2moe stay opt-in via d3d12-shortconv-fused.txt=1
-    // until validated on console. Other architectures keep the knob ignored.
+    // Arch-aware shortconv fusion: default on for qwen35/qwen35moe (the builder
+    // pins the reads); lfm2/lfm2moe stay opt-in via d3d12-shortconv-fused.txt=1.
+    // Other architectures keep the knob ignored.
     const bool shortconv_qwen35 = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35) ||
                                   g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35MOE);
     const bool shortconv_lfm2 = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2) ||
@@ -7261,7 +7249,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     };
     std::vector<FaMaskTable> fa_masks;
     std::size_t used = 0;
-    // Async ring (H28 F1): `produced` tracks the batch being collected;
+    // Async ring: `produced` tracks the batch being collected;
     // produced_inflight tracks outputs of submitted-but-not-yet-harvested
     // batches by owning token. The collector stages into slots[cur_slot]
     // only (g.xq_ptr/g.xq_bytes mirror it); flush advances cur_slot and
@@ -8734,7 +8722,7 @@ bool ggml_d3d12_take_stats(D3d12PhaseStats* out) {
     return g.ok;
 }
 
-// Per-request tier-S refresh (H59 section 3.1 slice 1). File reads happen
+// Per-request tier-S refresh. File reads happen
 // before the lock; the pure resolvers map each content to the value to store
 // or nullopt (discard). The writes land under g.mu, the same mutex
 // graph_compute holds for its whole compute: acquiring it here is the proof
@@ -10094,7 +10082,7 @@ D3d12SelftestRow run_case(ggml_backend_t backend, const SelftestCase& sc) {
 }
 
 // GET_ROWS from a Q6_K weight (the tied token_embd path, #309) or a Q4_K
-// weight (the VisionPsy2 tied token_embd, H30): the GPU must equal ggml's
+// weight (the VisionPsy2 tied token_embd): the GPU must equal ggml's
 // dequantizer bit for bit, as the host emulation does.
 D3d12SelftestRow run_get_rows_case(ggml_backend_t backend, int n, int k,
                                    ggml_type type = GGML_TYPE_Q6_K,
@@ -13200,7 +13188,7 @@ D3d12SelftestRow run_rmsnorm_case(ggml_backend_t backend, const char* type, int 
     return row;
 }
 
-// H27 half2 probe (elem 26; direct submit_ops, not a ggml op, so no
+// half2 probe (elem 26; direct submit_ops, not a ggml op, so no
 // dev_supports_op gate). Runs MODE=0 (float) and MODE=1 (half2) on the same
 // buffers with equal scalar-equivalent FMA work (8 scalar chains vs 4 packed
 // chains per iteration; see shaders/ggml_d3d12_half2_probe.hlsl), times each
@@ -13290,13 +13278,13 @@ D3d12SelftestRow run_half2_probe_case() {
     return row;
 }
 
-// H60 decisive experiment (elem 30; direct submit_ops, not a ggml op, so no
+// half2 LDS probe (elem 30; direct submit_ops, not a ggml op, so no
 // dev_supports_op gate). Same dressed 4x4 half2 core in three arms - MODE=0
 // register fragments, MODE=1 groupshared half2 fragments, MODE=2 groupshared
 // uint fragments unpacked on read - on the same buffers with the same work
-// (see shaders/ggml_d3d12_half2_ldsprobe.hlsl; H56 sec.5). Times each arm via
-// last_gpu_ms (median of 3 measured runs after a 1024-iter warmup per arm,
-// per H56 sec.5.1; the H27 molde above times a single run) and reports
+// (see shaders/ggml_d3d12_half2_ldsprobe.hlsl). Times each arm via
+// last_gpu_ms (median of 3 measured runs after a 1024-iter warmup per arm;
+// the half2 probe above times a single run) and reports
 // "reg_ms=X ldsh_ms=Y ldsu_ms=Z tf_reg=.. tf_ldsh=.. tf_ldsu=.." in the
 // note, tf being scalar-equivalent TFLOPS over the fixed ~137 GFLOP funnel
 // (65536 threads x 32768 iters x 64 FLOP). ok=1 iff all nine measured
@@ -13330,7 +13318,7 @@ D3d12SelftestRow run_half2_ldsprobe_case() {
         row.error = "buffer allocation failed";
         return row;
     }
-    // +/-0.05 (H56 sec.5.1): the 16-deep accH partial stays in half range.
+    // +/-0.05: the 16-deep accH partial stays in half range.
     std::vector<float> values(static_cast<std::size_t>(kThreads));
     for (std::size_t i = 0; i < values.size(); ++i) {
         const std::uint32_t h = static_cast<std::uint32_t>(i * 2654435761u);
@@ -13404,14 +13392,14 @@ D3d12SelftestRow run_half2_ldsprobe_case() {
     return row;
 }
 
-// H34 slice 1 packed GEMM (elem 28; direct submit_ops, not a ggml op, so no
+// Packed F16 GEMM (elem 28; direct submit_ops, not a ggml op, so no
 // dev_supports_op gate and no collector/repack yet). F16-native weights and
 // F16-rounded activations in the real tower shapes (contract: n % 64 == 0,
 // k % 32 == 0, ncols % 64 == 0; see shaders/ggml_d3d12_gemm_f16packed.hlsl).
 // Reference in double over the F16-rounded operands (both operands dequantized
 // from their F16 bytes exactly), so the gate measures the kernel's half2
-// accumulation error, not the F32->F16 format error: rel <= 3e-3 (H34
-// sec.4.1/4.2). gpu_ms is the median of kSelftestTimedRuns like run_case, and
+// accumulation error, not the F32->F16 format error: rel <= 3e-3. gpu_ms is
+// the median of kSelftestTimedRuns like run_case, and
 // the success note carries tflops=<value> (the verify gate re-derives it from
 // gpu_ms and the shape), mirroring the half2_probe measurement row.
 D3d12SelftestRow run_gemm_f16packed_case(int n, int k, int ncols) {
@@ -13561,17 +13549,16 @@ D3d12SelftestRow run_gemm_f16packed_case(int n, int k, int ncols) {
     return row;
 }
 
-// H36 iteration 2 register-fragment GEMM (elem 29; direct submit_ops, not a
-// ggml op, so no dev_supports_op gate and no collector/repack yet). Same
-// F16-native operands, same 7 tower shapes and same double reference as
-// the slice-1 case above - only the kernel differs: packed half2 fragments
-// in registers, no LDS operand passing (see
-// shaders/ggml_d3d12_gemm_f16reg.hlsl; contract: n % 128 == 0, k % 32 == 0,
-// ncols % 64 == 0). The RNG seed is identical to slice 1's so the two rows
-// of a receipt see the same operands and stay directly comparable. The
-// accumulation segmentation is also slice 1's (half2 lanes reduced to F32
-// every 32 k), so the tolerance stays 3e-3 and the success note carries
-// tflops=<value> like slice 1.
+// Register-fragment F16 GEMM (elem 29; direct submit_ops, not a ggml op, so
+// no dev_supports_op gate and no collector/repack yet). Same F16-native
+// operands, same 7 tower shapes and same double reference as the packed
+// case above - only the kernel differs: packed half2 fragments in registers,
+// no LDS operand passing (see shaders/ggml_d3d12_gemm_f16reg.hlsl;
+// contract: n % 128 == 0, k % 32 == 0, ncols % 64 == 0). The RNG seed is
+// identical to the packed case's so the two rows of a receipt see the same
+// operands and stay directly comparable. The accumulation segmentation is
+// also the packed case's (half2 lanes reduced to F32 every 32 k), so the
+// tolerance stays 3e-3 and the success note carries tflops=<value>.
 D3d12SelftestRow run_gemm_f16reg_case(int n, int k, int ncols) {
     constexpr double kRegRelTol = 3e-3;
     D3d12SelftestRow row;
@@ -13666,7 +13653,7 @@ D3d12SelftestRow run_gemm_f16reg_case(int n, int k, int ncols) {
     std::vector<float> yf(static_cast<std::size_t>(n) * static_cast<std::size_t>(ncols));
     ggml_backend_tensor_get(y, yf.data(), 0, yf.size() * sizeof(float));
 
-    // Double reference over the F16-rounded operands, as in slice 1.
+    // Double reference over the F16-rounded operands, as in the packed case.
     const auto* traits = ggml_get_type_traits(GGML_TYPE_F16);
     std::vector<float> w_ref(static_cast<std::size_t>(n) * static_cast<std::size_t>(k));
     std::vector<float> x_ref(static_cast<std::size_t>(k) * static_cast<std::size_t>(ncols));
@@ -13718,15 +13705,14 @@ D3d12SelftestRow run_gemm_f16reg_case(int n, int k, int ncols) {
     return row;
 }
 
-// H65 geometry 2 (elem 31; direct submit_ops, not a ggml op, so no gate
-// yet). Same F16 operands, same 7 tower shapes, same RNG seed and same
-// double reference as the slice-1/f16reg cases (direct A/B in one receipt),
-// and the same 3e-3 gate; only the kernel differs: 64x128 supertile over
-// LDS half2, W tile filled once per 64k chunk and reused across both
-// column tiles, K_TILE=64 reduce segmentation (see
-// shaders/ggml_d3d12_gemm_f16lds2.hlsl; contract: n % 64 == 0,
-// k % 64 == 0, ncols % 128 == 0). The success note carries tflops=<value>
-// like slice 1.
+// Geometry 2 packed F16 GEMM (elem 31; direct submit_ops, not a ggml op, so
+// no gate yet). Same F16 operands, same 7 tower shapes, same RNG seed and
+// same double reference as the packed/register cases, and the same 3e-3
+// gate; only the kernel differs: 64x128 supertile over LDS half2, W tile
+// filled once per 64k chunk and reused across both column tiles, K_TILE=64
+// reduce segmentation (see shaders/ggml_d3d12_gemm_f16lds2.hlsl;
+// contract: n % 64 == 0, k % 64 == 0, ncols % 128 == 0). The success note
+// carries tflops=<value>.
 D3d12SelftestRow run_gemm_f16lds2_case(int n, int k, int ncols) {
     constexpr double kLds2RelTol = 3e-3;
     D3d12SelftestRow row;
@@ -13821,7 +13807,7 @@ D3d12SelftestRow run_gemm_f16lds2_case(int n, int k, int ncols) {
     std::vector<float> yf(static_cast<std::size_t>(n) * static_cast<std::size_t>(ncols));
     ggml_backend_tensor_get(y, yf.data(), 0, yf.size() * sizeof(float));
 
-    // Double reference over the F16-rounded operands, as in slice 1.
+    // Double reference over the F16-rounded operands, as in the packed case.
     const auto* traits = ggml_get_type_traits(GGML_TYPE_F16);
     std::vector<float> w_ref(static_cast<std::size_t>(n) * static_cast<std::size_t>(k));
     std::vector<float> x_ref(static_cast<std::size_t>(k) * static_cast<std::size_t>(ncols));
@@ -14220,11 +14206,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         {GGML_TYPE_Q6_K, "q6_k", 1024, 1024, 512},
         // VisionPsy2 LM shapes at ncols=304, the single-batch prefill width
         // (tile-64 GEMM, last column tile padded): all five projections.
-        // Q6_K is the interleaved-miolo porteiro (Braco 5-P1); Q4_K is the
-        // Load4 activation-fill porteiro (Braco 5-P2, same shapes).
-        // Braco 5-P3 (128x64 tile): the N>=2048 Q4_K rows dispatch the r128
-        // variant when d3d12-gemm-tile128.txt is absent, so these rows are
-        // also its on/off TF porteiro in one session (1024/512 stay 64x64).
+        // Q6_K and Q4_K share these shapes; rows with N>=2048 dispatch the
+        // 128-row Q4_K tile when d3d12-gemm-tile128.txt = 1 (1024/512 stay
+        // 64x64).
         {GGML_TYPE_Q6_K, "q6_k", 6144, 1024, 304},
         {GGML_TYPE_Q6_K, "q6_k", 2048, 1024, 304},
         {GGML_TYPE_Q6_K, "q6_k", 1024, 2048, 304},
@@ -14320,8 +14304,8 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(run_get_rows_case(backend, 2048, 768, GGML_TYPE_F32, &kHostBuft));
     }
     if (gpu().get_rows_q4k_ready && (include("get_rows") || include("get_rows_q4_k"))) {
-        // VisionPsy2 tied token_embd (H30): Q4_K at the real K=1024; n reuses
-        // the proven 65536-row shape above (the exact vocab is unconfirmed).
+        // VisionPsy2 tied token_embd: Q4_K at K=1024; n reuses the 65536-row
+        // shape above.
         out->push_back(run_get_rows_case(backend, 65536, 1024, GGML_TYPE_Q4_K));
     }
     // ROPE (d3d12-rope.txt): head_dim 128, q (16 heads) and GQA k (2), decode and
@@ -14429,21 +14413,21 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (gpu().kv_ops_ready && gpu().fill_ready && (gpu().elem_mask & 128u) != 0 &&
         include("cpy_fill_zero", 128, 0, 0))
         out->push_back(run_zero_elem_case(backend));
-    // H27 half2 probe (elem 26): emitted when both probe PSOs exist, which
+    // half2 probe (elem 26): emitted when both probe PSOs exist, which
     // needs the elementwise block at init (d3d12-elementwise.txt). Direct
     // submit_ops measurement, no ggml graph; see run_half2_probe_case.
     if (gpu().half2_probe_ready && include("half2_probe", 1, 1, 1))
         out->push_back(run_half2_probe_case());
-    // H60 decisive experiment (elem 30, H56 sec.5.1): emitted when all three
+    // half2 LDS probe (elem 30): emitted when all three
     // ldsprobe PSOs exist, which needs the elementwise block at init
     // (d3d12-elementwise.txt). Direct submit_ops measurement, no ggml graph;
     // see run_half2_ldsprobe_case.
     if (gpu().half2_ldsprobe_ready && include("half2_ldsprobe", 1, 1, 1))
         out->push_back(run_half2_ldsprobe_case());
-    // H34 slice 1 packed GEMM (elem 28): emitted when its PSO exists, which
+    // Packed F16 GEMM (elem 28): emitted when its PSO exists, which
     // needs the elementwise block at init (d3d12-elementwise.txt). Direct
-    // submit_ops on the 7 real tower shapes (H34 sec.2.2; the four @1024
-    // first); no production gate/repack/collector routes here yet.
+    // submit_ops on the 7 real tower shapes (the four @1024 first); no
+    // production gate/repack/collector routes here.
     if (gpu().gemm_f16packed_ready) {
         const int packed_shapes[][3] = {{2304, 768, 1024}, {768, 768, 1024},  {3072, 768, 1024},
                                         {768, 3072, 1024}, {3072, 3072, 256}, {1024, 3072, 256},
@@ -14453,10 +14437,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
                 out->push_back(run_gemm_f16packed_case(s[0], s[1], s[2]));
         }
     }
-    // H36 iteration 2 register-fragment GEMM (elem 29): the same 7 tower
-    // shapes as slice 1, emitted when its PSO exists (elementwise block at
-    // init). No production gate/repack/collector routes here yet; this case
-    // is the abort/continue gatekeeper for slice 2 (see the H36 report).
+    // Register-fragment F16 GEMM (elem 29): the same 7 tower shapes as the
+    // packed case, emitted when its PSO exists (elementwise block at init).
+    // No production gate/repack/collector routes here.
     if (gpu().gemm_f16reg_ready) {
         const int reg_shapes[][3] = {{2304, 768, 1024}, {768, 768, 1024},  {3072, 768, 1024},
                                      {768, 3072, 1024}, {3072, 3072, 256}, {1024, 3072, 256},
@@ -14466,10 +14449,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
                 out->push_back(run_gemm_f16reg_case(s[0], s[1], s[2]));
         }
     }
-    // H65 geometry 2 (elem 31): the same 7 tower shapes as slice 1/f16reg
-    // (same seed, direct A/B), emitted when its PSO exists (elementwise
-    // block at init). Porteiros: selftest gemm_f16lds2; see the H65 report
-    // for the pre-declared gate (>=1.0 TF in >=5/7 shapes, rel <=3e-3).
+    // Geometry 2 packed F16 GEMM (elem 31): the same 7 tower shapes as the
+    // packed/register cases (same seed), emitted when its PSO exists
+    // (elementwise block at init).
     if (gpu().gemm_f16lds2_ready) {
         const int lds2_shapes[][3] = {{2304, 768, 1024}, {768, 768, 1024},  {3072, 768, 1024},
                                       {768, 3072, 1024}, {3072, 3072, 256}, {1024, 3072, 256},
