@@ -400,8 +400,9 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
+/* xllama: agent/tool mode defaults off; the LAN API has no tool executor. */
 const DEFAULTS = { system: "", temperature: null, top_k: null, top_p: null, min_p: null, repeat_penalty: null, max_tokens: null,
-                   showThink: false, keepThink: false, theme: "auto", agent: true, ask: "risky", maxSteps: 10, disabledTools: [],
+                   showThink: false, keepThink: false, theme: "auto", agent: false, ask: "risky", maxSteps: 10, disabledTools: [],
                    reasoning: null /* null: the server default */,
                    voice: false, voiceName: "female", voiceLang: "", handsFree: true };
 /* keep what was saved before the engine was renamed (lfmc -> pithos) */
@@ -747,7 +748,7 @@ function newChat() {
 }
 
 function enabledTools() {
-  return toolsInfo.tools.filter((t) => !settings.disabledTools.includes(t.function.name));
+  return (toolsInfo.tools || []).filter((t) => !settings.disabledTools.includes(t.function.name));
 }
 
 /* The agent's system prompt holds nothing that changes from day to day (the date goes with the
@@ -910,7 +911,7 @@ async function runTools(c, msg) {
   for (let k = 0; k < results.length; k++) {
     const t = results[k], call = msg.tool_calls[k];
     if (ctrl.signal.aborted) { t.state = "cancelled"; t.content = "Cancelled by the user."; continue; }
-    const info = toolsInfo.tools.find((x) => x.function.name === t.name);
+    const info = (toolsInfo.tools || []).find((x) => x.function.name === t.name);
     if (settings.ask === "always" || (settings.ask === "risky" && (!info || info.confirm))) {
       t.state = "ask";
       renderThread();
@@ -1033,11 +1034,19 @@ async function loadProps() {
 }
 
 /* ---------------- agent tools ---------------- */
+/* xllama: /v1/tools is optional; without it chat stays plain (no tools, no agent prompt). */
 async function loadTools() {
   try {
     const r = await fetch("/v1/tools");
-    toolsInfo = await r.json();
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const data = await r.json();
+    if (!data || !Array.isArray(data.tools)) throw new Error("invalid tools response");
+    toolsInfo = Object.assign({ tools: [], servers: [], workspace: "", web: false }, data);
+    if (!Array.isArray(toolsInfo.servers)) toolsInfo.servers = [];
   } catch (e) {
+    toolsInfo = { tools: [], servers: [], workspace: "", web: false };
+    settings.agent = false;
+    renderAgentBtn();
     return;
   }
   renderAgentBtn();
@@ -1093,7 +1102,7 @@ async function warmAgent() {
 function renderAgentBtn() {
   const b = $("agentBtn");
   const n = enabledTools().length;
-  b.hidden = !toolsInfo.tools.length;
+  b.hidden = !(toolsInfo.tools && toolsInfo.tools.length);
   b.classList.toggle("on", settings.agent && n > 0);
   const preparing = settings.agent && warmPct > 0 && warmPct < 100;
   b.innerHTML = I.tool + "Agent" + '<span class="count">' + (preparing ? "preparing " + warmPct + "%" : settings.agent ? n + " tools" : "off") + "</span>";
@@ -1136,11 +1145,11 @@ function renderThinkSel() {
 
 function renderToolList() {
   const groups = {};
-  for (const t of toolsInfo.tools) (groups[t.source] = groups[t.source] || []).push(t);
-  for (const s of toolsInfo.servers) groups["mcp:" + s.name] = groups["mcp:" + s.name] || [];
+  for (const t of (toolsInfo.tools || [])) (groups[t.source] = groups[t.source] || []).push(t);
+  for (const s of (toolsInfo.servers || [])) groups["mcp:" + s.name] = groups["mcp:" + s.name] || [];
   let h = "";
   for (const [src, list] of Object.entries(groups)) {
-    const srv = src.startsWith("mcp:") ? toolsInfo.servers.find((s) => "mcp:" + s.name === src) : null;
+    const srv = src.startsWith("mcp:") ? (toolsInfo.servers || []).find((s) => "mcp:" + s.name === src) : null;
     let right = "";
     if (srv && srv.status === "starting") right = "starting…";
     else if (srv && srv.status !== "ready") right = '<span class="bad">' + esc(srv.error || srv.status) + "</span>";
