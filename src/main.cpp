@@ -275,9 +275,7 @@ int main(int argc, char** argv) {
     // generates to n_predict.
     if (params.chat_template) {
         const xllama::ChatFormat fmt = xllama::chat_format_for(params.model_path);
-        // --system overrides it; the default matches the chat UI and the API
-        // endpoint, because an empty system turn makes small instruct models
-        // hallucinate the next role instead of answering (see api-server.cpp).
+        // --system overrides it; by default no system prompt is injected.
         const std::string system = params.system_prompt.empty()
                                        ? std::string(xllama::kDefaultSystemPrompt)
                                        : params.system_prompt;

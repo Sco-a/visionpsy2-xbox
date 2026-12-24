@@ -9,6 +9,7 @@
 // values from the package identity and the catalogue.
 #pragma once
 
+#include "xllama/inference_params.h"
 #include "xllama/model_sampling.h"
 
 #include <charconv>
@@ -22,56 +23,57 @@
 
 namespace xllama {
 
-// ---------------------------------------------------------------------------
-// C1/C5 reasoning budget contract (r60 §5.4). C5 owns ReasoningDecision in
-// reasoning_control.h; C1 does not duplicate or modify it. C5 must add a
-// `budget` to that decision where:
-//
-//   off = 0, low = 512, medium = 2048, high = unlimited (-1).
-//
-// C1 keeps using the on/off `thinking` bit today and reports the four levels
-// below through /props so clients can discover the mapping. When C5 lands the
-// budget, the chat handler should pass it to the generation params; the
-// on/off wire contract (reasoning_effort / enable_thinking -> 400 when the
-// model cannot switch) must not change.
-// ---------------------------------------------------------------------------
+// Reasoning levels exposed through /props.reasoning.levels; the request
+// decision and token budgets live in reasoning_control.h.
 
 // Pithos-shaped timings, additive to OpenAI's `usage`: the cached prompt
-// tokens, the tokens actually prefilled, and decode counts/rates. WinRT-free.
-struct ApiTimings {
-    int cache_n = 0;
-    int prompt_n = 0;
-    double prompt_ms = 0.0;
-    int predicted_n = 0;
-    double predicted_ms = 0.0;
-};
+// tokens, the tokens actually prefilled, rates and TTFT. Same shape as
+// llama-server's `timings`, with `ttft_ms` added. WinRT-free.
+using ApiTimings = GenerationTimings;
 
-inline std::string api_timings_json(const ApiTimings& t) {
-    const auto fixed = [](double v) {
-        if (!std::isfinite(v) || v < 0)
-            v = 0;
-        char buf[64];
-        const auto res = std::to_chars(buf, std::end(buf), v, std::chars_format::fixed, 3);
-        if (res.ec != std::errc{})
-            return std::string("0.000");
-        return std::string(buf, res.ptr);
-    };
-    const auto rate = [&](int n, double ms) {
-        return fixed(ms > 0 ? static_cast<double>(n) * 1000.0 / ms : 0.0);
-    };
-    return "{\"cache_n\":" + std::to_string(t.cache_n) +
-           ",\"prompt_n\":" + std::to_string(t.prompt_n) + ",\"prompt_ms\":" + fixed(t.prompt_ms) +
-           ",\"prompt_per_second\":" + rate(t.prompt_n, t.prompt_ms) +
-           ",\"predicted_n\":" + std::to_string(t.predicted_n) +
-           ",\"predicted_ms\":" + fixed(t.predicted_ms) +
-           ",\"predicted_per_second\":" + rate(t.predicted_n, t.predicted_ms) + "}";
+inline std::string api_fixed_3(double v) {
+    if (!std::isfinite(v) || v < 0)
+        v = 0;
+    char buf[64];
+    const auto res = std::to_chars(buf, std::end(buf), v, std::chars_format::fixed, 3);
+    if (res.ec != std::errc{})
+        return std::string("0.000");
+    return std::string(buf, res.ptr);
 }
 
-// /props.reasoning.levels: the budgets C5 will honour, spelled out here as
-// discovery data only. Unbounded high is -1, never a huge finite number.
+inline std::string api_timings_json(const ApiTimings& t) {
+    const auto rate = [](int n, double ms) {
+        return api_fixed_3(ms > 0 ? static_cast<double>(n) * 1000.0 / ms : 0.0);
+    };
+    const auto per_token = [](int n, double ms) {
+        return api_fixed_3(n > 0 ? ms / static_cast<double>(n) : 0.0);
+    };
+    return "{\"cache_n\":" + std::to_string(t.cache_n) +
+           ",\"prompt_n\":" + std::to_string(t.prompt_n) +
+           ",\"prompt_ms\":" + api_fixed_3(t.prompt_ms) +
+           ",\"prompt_per_token_ms\":" + per_token(t.prompt_n, t.prompt_ms) +
+           ",\"prompt_per_second\":" + rate(t.prompt_n, t.prompt_ms) +
+           ",\"predicted_n\":" + std::to_string(t.predicted_n) +
+           ",\"predicted_ms\":" + api_fixed_3(t.predicted_ms) +
+           ",\"predicted_per_token_ms\":" + per_token(t.predicted_n, t.predicted_ms) +
+           ",\"predicted_per_second\":" + rate(t.predicted_n, t.predicted_ms) +
+           ",\"ttft_ms\":" + api_fixed_3(t.ttft_ms) + "}";
+}
+
+// One SSE `prompt_progress` payload (return_progress:true): total/cache are
+// the full prompt and the reused prefix; processed counts cache + prefilled
+// tokens, so progress is processed/total and timed progress is
+// (processed-cache)/(total-cache). time_ms runs from prefill start.
+inline std::string api_prompt_progress_json(int total, int cache, int processed, double time_ms) {
+    return "{\"total\":" + std::to_string(total) + ",\"cache\":" + std::to_string(cache) +
+           ",\"processed\":" + std::to_string(processed) + ",\"time_ms\":" + api_fixed_3(time_ms) +
+           "}";
+}
+
+// /props.reasoning.levels: the level names a client may select, in increasing
+// order.
 inline std::string_view api_reasoning_levels_json() noexcept {
-    return "[{\"name\":\"off\",\"budget\":0},{\"name\":\"low\",\"budget\":512},"
-           "{\"name\":\"medium\",\"budget\":2048},{\"name\":\"high\",\"budget\":-1}]";
+    return "[\"off\",\"low\",\"medium\",\"high\"]";
 }
 
 // Bumped when a documented response shape or status mapping changes in a way

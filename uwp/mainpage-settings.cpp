@@ -327,10 +327,8 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     if (result != winrt::Windows::UI::Xaml::Controls::ContentDialogResult::Primary)
         co_return;
 
-    // Read back values. System prompt is whatever the user left in the box —
-    // no silent rewrite when the model role changes (that was string-equality
-    // magic and fought the Settings field). The API empty-system fill uses the
-    // one default prompt for every role (chat_prompt.h).
+    // Read back values. System prompt is whatever the user left in the box;
+    // empty means no system turn is injected (chat_prompt.h).
     self->m_system_prompt = ::xllama::wstring_to_utf8(std::wstring(sysPromptBox.Text().c_str()));
     int mi = modelBox.SelectedIndex();
     self->m_sampling = edit->user; // only what the user chose; the rest is the model's

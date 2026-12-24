@@ -11,9 +11,10 @@
 
 namespace xllama {
 
-// Default system prompt for chat models that do not carry a required format.
-inline constexpr const char kDefaultSystemPrompt[] =
-    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
+// Chat requests without a system message get no injected default: an empty
+// string renders no system turn. Callers that want a system role prompt pass
+// it explicitly.
+inline constexpr const char kDefaultSystemPrompt[] = "";
 
 // True for catalogue ids or filenames that refer to a Qwen GGUF chat model.
 bool model_is_qwen(const std::string& model_id);
@@ -73,8 +74,9 @@ bool model_is_smollm3(const std::string& model_id);
 bool model_is_smolvlm(const std::string& model_id);
 
 // The one system text a request with no system message gets, for every model
-// and route. |model_id|, |coding| and |reasoning| stay in the signature for
-// the existing callers but no longer select a different prompt.
+// and route: empty. No default persona or language prompt is injected.
+// |model_id|, |coding| and |reasoning| stay in the signature for the existing
+// callers.
 std::string default_system_for(const std::string& model_id, bool coding, bool reasoning = true);
 
 // True for models that emit chain-of-thought inside <think>…</think> before the

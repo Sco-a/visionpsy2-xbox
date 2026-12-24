@@ -3,9 +3,11 @@
 ## System Prompts
 
 ```cpp
-inline constexpr const char kDefaultSystemPrompt[] =
-    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
+inline constexpr const char kDefaultSystemPrompt[] = "";
 ```
+
+An empty system prompt renders no system turn. Callers that want a system-role
+prompt pass it explicitly.
 
 ## `xllama::ChatFormat`
 
@@ -57,9 +59,9 @@ ChatFormat chat_format_for(const std::string& model_id); // thinking = model_is_
 `model_is_thinking`.
 
 Dedicated-turn formats (ChatML, Llama-3, Phi-3, Gemma 4, Granite) emit a
-system turn even when `system` is empty. Granite 4.x IBM jinja inserts a
-default system message in that case; this renderer does not. CLI, GUI, and
-the LAN API always pass `kDefaultSystemPrompt` (or the coding default).
+system turn only when `system` is non-empty. `default_system_for` returns an
+empty string, so CLI, GUI, and the LAN API inject no system prompt when the
+caller sends none.
 
 ## Model Format Detection
 

@@ -200,6 +200,18 @@ enum class DecodeTermination {
     Stalled,
 };
 
+/// Live timing snapshot for streaming clients. The LAN API maps the same fields
+/// into its `timings` object (api_discovery.h); prompt_n counts processed
+/// (prefilled) prompt tokens, cache_n the resident prefix reused instead.
+struct GenerationTimings {
+    int cache_n = 0;
+    int prompt_n = 0;
+    double prompt_ms = 0.0;
+    int predicted_n = 0;
+    double predicted_ms = 0.0;
+    double ttft_ms = 0.0;
+};
+
 /// Result of an inference call.
 struct InferenceResult {
     /// Whether generation succeeded.

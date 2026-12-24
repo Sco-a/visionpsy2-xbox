@@ -400,8 +400,9 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
+/* xllama: agent/tool mode defaults off; the LAN API has no tool executor. */
 const DEFAULTS = { system: "", temperature: null, top_k: null, top_p: null, min_p: null, repeat_penalty: null, max_tokens: null,
-                   showThink: false, keepThink: false, theme: "auto", agent: true, ask: "risky", maxSteps: 10, disabledTools: [],
+                   showThink: false, keepThink: false, theme: "auto", agent: false, ask: "risky", maxSteps: 10, disabledTools: [],
                    reasoning: null /* null: the server default */,
                    voice: false, voiceName: "female", voiceLang: "", handsFree: true };
 /* keep what was saved before the engine was renamed (lfmc -> pithos) */
@@ -530,11 +531,33 @@ function md(src) {
 /* ---------------- rendering ---------------- */
 function fmtSecs(ms) { const s = ms / 1000; return s < 10 ? s.toFixed(1) + " s" : Math.round(s) + " s"; }
 
+/* xllama: TTFT, prefill and decode metrics from the standardized chat timings. */
 function statsText(st) {
   if (!st) return "";
   const p = [];
-  if (st.predicted_n) p.push(st.predicted_n + " tokens · " + st.predicted_per_second.toFixed(1) + " tok/s");
-  if (st.prompt_n || st.cache_n) p.push("prompt " + st.prompt_n + " tok in " + fmtSecs(st.prompt_ms) + (st.cache_n ? " (" + st.cache_n + " cached)" : ""));
+  const ttft = Number(st.ttft_ms);
+  if (Number.isFinite(ttft) && ttft > 0) p.push("TTFT " + fmtSecs(ttft));
+  const promptN = Number(st.prompt_n) || 0;
+  const cacheN = Number(st.cache_n) || 0;
+  const promptTotal = promptN + cacheN;
+  if (promptTotal > 0 || (Number(st.prompt_ms) || 0) > 0) {
+    const ms = Number(st.prompt_ms) || 0;
+    const pps = Number(st.prompt_per_second) || (ms > 0 ? promptN * 1000 / ms : 0);
+    let line = "prefill " + promptTotal + " tok";
+    if (cacheN > 0) line += " (" + cacheN + " cached)";
+    if (ms > 0) line += " in " + fmtSecs(ms);
+    if (pps > 0) line += " · " + pps.toFixed(1) + " tok/s";
+    p.push(line);
+  }
+  const predictedN = Number(st.predicted_n) || 0;
+  if (predictedN > 0) {
+    const ms = Number(st.predicted_ms) || 0;
+    const tps = Number(st.predicted_per_second) || (ms > 0 ? predictedN * 1000 / ms : 0);
+    let line = "decode " + predictedN + " tok";
+    if (ms > 0) line += " in " + fmtSecs(ms);
+    if (tps > 0) line += " · " + tps.toFixed(1) + " tok/s";
+    p.push(line);
+  }
   return p.join(" · ");
 }
 
@@ -725,7 +748,7 @@ function newChat() {
 }
 
 function enabledTools() {
-  return toolsInfo.tools.filter((t) => !settings.disabledTools.includes(t.function.name));
+  return (toolsInfo.tools || []).filter((t) => !settings.disabledTools.includes(t.function.name));
 }
 
 /* The agent's system prompt holds nothing that changes from day to day (the date goes with the
@@ -888,7 +911,7 @@ async function runTools(c, msg) {
   for (let k = 0; k < results.length; k++) {
     const t = results[k], call = msg.tool_calls[k];
     if (ctrl.signal.aborted) { t.state = "cancelled"; t.content = "Cancelled by the user."; continue; }
-    const info = toolsInfo.tools.find((x) => x.function.name === t.name);
+    const info = (toolsInfo.tools || []).find((x) => x.function.name === t.name);
     if (settings.ask === "always" || (settings.ask === "risky" && (!info || info.confirm))) {
       t.state = "ask";
       renderThread();
@@ -1011,11 +1034,19 @@ async function loadProps() {
 }
 
 /* ---------------- agent tools ---------------- */
+/* xllama: /v1/tools is optional; without it chat stays plain (no tools, no agent prompt). */
 async function loadTools() {
   try {
     const r = await fetch("/v1/tools");
-    toolsInfo = await r.json();
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const data = await r.json();
+    if (!data || !Array.isArray(data.tools)) throw new Error("invalid tools response");
+    toolsInfo = Object.assign({ tools: [], servers: [], workspace: "", web: false }, data);
+    if (!Array.isArray(toolsInfo.servers)) toolsInfo.servers = [];
   } catch (e) {
+    toolsInfo = { tools: [], servers: [], workspace: "", web: false };
+    settings.agent = false;
+    renderAgentBtn();
     return;
   }
   renderAgentBtn();
@@ -1071,7 +1102,7 @@ async function warmAgent() {
 function renderAgentBtn() {
   const b = $("agentBtn");
   const n = enabledTools().length;
-  b.hidden = !toolsInfo.tools.length;
+  b.hidden = !(toolsInfo.tools && toolsInfo.tools.length);
   b.classList.toggle("on", settings.agent && n > 0);
   const preparing = settings.agent && warmPct > 0 && warmPct < 100;
   b.innerHTML = I.tool + "Agent" + '<span class="count">' + (preparing ? "preparing " + warmPct + "%" : settings.agent ? n + " tools" : "off") + "</span>";
@@ -1091,25 +1122,34 @@ function thinkLevel() {
   return r && settings.reasoning && r.levels.includes(settings.reasoning) ? settings.reasoning : null;
 }
 
+/* xllama: reasoning levels come from /props.reasoning (warning/recommended included). */
 function renderThinkSel() {
   const r = server.reasoning, chip = $("thinkChip"), sel = $("thinkSel");
   chip.hidden = !r || !r.levels || r.levels.length < 2;
   if (chip.hidden) return;
   const cur = thinkLevel() || r.default;
-  sel.innerHTML = r.levels.map((l) => '<option value="' + l + '"' + (l === cur ? " selected" : "") + ">" +
-    "Reasoning: " + (THINK_LABELS[l] || l) + (l === r.default ? " (default)" : "") + "</option>").join("");
+  sel.innerHTML = r.levels.map((l) => {
+    const notes = [];
+    if (l === r.default) notes.push("default");
+    if (l === r.recommended) notes.push("recommended");
+    const suffix = notes.length ? " (" + notes.join(", ") + ")" : "";
+    return '<option value="' + l + '"' + (l === cur ? " selected" : "") + ">" +
+      "Reasoning: " + (THINK_LABELS[l] || l) + suffix + "</option>";
+  }).join("");
   $("thinkIcon").innerHTML = I.bulb;
   chip.classList.toggle("on", cur !== r.default);
-  chip.title = "Reasoning: " + (THINK_HINTS[cur] || cur);
+  chip.title = "Reasoning: " + (THINK_HINTS[cur] || cur) +
+    (cur !== "off" && r.warning ? " — " + r.warning : "");
+  sel.title = r.warning || "";
 }
 
 function renderToolList() {
   const groups = {};
-  for (const t of toolsInfo.tools) (groups[t.source] = groups[t.source] || []).push(t);
-  for (const s of toolsInfo.servers) groups["mcp:" + s.name] = groups["mcp:" + s.name] || [];
+  for (const t of (toolsInfo.tools || [])) (groups[t.source] = groups[t.source] || []).push(t);
+  for (const s of (toolsInfo.servers || [])) groups["mcp:" + s.name] = groups["mcp:" + s.name] || [];
   let h = "";
   for (const [src, list] of Object.entries(groups)) {
-    const srv = src.startsWith("mcp:") ? toolsInfo.servers.find((s) => "mcp:" + s.name === src) : null;
+    const srv = src.startsWith("mcp:") ? (toolsInfo.servers || []).find((s) => "mcp:" + s.name === src) : null;
     let right = "";
     if (srv && srv.status === "starting") right = "starting…";
     else if (srv && srv.status !== "ready") right = '<span class="bad">' + esc(srv.error || srv.status) + "</span>";
