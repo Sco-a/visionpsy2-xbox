@@ -7,7 +7,7 @@
 #   ./scripts/capture-store-screenshots.sh [--out DIR] [--model NAME]
 #
 # Requires: an installed xllama build whose autopilot has the `mark` op, the
-# named chat model and sd-turbo-fp16 in LocalState, curl. Output is PNG
+# named chat model in LocalState, curl. Output is PNG
 # 1920x1080 straight from the console, which is inside the Store's accepted
 # range (1366x768 - 3840x2160) with no resampling.
 #
@@ -42,7 +42,7 @@ source "${SCRIPT_DIR}/wdp-curl-auth.sh"
 wdp_setup_curl_auth
 
 OUT_DIR="${REPO_ROOT}/docs/screenshots/store"
-MODEL="lfm25-350m"
+MODEL="visionpsy2-490m"
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--out)
@@ -229,7 +229,6 @@ mkdir -p "$OUT_DIR"
 # instantly, and we would screenshot the splash screen.
 delete_file "autopilot-mark.txt"
 delete_file "autopilot-done.txt"
-delete_file "diffuse-progress.txt"
 
 # Accept the first-run disclaimer, byte-for-byte what pressing "I understand"
 # writes. Not cosmetic: ShowAsync() only completes on a button press and no human

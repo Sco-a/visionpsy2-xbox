@@ -1,6 +1,0 @@
-model,quant,backend,n_ctx,n_threads,prompt_tok_s,decode_tok_s,peak_ws_mb,load_ms,gpu_mem_mb,gpu_budget_mb,n_prompt_tok,n_gen_tok,max_length,host,date,run_index,prefill_ms,ttft_ms
-ministral-3-3b-reasoning-2512-q4km,Q4_K_M,d3d12,4096,6,72.09,10.17,2655,49254,2074,3916,2131,16,2147,xbox-one-s-declared-u256-g99-noeog,2026-12-12T23:22:44Z,2,29559.3,29561.5
-ministral-3-3b-reasoning-2512-q4km,Q4_K_M,d3d12,4096,6,71.89,10.27,2655,49129,2074,3916,2131,16,2147,xbox-one-s-declared-u256-g99-noeog,2026-12-12T23:24:24Z,3,29641.5,29643.7
-ministral-3-3b-reasoning-2512-q4km,Q4_K_M,d3d12,4096,6,71.93,10.26,2655,48980,2074,3916,2131,16,2147,xbox-one-s-declared-u256-g99-noeog,2026-12-12T23:26:04Z,4,29627.0,29629.3
-ministral-3-3b-reasoning-2512-q4km,Q4_K_M,d3d12,4096,6,71.74,10.22,2655,49533,2074,3916,2131,16,2147,xbox-one-s-declared-u256-g99-noeog,2026-12-12T23:27:45Z,5,29706.1,29708.3
-ministral-3-3b-reasoning-2512-q4km,Q4_K_M,d3d12,4096,6,71.86,10.26,2655,49678,2074,3916,2131,16,2147,xbox-one-s-declared-u256-g99-noeog,2026-12-12T23:29:27Z,6,29653.0,29655.3

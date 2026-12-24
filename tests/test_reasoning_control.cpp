@@ -59,22 +59,15 @@ TEST_CASE("reasoning control: which models a request can switch") {
         {"minicpm5-1b-Q4_K_M.gguf", false, true},
         {"smollm3-3b", false, true},
         // Thinking-only: no off switch.
-        {"lfm25-1.2b-thinking", true, false},
-        {"lfm25-8b-a1b", true, false},
-        // Ministral Reasoning is thinking-only; the Instruct does not reason.
-        {"ministral-3-3b-reasoning-2512-q4km", true, false},
-        {"ministral-3-3b-instruct-2512-q4km", false, false},
-        {"Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", true, false},
+        {"model-x-thinking", true, false},
+        {"Model-X-Thinking-Q4_K_M.gguf", true, false},
         {"qwen3-4b-thinking-2507", true, false},
         // No thinking path.
         {"qwen3-4b-instruct-2507", false, false},
         {"Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", false, false},
-        {"lfm25-350m", false, false},
-        {"qwen25-coder-1.5b", false, false},
+        {"visionpsy2-490m", false, false},
         {"llama32-3b", false, false},
         {"gemma4-e2b", false, false}, // its thought channel is not split in plain chat
-        {"smollm2-360m-cpu-int4", false, false},
-        {"embed-bge-m3", false, false},
     };
     for (const Row& row : rows) {
         CAPTURE(row.id);
@@ -96,8 +89,7 @@ TEST_CASE("reasoning control: decision per model family and request") {
     }
 
     // Thinking-only: restating is fine, turning it off is refused.
-    for (const char* id :
-         {"lfm25-1.2b-thinking", "lfm25-8b-a1b", "ministral-3-3b-reasoning-2512-q4km"}) {
+    for (const char* id : {"model-x-thinking", "qwen3-4b-thinking-2507"}) {
         CAPTURE(id);
         CHECK(decide_reasoning(id, ReasoningFields{}).thinking);
         CHECK(decide_reasoning(id, effort(S::On)).thinking);
@@ -109,8 +101,7 @@ TEST_CASE("reasoning control: decision per model family and request") {
     }
 
     // No reasoning: off restates, on is refused.
-    for (const char* id :
-         {"lfm25-350m", "gemma4-e2b", "qwen25-coder-1.5b", "ministral-3-3b-instruct-2512-q4km"}) {
+    for (const char* id : {"visionpsy2-490m", "gemma4-e2b", "some-model"}) {
         CAPTURE(id);
         CHECK(decide_reasoning(id, effort(S::Off)).error.empty());
         ReasoningFields on;
@@ -139,10 +130,10 @@ TEST_CASE("reasoning control: request parser, both spellings, conflicts and wron
     CHECK(decide("qwen3-4b", R"(,"chat_template_kwargs":{"enable_thinking":true})").thinking);
     CHECK_FALSE(
         decide("qwen3-4b", R"(,"chat_template_kwargs":{"enable_thinking":false})").thinking);
-    // null is "not given".
-    CHECK(decide("lfm25-8b-a1b", R"(,"reasoning_effort":null)").thinking);
-    CHECK(decide("lfm25-8b-a1b", R"(,"chat_template_kwargs":null)").error.empty());
-    CHECK(decide("lfm25-8b-a1b", R"(,"chat_template_kwargs":{"enable_thinking":null})")
+    // null is "not given"; a thinking-only model keeps reasoning.
+    CHECK(decide("model-x-thinking", R"(,"reasoning_effort":null)").thinking);
+    CHECK(decide("model-x-thinking", R"(,"chat_template_kwargs":null)").error.empty());
+    CHECK(decide("model-x-thinking", R"(,"chat_template_kwargs":{"enable_thinking":null})")
               .error.empty());
     // Both spellings must agree.
     CHECK(decide("qwen3-4b",
@@ -243,57 +234,21 @@ TEST_CASE("reasoning control: plain chat renders the effective decision") {
         CHECK(chat_format_for("smollm3-3b", true).strip_thinking_content);
     }
     SUBCASE("a template without a switch renders the same either way") {
-        CHECK(plain_prompt("lfm25-350m", true) == plain_prompt("lfm25-350m", false));
+        CHECK(plain_prompt("visionpsy2-490m", true) == plain_prompt("visionpsy2-490m", false));
         CHECK(plain_prompt("gemma4-e2b", true) == plain_prompt("gemma4-e2b", false));
     }
 }
 
-TEST_CASE("reasoning control: Mistral / Ministral square thinking") {
-    const std::string id = "ministral-3-3b-reasoning-2512-q4km";
-    // One system message: the Sarah default asking for the angle think block.
+TEST_CASE("reasoning control: default system prompt and thinking-only budgets") {
+    // One system message for every model: the Sarah default.
     CHECK(std::string(kDefaultSystemPrompt) == "Você é a Sarah, uma assistente de IA criada pelo "
                                                "Alison. Responda em português brasileiro.");
-    // C++17: std::string::ends_with is C++20.
-    const std::string mistral_system = kMistralReasoningSystem;
-    const std::string mistral_tail = "Aqui, dê a resposta final ao usuário.";
-    const bool mistral_tail_ok = mistral_system.size() >= mistral_tail.size() &&
-                                 mistral_system.compare(mistral_system.size() - mistral_tail.size(),
-                                                        mistral_tail.size(), mistral_tail) == 0;
-    CHECK(mistral_tail_ok);
-    // The default system asks for the literal angle tags, not [THINK].
-    CHECK(mistral_system.find("<think>") != std::string::npos);
-    CHECK(mistral_system.find("</think>") != std::string::npos);
-    CHECK(default_system_for(id, false) == kMistralReasoningSystem);
-    CHECK(default_system_for(id, true) == kMistralReasoningSystem);
-    CHECK(default_system_for("ministral-3-3b-instruct-2512-q4km", false) == kDefaultSystemPrompt);
-    CHECK(default_system_for("qwen25-coder-1.5b", true) == kDefaultSystemPrompt);
+    CHECK(default_system_for("visionpsy2-490m", false) == kDefaultSystemPrompt);
+    CHECK(default_system_for("visionpsy2-490m", true) == kDefaultSystemPrompt);
 
-    const ChatFormat on = chat_format_for(id, true);
-    REQUIRE(on.preserved_tokens.size() == 2);
-    CHECK(on.preserved_tokens[0] == "[THINK]");
-    CHECK(on.preserved_tokens[1] == "[/THINK]");
-    CHECK(on.reasoning_prefill().empty());
-    CHECK(on.reasoning_close() == "[/THINK]");
-    CHECK(ends_with(plain_prompt(id, true), "[/INST]"));
-    // The model emits the opener; the split handles the block, a reply that
-    // starts inside it (closer first), and one cut off mid-thought.
-    ThinkingSplit split = on.split_output("[THINK]plano[/THINK]resposta");
-    CHECK(split.reasoning == "plano");
-    CHECK(split.content == "resposta");
-    split = on.split_output("plano[/THINK]resposta");
-    CHECK(split.reasoning == "plano");
-    CHECK(split.content == "resposta");
-    split = on.split_output("[THINK]ainda planejando");
-    CHECK(split.reasoning == "ainda planejando");
-    CHECK(split.content.empty());
-    // A reply in the angle form the current default system asks for splits
-    // the same way.
-    split = on.split_output("<think>plano</think>resposta");
-    CHECK(split.reasoning == "plano");
-    CHECK(split.content == "resposta");
-
-    // The 3B is thinking-only: the API refuses to turn it off, but a level
+    // A thinking-only model: the API refuses to turn it off, but a level
     // survives as a thinking-token budget.
+    const std::string id = "model-x-thinking";
     CHECK_FALSE(model_supports_reasoning_control(id));
     const ReasoningDecision refused_off = decide_reasoning(id, effort(ReasoningSwitch::Off));
     CHECK(std::string(refused_off.code) == kReasoningUnsupportedCode);
@@ -357,12 +312,12 @@ TEST_CASE("reasoning control: a tool proposal renders the same decision as plain
     CHECK(parsed.reasoning == "plan");
     CHECK(parsed.content == "pong");
 
-    // LFM2.5 Thinking cannot be turned off: the request is refused before any
-    // render, and its default keeps reasoning.
-    const ReasoningDecision lfm = decide_reasoning("lfm25-8b-a1b", effort(ReasoningSwitch::Off));
-    CHECK(std::string(lfm.code) == kReasoningUnsupportedCode);
-    const std::string a1b = read_template("LFM2.5-8B-A1B.jinja");
-    REQUIRE_FALSE(a1b.empty());
-    CHECK_FALSE(ends_with(tool_prompt(a1b, decide_reasoning("lfm25-8b-a1b", {}).thinking),
+    // A thinking-only model cannot be turned off: the request is refused
+    // before any render, and its default keeps reasoning (no no-think
+    // prefill in the tool prompt either).
+    const ReasoningDecision refusal =
+        decide_reasoning("model-x-thinking", effort(ReasoningSwitch::Off));
+    CHECK(std::string(refusal.code) == kReasoningUnsupportedCode);
+    CHECK_FALSE(ends_with(tool_prompt(qwen, decide_reasoning("model-x-thinking", {}).thinking),
                           "<think>\n\n</think>\n\n"));
 }

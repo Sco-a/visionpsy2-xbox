@@ -18,7 +18,6 @@
     #include "xllama/path_utils.h"
     #include "xllama/prefix_snapshot.h"
     #include "xllama/session_spec.h"
-    #include "xllama/withdrawn_models.h"
 
     #include "inference-bridge.h" // gguf_gpu_layers_knob
     #include "xllama/platform.h"
@@ -799,11 +798,9 @@ std::vector<ManifestEntry> parse_manifest(winrt::hstring const& text) {
         e.display = obj.GetNamedString(L"display", winrt::hstring(e.name));
         e.kind = obj.GetNamedString(L"kind", L"ort-genai");
         e.hf_base_url = obj.GetNamedString(L"hf_base_url", L"");
-        e.lora = obj.GetNamedString(L"lora", L"");
         // Vision projector, relative to the model dir. files[].role "mmproj"
         // is the equivalent when this field is absent (manifest_mmproj_file).
         e.mmproj = obj.GetNamedString(L"mmproj", L"");
-        e.lora_scale = obj.GetNamedNumber(L"lora_scale", 1.0);
         // 0 / absent → shipping default at session open (resolve_n_ctx).
         e.n_ctx = static_cast<int>(obj.GetNamedNumber(L"n_ctx", 0));
         // 0 / absent → keep Settings / UI n_predict (global default 512).
@@ -922,11 +919,6 @@ std::vector<ManifestEntry> entries_from_catalog(const ModelCatalog& cat,
             if (row.id == "visionpsy2-490m") {
                 e.gpu_layers = 99;
                 e.n_ctx = 4096;
-            } else if (row.id.rfind("ministral-", 0) == 0) {
-                e.gpu_layers = 99;
-                e.n_ctx = 2048;
-                e.sampling.temperature = 0.15f;
-                e.sampling.top_p = 0.95f;
             }
             e.files.push_back({utf8_to_wstring(row.file), url_file_name(row.url), row.bytes,
                                utf8_to_wstring(row.sha256), L""});
@@ -967,7 +959,7 @@ bool dir_has_ort_or_gguf(const std::filesystem::path& dir) {
 }
 
 // Directory-relative paths of every regular file under `dir` (recursive, so
-// diffusion subdir files like unet/model.onnx are seen). The .complete marker is
+// subdir files like mmproj/*.gguf are seen). The .complete marker is
 // bookkeeping, not a model file — omit it. Empty if the dir is absent.
 std::vector<std::wstring> list_relative_files(const std::filesystem::path& dir) {
     std::vector<std::wstring> out;
@@ -1075,14 +1067,11 @@ SessionParams CatalogueSessionParams(const std::string& model) {
         c.gguf = entry->kind == L"gguf";
         c.n_ctx = entry->n_ctx;
         c.gpu_layers = entry->gpu_layers;
-        c.lora = wstring_to_utf8(entry->lora);
-        c.lora_scale = static_cast<float>(entry->lora_scale);
     }
     SessionParams sp =
         resolve_session_params(model, c, resolve_model_path(model), bridge::gguf_gpu_layers_knob(),
                                bridge::gguf_n_threads_knob());
     sp.prefix_snapshots = prefix_snapshots_enabled(bridge::hybrid_prefix_snapshots_knob());
-    sp.prompt_lookup = bridge::prompt_lookup_knob() != 0;
     sp.kv_q8 = bridge::kv_q8_knob() != 0;
     return sp;
 }
@@ -1133,8 +1122,8 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     // merged PER ENTRY: a same-name entry replaces the bundled one, a new name
     // is appended. The override no longer hides bundled entries it does not
     // mention — a stale override used to shadow the whole catalogue (found
-    // 2026-07-10: an Exp-2-era single-entry override made sd-turbo-fp16 and
-    // the GGUF entries invisible after the catalogue grew).
+    // 2026-07-10: a single-entry override made the other catalogue entries
+    // invisible after the catalogue grew).
     std::vector<ManifestEntry> override_entries;
     if (include_local_override) {
         auto local = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
@@ -1146,15 +1135,6 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     override_entries.clear();
     #endif
     if (!override_entries.empty()) {
-        for (const auto& e : override_entries) {
-            if (model_id_is_withdrawn(e.name)) {
-                log_output("[manifest] ignoring withdrawn id " + wstring_to_utf8(e.name) +
-                           " in LocalState override\n");
-            }
-        }
-        drop_withdrawn_entries(override_entries);
-    }
-    if (!override_entries.empty()) {
         log_output("[manifest] merging LocalState\\manifest.json override (per-entry)\n");
         merge_manifest_entries(entries, std::move(override_entries));
     }
@@ -1163,7 +1143,7 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     // 3. Built-in fallback — a hardcoded copy of the default catalogue row,
     // so the app never starts with an empty model list even on a broken
     // deployment. Keep it in lockstep with models.tsv's first validated row
-    // (the old SmolLM2 ONNX entry named a backend this fork does not build).
+    // (the historical entry named a backend this fork does not build).
     log_output("[manifest] WARNING: no catalogue found, using built-in fallback\n");
     ManifestEntry e;
     e.name = L"visionpsy2-490m";

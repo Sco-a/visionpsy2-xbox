@@ -111,11 +111,10 @@ if (-not $MsBuild) {
 Write-Host "Using MSBuild: $MsBuild"
 
 # ---------------------------------------------------------------------------
-# Copy VC++ CRT DLLs for onnxruntime AppContainer compatibility.
-# onnxruntime.dll and onnxruntime-genai.dll are built with the desktop /MD
-# runtime and import MSVCP140.dll (not MSVCP140_APP.dll). On Xbox AppContainer,
-# System32 is not in the loader search path for these DLLs, so they must be
-# bundled app-locally.
+# Copy VC++ CRT DLLs so the package loader finds them app-locally.
+# The Xbox AppContainer loader searches only the package root (not System32),
+# so MSVCP140/VCRUNTIME140 must ship alongside xllama.exe. No ORT dependency
+# is implied by this copy: the shipping build is llama.cpp only.
 # ---------------------------------------------------------------------------
 $UwpDir = Join-Path $RepoRoot "uwp"
 $CrtDlls = @("MSVCP140.dll", "MSVCP140_1.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll")
@@ -134,7 +133,7 @@ if ($CrtRedistDir) {
         }
     }
 } else {
-    Write-Warning "VC++ CRT redist directory not found. onnxruntime may fail in AppContainer on Xbox."
+    Write-Warning "VC++ CRT redist directory not found. The package will lack the app-local CRT DLLs and may fail to load in AppContainer on Xbox."
 }
 
 # ---------------------------------------------------------------------------

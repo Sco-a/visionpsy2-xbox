@@ -11,7 +11,6 @@
 #pragma once
 
 #include <chrono>
-#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -20,25 +19,22 @@ namespace xllama {
 // One parsed autopilot action. Filled by the JSON parser on the UWP side; kept
 // WinRT-free so validation and tests need neither XAML nor a console.
 struct AutopilotAction {
-    std::string op;   // send|new_chat|load_chat|set_model|set_api|set_routing|set_sampling|
-                      // set_kv_reuse|set_taesd|set_system_prompt|wait_idle|generate_image|
-                      // mark|show_pane|rate|gpu_selftest|dump_logits|quit
-    std::wstring arg; // text / id / model or pane name / image prompt / rate label
+    std::string op;   // send|new_chat|load_chat|set_model|set_api|set_sampling|
+                      // set_kv_reuse|set_system_prompt|wait_idle|mark|show_pane|
+                      // gpu_selftest|dump_logits|quit
+    std::wstring arg; // text / id / model or pane name
     // The name the host waits for at a rendez-vous, kept in its own slot rather
     // than sharing `arg`. show_pane carries BOTH a pane name and a label, and
     // the parser's single payload slot fills from the first key it finds with
     // "name" ahead of "label" — so sharing would have dropped the label in
     // silence and left the host waiting for a mark that never matched.
-    std::wstring label; // mark / show_pane
-    int steps{1};       // generate_image (diffusion/request.h contract)
-    std::uint32_t seed{42};
-    bool enabled{false};           // set_api / set_kv_reuse / set_taesd
-    bool has_enabled{false};       // 'enabled' was present (set_kv_reuse and set_taesd
-                                   // require it: the default would silently mean "disable")
+    std::wstring label;            // mark / show_pane
+    bool enabled{false};           // set_api / set_kv_reuse
+    bool has_enabled{false};       // 'enabled' was present (set_kv_reuse requires it:
+                                   // the default would silently mean "disable")
     bool has_text{false};          // 'text' was present (set_system_prompt/dump_logits require it;
                                    // clearing the prompt to "" is a legitimate value)
     int port{11434};               // set_api
-    int routing{-1};               // set_routing (0=CPU, 1=GPU, 2=auto)
     double temperature{-1};        // set_sampling; negative = leave unchanged
     double top_p{-1};              //
     int top_k{-1};                 //

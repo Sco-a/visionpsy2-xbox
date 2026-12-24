@@ -3,8 +3,7 @@
 Current component and data-flow map for this repository (a fork of xllama;
 product VisionPsy2-490M, package `Pithos.Xbox`). This is the **SSOT for how the
 system is put together** (module boundaries, backend dispatch, provisioning). It
-complements the frozen [technical-report.md](technical-report.md) (a v1.0 narrative
-snapshot), the perf SSOT [benchmarks.md](benchmarks.md), and the AppContainer
+complements the perf SSOT [benchmarks.md](benchmarks.md) and the AppContainer
 constraints SSOT [uwp-constraints.md](uwp-constraints.md) — those own the numbers
 and the sandbox limits; this file owns the structure.
 
@@ -19,88 +18,78 @@ The shared core is platform-agnostic C++17; front-ends are thin:
 - **Core library** (`src/bridge/`, headers in `include/xllama/`) — Linux + UWP.
   No WinRT in the headers.
 - **Host front-ends** — `xllama-cli` (inference), doctest suite.
-- **UWP app** (`uwp/`) — inference UI and headless bench/diffuse/membw drivers.
+- **UWP app** (`uwp/`) — inference UI and headless bench/probe drivers.
 
 Header modules (`include/xllama/`), all WinRT-free so they are host-testable:
 
-| Header                             | Owns                                                                                                                                                                                                  |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session_spec.h`                   | `resolve_session_params`, `same_load` — one catalogue→session resolver for GUI, API and pull; the hub reuses only the same load (ADR 0007)                                                            |
-| `session.h` / `inference_params.h` | `Session`/`SessionParams`, `InferenceParams/Result` (`echo_stdout`, the `resolve_max_length` #130 ladder), `Backend` enum                                                                             |
-| `session_hub.h`                    | `SessionHub` — the ONE process-wide resident-Session owner (GUI + LAN API); locking + `generation` contract                                                                                           |
-| `session_residency.h`              | Who holds the resident session (GUI or API) and what an Ollama `keep_alive` may do to it: the console app's session never expires or unloads                                                          |
-| `compute_admission.h`              | Process-wide RAII lease for resource-heavy jobs across UI and LAN API; acquire before `session_hub().mtx` (proposed ADR 0008)                                                                         |
-| `api_connection.h`                 | Bounded LAN in-flight slots and the HTTP 200/503 mapping for a compute admit (proposed ADR 0008)                                                                                                      |
-| `api_failure.h`                    | HTTP status for an exception that escapes a LAN API route: 400 only for a Json accessor failure, 503 out of memory, else 500 (#591)                                                                   |
-| `api_activity.h`                   | `ApiActivity` — live LAN API traffic view for the console UI: in-flight request and busy rejections, one mutex                                                                                        |
-| `api_discovery.h`                  | `/health` capabilities, `response_formats` and `runtime`; `/v1/models` per-model fields; `/api/catalog` entries (`catalog_lists_entry`)                                                               |
-| `api_ollama.h`                     | Native Ollama `/api/chat` and `/api/generate`: checks and translates the body into the OpenAI chat request before compute admission; `ollama_chat_model`                                              |
-| `api_sampling.h`                   | `kApiSamplingFields` — the sampling fields a chat request may set: validation, copy into the params, and the `/health` `sampling` list (#609)                                                         |
-| `sse.h`                            | SSE and chunked framing for streamed chat; `ChatWire` and `chat_terminal_frames` (one terminal write: error, `[DONE]` on OpenAI, final chunk); keepalive comments                                     |
-| `llama_patches.h`                  | `kLlamaPatches` — the llama.cpp patches every build applies; `/health` `runtime.patches` reports them                                                                                                 |
-| `debug_dashboard.h`                | Optional debug dashboard snapshot: compose real hub / LAN / inference readings; missing sources stay `unavailable`                                                                                    |
-| `sampling.h`                       | `SamplingConfig`, shared defaults; CLI/bench and GUI/API init from it (#125)                                                                                                                          |
-| `model_sampling.h`                 | Per-model sampling (catalogue `sampling`) and the layer order: global < model < user < request                                                                                                        |
-| `preference_capture.h`             | Preference JSONL format + append (Like/Dislike/Correct + API)                                                                                                                                         |
-| `chat_prompt.h`                    | `ChatFormat`, `chat_format_for`, `apply_stop_sequences`                                                                                                                                               |
-| `reasoning_control.h`              | `decide_reasoning` — per-request reasoning (`reasoning_effort`, `enable_thinking`, Ollama `think`) against what the template allows (#648)                                                            |
-| `thinking_split.h`                 | `split_thinking` and `ThinkingStreamSplitter` — `<think>` reasoning vs content, batch and streamed                                                                                                    |
-| `stop_sequence_filter.h`           | Withholds a partial stop sequence from a streamed reply; stream-side counterpart of `apply_stop_sequences`                                                                                            |
-| `tool_request.h`                   | `parse_plain_chat` and the tool-transcript parser: roles (`developer` as system), text-part content, legacy `functions`                                                                               |
-| `tool_transcript.h`                | OpenAI tool-proposal transcript types, WinRT- and llama-free                                                                                                                                          |
-| `tool_template.h`                  | Renders and parses a tool-proposal turn through the GGUF chat template; the only file that includes llama.cpp `common/chat.h`                                                                         |
-| `routing_policy.h`                 | `decide_routing`, `gpu_ready_for_routing`, `kv_reuse_supported_for_model`, prompt budget                                                                                                              |
-| `embedding.h`                      | Embedding params/results, pooling-aware trim, normalization and float32 base64                                                                                                                        |
-| `api_pull_policy.h`                | Trusted catalogue pull admission and API-only pull gate                                                                                                                                               |
-| `withdrawn_models.h`               | Catalogue ids that must not be downloadable; the manifest loader and `api_pull_model_allowed` drop them                                                                                               |
-| `model_write.h`                    | Shared atomic RAII writer permit; guarded marker publication and stale-base cleanup                                                                                                                   |
-| `model_provision.h`                | `dir_satisfies_expected_files`, `normalize_model_path`                                                                                                                                                |
-| `model_file_plan.h`                | Per-file catalogue pin check; `files[].role`; `weight_pins_verified`; `gpu_tree_ready_for_routing`                                                                                                    |
-| `moe_expert_cache.h`               | Portable Reader, byte budget, read-only leases. One coordinator thread acquires and releases; workers only read. Storage outlives the cache until the last lease is released.                         |
-| `moe_streaming.h`                  | Optional SSD expert streaming: routed tensor roles per architecture, checkpoint pins admitted only from the bundled catalogue (plan: `docs/superpowers/plans/2026-11-16-moe-streaming-all-models.md`) |
-| `manifest_merge.h`                 | `merge_manifest_entries` (per-entry catalogue override)                                                                                                                                               |
-| `membw.h`                          | `measure_membw` (STREAM-style bandwidth probe)                                                                                                                                                        |
-| `grammar_spec.h`                   | `GrammarSpec` — a tool template's grammar and triggers for one generate (ADR 0005)                                                                                                                    |
-| `inference.h`                      | `run_inference`, `write_bench_csv` — the public inference entry point                                                                                                                                 |
-| `inference_progress.h`             | Prefill-done + decode-progress logs and the stall watchdog (`XLLAMA_INFER_STALL_TIMEOUT_S`, default 180 s)                                                                                            |
-| `http_framing.h`                   | `parse_http_head` — exact LAN API request framing and deadlines (ADR 0006)                                                                                                                            |
-| `prompt_budget.h`                  | `fit_prompt` for plain chat, `fit_tool_transcript` for a tool proposal — both exact, both on the resident tokenizer                                                                                   |
-| `context_shift.h`                  | #169 / #723 context-shift admission, in-place vs hybrid/recurrent rebuild mode, and turn-aligned eviction                                                                                             |
-| `memory_admission.h`               | Pre-load GGUF memory admission: weights, KV and compute buffers from llama.cpp's dry run against the app limit and GPU budget                                                                         |
-| `tool_budget.h`                    | Tool-proposal overflow 400 with the baseline and tool token contribution, plus a field when one component exceeds the budget                                                                          |
-| `autopilot.h`                      | `AutopilotAction`, `validate_autopilot_script` — console gate contract (WinRT-free)                                                                                                                   |
-| `json_utils.h`                     | `json_escape`, `json_read_string` with `\uXXXX` decode (surrogate pairs) — canonical JSON helpers                                                                                                     |
-| `local_knob.h`                     | LocalState knob, input and job-status files: read, write, strict integer parse                                                                                                                        |
-| `app_settings.h`                   | settings.json model: parse, format, and the ranges the Settings dialog uses                                                                                                                           |
-| `benchmark_identity.h`             | `declared_benchmark_host` — an operator hardware declaration becomes a `-declared` label, never detection                                                                                             |
-| `cancel_policy.h`                  | `CancelTarget` + `cancel_target()` — which running job a cancel request targets                                                                                                                       |
-| `stability_attribution.h`          | Image-dialog §IV.a credit: `kStabilityAttribution`, `show_stability_attribution` (licence, else `sd-turbo` id family)                                                                                 |
-| `kv_store.h`                       | `KvStore` — on-disk KV snapshot pool (3 files / 192 MB, LRU, fingerprinted)                                                                                                                           |
-| `logit_dump.h`                     | Logit-parity harness: portable float32 dump + JSON sidecar, shared by both backends                                                                                                                   |
-| `tensor_capture.h`                 | #420 opt-in prefill tensor capture: name-pattern spec, byte budget, `.f32` records + manifest; ADR 0010 first-layer `MUL_MAT` operands                                                                |
-| `ramceil.h`                        | `probe_ram_ceiling` — heap ceiling probe (commits in steps, records platform counters)                                                                                                                |
-| `diskbw.h`                         | `measure_diskbw` — NVMe/disk bandwidth probe (sequential + random patterns)                                                                                                                           |
-| `d3d12_dyn.h`                      | Dynamic d3d12.dll entry-point resolve (PE hygiene for AppContainer)                                                                                                                                   |
-| `speculative.h`                    | `prompt_lookup_draft` — Phase 15 W2 draft-free prompt lookup (pure, host-testable)                                                                                                                    |
-| `prefix_snapshot.h`                | `plan_prefix_snapshot` — hybrid-cache prefix restore (longest shared checkpoint, #601) vs #170a rewind vs full prefill; checkpoint grid and budget (pure, host-testable)                              |
-| `gpubw.h`                          | Phase 15 W3: GPU STREAM probe helpers + kill gate (#211)                                                                                                                                              |
-| `gpugemv.h`                        | Phase 15 H6.1–H6.3: Q4_K GEMV density probe, naive/wave32/rows/dot4 kernels (#228)                                                                                                                    |
-| `gpustep.h`                        | GGUF GPU decode probe D1: model shapes, cost model, D1 gates and ladder ([gguf-gpu-decode.md](gguf-gpu-decode.md))                                                                                    |
-| `ggml_d3d12.h`                     | ggml backend `d3d12`: registration, `supports_op` rules, q8 activations, kernel emulation, selftest, opt-in dispatch/layer timing ([gguf-gpu-decode.md](gguf-gpu-decode.md))                          |
-| `d3d12_quant_cache.h`              | Identity-keyed cache of CPU-quantized activations shared by matmuls in one d3d12 graph submission                                                                                                     |
-| `cli.h`                            | `parse_cli_args` — Linux command-line parsing                                                                                                                                                         |
-| `platform.h`                       | `log_output`, `detect_threads(_llama)`, `peak_working_set_mb`, `gpu_mem_info`                                                                                                                         |
-| `path_utils.h`                     | `resolve_model_path`, `first_gguf_in_dir`, `model_uses_llama_backend`                                                                                                                                 |
-| `utf8_utils.h`                     | `utf8_to_wstring`, `wstring_to_utf8` (Windows/UWP)                                                                                                                                                    |
-| `api_policy.h`                     | `classify_api_tools` — a tool proposal is text in the response; the process does not execute tools. Also `response_format` support, numeric and token-limit checks, and `options.num_ctx` bounds      |
-| `capture_probe.h`                  | GraphicsCapture availability probe (metadata only; never starts a capture)                                                                                                                            |
-| `catalog_trust.h`                  | Catalogue signature types used by the UWP downloader                                                                                                                                                  |
-| `llama_raii.h`                     | RAII `unique_ptr` for `llama_*` types (llama.cpp, Linux + UWP)                                                                                                                                        |
-| `diffusion/request.h`              | Image request contract (steps, seed); retained header — no pipeline consumes it in this fork (dialog/API/autopilot fail fast)                                                                         |
-| `diffusion/residency.h`            | Upstream residency predicate (#548) retained with the contract; unused in this fork (no diffusion pipeline)                                                                                           |
+| Header                             | Owns                                                                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `session_spec.h`                   | `resolve_session_params`, `same_load` — one catalogue→session resolver for GUI, API and pull; the hub reuses only the same load (ADR 0007)                                                       |
+| `session.h` / `inference_params.h` | `Session`/`SessionParams`, `InferenceParams/Result` (`echo_stdout`, the `resolve_max_length` #130 ladder), `Backend` enum                                                                        |
+| `session_hub.h`                    | `SessionHub` — the ONE process-wide resident-Session owner (GUI + LAN API); locking + `generation` contract                                                                                      |
+| `session_residency.h`              | Who holds the resident session (GUI or API) and what an Ollama `keep_alive` may do to it: the console app's session never expires or unloads                                                     |
+| `compute_admission.h`              | Process-wide RAII lease for resource-heavy jobs across UI and LAN API; acquire before `session_hub().mtx` (proposed ADR 0008)                                                                    |
+| `api_connection.h`                 | Bounded LAN in-flight slots and the HTTP 200/503 mapping for a compute admit (proposed ADR 0008)                                                                                                 |
+| `api_failure.h`                    | HTTP status for an exception that escapes a LAN API route: 400 only for a Json accessor failure, 503 out of memory, else 500 (#591)                                                              |
+| `api_activity.h`                   | `ApiActivity` — live LAN API traffic view for the console UI: in-flight request and busy rejections, one mutex                                                                                   |
+| `api_discovery.h`                  | `/health` capabilities, `response_formats` and `runtime`; `/v1/models` per-model fields; `/api/catalog` entries (`catalog_lists_entry`)                                                          |
+| `api_ollama.h`                     | Native Ollama `/api/chat` and `/api/generate`: checks and translates the body into the OpenAI chat request before compute admission; `ollama_chat_model`                                         |
+| `api_sampling.h`                   | `kApiSamplingFields` — the sampling fields a chat request may set: validation, copy into the params, and the `/health` `sampling` list (#609)                                                    |
+| `sse.h`                            | SSE and chunked framing for streamed chat; `ChatWire` and `chat_terminal_frames` (one terminal write: error, `[DONE]` on OpenAI, final chunk); keepalive comments                                |
+| `llama_patches.h`                  | `kLlamaPatches` — the llama.cpp patches every build applies; `/health` `runtime.patches` reports them                                                                                            |
+| `debug_dashboard.h`                | Optional debug dashboard snapshot: compose real hub / LAN / inference readings; missing sources stay `unavailable`                                                                               |
+| `sampling.h`                       | `SamplingConfig`, shared defaults; CLI/bench and GUI/API init from it (#125)                                                                                                                     |
+| `model_sampling.h`                 | Per-model sampling (catalogue `sampling`) and the layer order: global < model < user < request                                                                                                   |
+| `chat_prompt.h`                    | `ChatFormat`, `chat_format_for`, `apply_stop_sequences`                                                                                                                                          |
+| `reasoning_control.h`              | `decide_reasoning` — per-request reasoning (`reasoning_effort`, `enable_thinking`, Ollama `think`) against what the template allows (#648)                                                       |
+| `thinking_split.h`                 | `split_thinking` and `ThinkingStreamSplitter` — `<think>` reasoning vs content, batch and streamed                                                                                               |
+| `stop_sequence_filter.h`           | Withholds a partial stop sequence from a streamed reply; stream-side counterpart of `apply_stop_sequences`                                                                                       |
+| `tool_request.h`                   | `parse_plain_chat` and the tool-transcript parser: roles (`developer` as system), text-part content, legacy `functions`                                                                          |
+| `tool_transcript.h`                | OpenAI tool-proposal transcript types, WinRT- and llama-free                                                                                                                                     |
+| `tool_template.h`                  | Renders and parses a tool-proposal turn through the GGUF chat template; the only file that includes llama.cpp `common/chat.h`                                                                    |
+| `routing_policy.h`                 | `decide_routing`, `gpu_ready_for_routing`, `kv_reuse_supported_for_model`, prompt budget                                                                                                         |
+| `embedding.h`                      | Embedding params/results, pooling-aware trim, normalization and float32 base64                                                                                                                   |
+| `api_pull_policy.h`                | Trusted catalogue pull admission and API-only pull gate                                                                                                                                          |
+| `model_write.h`                    | Shared atomic RAII writer permit; guarded marker publication and stale-base cleanup                                                                                                              |
+| `model_provision.h`                | `dir_satisfies_expected_files`, `normalize_model_path`                                                                                                                                           |
+| `model_file_plan.h`                | Per-file catalogue pin check; `files[].role`; `weight_pins_verified`; `gpu_tree_ready_for_routing`                                                                                               |
+| `manifest_merge.h`                 | `merge_manifest_entries` (per-entry catalogue override)                                                                                                                                          |
+| `membw.h`                          | `measure_membw` (STREAM-style bandwidth probe)                                                                                                                                                   |
+| `grammar_spec.h`                   | `GrammarSpec` — a tool template's grammar and triggers for one generate (ADR 0005)                                                                                                               |
+| `inference.h`                      | `run_inference`, `write_bench_csv` — the public inference entry point                                                                                                                            |
+| `inference_progress.h`             | Prefill-done + decode-progress logs and the stall watchdog (`XLLAMA_INFER_STALL_TIMEOUT_S`, default 180 s)                                                                                       |
+| `http_framing.h`                   | `parse_http_head` — exact LAN API request framing and deadlines (ADR 0006)                                                                                                                       |
+| `prompt_budget.h`                  | `fit_prompt` for plain chat, `fit_tool_transcript` for a tool proposal — both exact, both on the resident tokenizer                                                                              |
+| `context_shift.h`                  | #169 / #723 context-shift admission, in-place vs hybrid/recurrent rebuild mode, and turn-aligned eviction                                                                                        |
+| `memory_admission.h`               | Pre-load GGUF memory admission: weights, KV and compute buffers from llama.cpp's dry run against the app limit and GPU budget                                                                    |
+| `tool_budget.h`                    | Tool-proposal overflow 400 with the baseline and tool token contribution, plus a field when one component exceeds the budget                                                                     |
+| `autopilot.h`                      | `AutopilotAction`, `validate_autopilot_script` — console gate contract (WinRT-free)                                                                                                              |
+| `json_utils.h`                     | `json_escape`, `json_read_string` with `\uXXXX` decode (surrogate pairs) — canonical JSON helpers                                                                                                |
+| `local_knob.h`                     | LocalState knob, input and job-status files: read, write, strict integer parse                                                                                                                   |
+| `app_settings.h`                   | settings.json model: parse, format, and the ranges the Settings dialog uses                                                                                                                      |
+| `benchmark_identity.h`             | `declared_benchmark_host` — an operator hardware declaration becomes a `-declared` label, never detection                                                                                        |
+| `kv_store.h`                       | `KvStore` — on-disk KV snapshot pool (3 files / 192 MB, LRU, fingerprinted)                                                                                                                      |
+| `logit_dump.h`                     | Logit-parity harness: portable float32 dump + JSON sidecar, shared by both backends                                                                                                              |
+| `tensor_capture.h`                 | #420 opt-in prefill tensor capture: name-pattern spec, byte budget, `.f32` records + manifest; ADR 0010 first-layer `MUL_MAT` operands                                                           |
+| `ramceil.h`                        | `probe_ram_ceiling` — heap ceiling probe (commits in steps, records platform counters)                                                                                                           |
+| `diskbw.h`                         | `measure_diskbw` — NVMe/disk bandwidth probe (sequential + random patterns)                                                                                                                      |
+| `d3d12_dyn.h`                      | Dynamic d3d12.dll entry-point resolve (PE hygiene for AppContainer)                                                                                                                              |
+| `prefix_snapshot.h`                | `plan_prefix_snapshot` — hybrid-cache prefix restore (longest shared checkpoint, #601) vs #170a rewind vs full prefill; checkpoint grid and budget (pure, host-testable)                         |
+| `gpubw.h`                          | Phase 15 W3: GPU STREAM probe helpers + kill gate (#211)                                                                                                                                         |
+| `gpugemv.h`                        | Phase 15 H6.1–H6.3: Q4_K GEMV density probe, naive/wave32/rows/dot4 kernels (#228)                                                                                                               |
+| `gpustep.h`                        | GGUF GPU decode probe D1: model shapes, cost model, D1 gates and ladder                                                                                                                          |
+| `ggml_d3d12.h`                     | ggml backend `d3d12`: registration, `supports_op` rules, q8 activations, kernel emulation, selftest, opt-in dispatch/layer timing                                                                |
+| `d3d12_quant_cache.h`              | Identity-keyed cache of CPU-quantized activations shared by matmuls in one d3d12 graph submission                                                                                                |
+| `cli.h`                            | `parse_cli_args` — Linux command-line parsing                                                                                                                                                    |
+| `platform.h`                       | `log_output`, `detect_threads(_llama)`, `peak_working_set_mb`, `gpu_mem_info`                                                                                                                    |
+| `path_utils.h`                     | `resolve_model_path`, `first_gguf_in_dir`, `model_uses_llama_backend`                                                                                                                            |
+| `utf8_utils.h`                     | `utf8_to_wstring`, `wstring_to_utf8` (Windows/UWP)                                                                                                                                               |
+| `api_policy.h`                     | `classify_api_tools` — a tool proposal is text in the response; the process does not execute tools. Also `response_format` support, numeric and token-limit checks, and `options.num_ctx` bounds |
+| `capture_probe.h`                  | GraphicsCapture availability probe (metadata only; never starts a capture)                                                                                                                       |
+| `catalog_trust.h`                  | Catalogue signature types used by the UWP downloader                                                                                                                                             |
+| `llama_raii.h`                     | RAII `unique_ptr` for `llama_*` types (llama.cpp, Linux + UWP)                                                                                                                                   |
 
 Bridge sources of note under `src/bridge/`: `session.cpp`, `inference.cpp`,
-`preference_capture.cpp`,
 `sampler_chain.h` (one sampler chain),
 `decode_loop.h` (one prefill and one generation loop, shared by
 `run_inference_llama` and `LlamaSession::generate`; prefill/decode progress
@@ -166,8 +155,6 @@ the ORT GenAI lane below is upstream history:
     overrides it for the GUI and LAN API (`0` forces the CPU);
     `bench_gpu_layers.txt` (bench) and `--gpu-layers` (CLI) set it directly
     and default to the CPU.
-  - Design, gates and per-model verdict:
-    [gguf-gpu-decode.md](gguf-gpu-decode.md).
 
 `build-uwp.ps1 -Backend llamacpp|unified` picks the variant; both link
 llama.cpp only in this fork. CI builds `llamacpp` (bench lane) and the shipping
@@ -176,7 +163,7 @@ returns `Backend::LlamaCpp` in this fork (`session.cpp`), and
 `model_uses_llama_backend()` (`path_utils.h`) still classifies a `.gguf` suffix
 / on-disk GGUF layout for the UWP callers. So llama.cpp is both the host A/B
 benchmarking lane and the **shipping** text backend for the GGUF catalogue
-entries (LFM2.5, Qwen3.5, Gemma).
+entries (VisionPsy2-490M).
 
 The backends **stream**: `GenerateParams::on_token` (a
 `std::function<void(std::string_view)>` — the view is only valid inside the
@@ -195,19 +182,18 @@ Prompt formatting is data-driven, not hard-coded. `chat_format_for(model_id)`
 Detection uses the **basename only** (never path segments — a cache dir named
 `xllama` must not select Llama-3). Families:
 
-| Kind        | Markers                                                           | System style                 | Typical catalogue                                 |
+| Kind        | Markers                                                           | System style                 | Typical models                                    |
 | ----------- | ----------------------------------------------------------------- | ---------------------------- | ------------------------------------------------- |
-| **ChatML**  | `<\|im_start\|>` … `<\|im_end\|>`                                 | Dedicated system turn        | SmolLM2, LFM, Qwen2.5-Coder, Qwen3                |
-| **Gemma**   | `<start_of_turn>` … `<end_of_turn>`                               | Merge system into first user | `gemma3-270m`, `gemma4-e2b`                       |
-| **Llama-3** | header / `eot` tokens                                             | Dedicated system turn        | `llama32-3b`                                      |
-| **Phi-3**   | `<\|user\|>` … `<\|end\|>`                                        | Dedicated system turn        | Phi GGUFs (campaign / override)                   |
+| **ChatML**  | `<\|im_start\|>` … `<\|im_end\|>`                                 | Dedicated system turn        | `visionpsy2-490m` (default template)              |
+| **Gemma**   | `<start_of_turn>` … `<end_of_turn>`                               | Merge system into first user | Gemma GGUFs (override)                            |
+| **Llama-3** | header / `eot` tokens                                             | Dedicated system turn        | Llama-3 GGUFs (override)                          |
+| **Phi-3**   | `<\|user\|>` … `<\|end\|>`                                        | Dedicated system turn        | Phi GGUFs (override)                              |
 | **Granite** | `<\|start_of_role\|>` … `<\|end_of_role\|>` … `<\|end_of_text\|>` | Dedicated system turn        | Granite 4.x (#525 / #521); not a catalogue id yet |
 
 **Qwen3 vs Qwen2.5 (no-think prefill).** Qwen3.x with `enable_thinking=false`
 expects an empty `<think>\n\n</think>` block after the assistant header.
 `qwen_no_think_gen_suffix` applies that **only** when `model_is_qwen3` and not
-`model_is_thinking` (basename `qwen3` / `qwen-3` — catalogue `qwen35-0.8b`,
-`qwen3-1.7b`). It must **not** apply to Qwen2.5-Coder or to LFM Thinking:
+`model_is_thinking` (basename `qwen3` / `qwen-3`). It must **not** apply to Qwen2.5-Coder or to LFM Thinking:
 those either are plain ChatML or emit real CoT (stripped at display time).
 
 **Per-request reasoning (#648).** `chat_format_for(model, thinking)` renders
@@ -283,10 +269,9 @@ prefill captures them in two kinds (#601):
   the optional checkpoint and transfers that allocation to the session. If the
   sequence buffer cannot fit, the current KV stays intact. If only the
   optional checkpoint cannot fit, a later branch can prefill from the beginning.
-  [Host allocation counts](../bench/results/2026-11-27-hybrid-kv-restore-host.json) cover the restore staging buffers.
   The pool is managed by `KvStore` (`include/xllama/kv_store.h`):
 
-- **Fingerprinted** (model, n_ctx, KV quant, LoRA) — stale snapshots are
+- **Fingerprinted** (model, n_ctx, KV quant) — stale snapshots are
   harmless by construction (they fall back to a normal prefill).
 - **Atomic writes** in 8 MB chunks (§9 AppContainer bound).
 - **Pool cap**: 3 files / 192 MB total, LRU eviction.
@@ -295,14 +280,6 @@ prefill captures them in two kinds (#601):
 
 A conversation that is stripped to empty (thinking model truncated to no answer)
 takes no KV snapshot (#170b).
-
-### Cancel policy (`cancel_policy.h`)
-
-The UI has one Cancel affordance and two jobs that can be running behind it —
-text inference and image generation (the image dialog fails fast in this fork) —
-each stopped by a different mechanism. `cancel_target(image_running, text_running)`
-returns the correct `CancelTarget` (precedence: image > text). The decision is
-pure policy over two booleans, exhaustively tested on the host.
 
 The **process** keeps one resident session at a time: since PR #161/#164 it
 lives in `xllama::session_hub()` (`include/xllama/session_hub.h`), the single
@@ -326,7 +303,7 @@ worker (`PreloadSessionAsync`), so the first send pays prefill+decode only.
 
 Resource-heavy jobs also share one process-wide compute permit, implemented by
 `include/xllama/compute_admission.h` and proposed in
-[ADR 0008](adr/0008-process-compute-admission.md). Chat, embeddings, diffusion,
+[ADR 0008](adr/0008-process-compute-admission.md). Chat, embeddings,
 startup pre-load, and post-pull model loading acquire it before
 touching the SessionHub. API requests that find the permit occupied return 503
 `busy` (streaming pulls emit their existing busy error record), except that
@@ -726,7 +703,7 @@ The required Linux job generates a first-party synthetic one-layer Llama GGUF at
 python3 scripts/run-cpu-smoke.py --build-dir build/linux-test --model build/cpu-smoke/model.gguf
 ```
 
-`tests/cpu_smoke.cpp` runs prefill and four incremental decode rows through the shared decode loop on one resident context, then three turns through the public Session API (first turn, continuation, full-prompt reset). `scripts/run-cpu-smoke.py` compares every row with the reviewed float64 reference `tests/golden/cpu-smoke.json` (produced by `scripts/reference-cpu-smoke.py`), using the tolerances and counts defined in that script. Changes to reference rows, tokens or tolerances require review. This covers the Linux dense CPU path: GPU qualification uses ADR 0010, streaming MoE its own parity gate, and console performance device receipts.
+`tests/cpu_smoke.cpp` runs prefill and four incremental decode rows through the shared decode loop on one resident context, then three turns through the public Session API (first turn, continuation, full-prompt reset). `scripts/run-cpu-smoke.py` compares every row with the reviewed float64 reference `tests/golden/cpu-smoke.json` (produced by `scripts/reference-cpu-smoke.py`), using the tolerances and counts defined in that script. Changes to reference rows, tokens or tolerances require review. This covers the Linux dense CPU path: GPU qualification uses ADR 0010 and console performance device receipts.
 
 ### Intermediate tensor capture (#420)
 
@@ -805,22 +782,12 @@ backends are compared by `scripts/compare-logits.py`. This is the gate for
 publishing ORT model assets: every asset must pass the logit-parity gate before
 `gh release upload` (runbook in `docs/model-selection.md#publishing-ort-model-assets-models-v1--logit-parity-gate`).
 
-## Diffusion pipeline
+## Image generation (removed)
 
-The first-party dynamic export is the host reference. An experimental separate
-fixed deployment profile (`diffusion/prepare_console_profile.py`) proves
-nonzero Reshape targets before normalization for DirectML. Profile sidecars
-state the supported native input shapes even when dynamic annotations are
-retained to limit fusion. Qualification and known failed variants are described
-in diffusion/README.md (upstream); no profile is promoted from a
-CPU pass alone.
-
-Image generation is not part of this fork. `uwp/diffuse.cpp` is a stub:
-the headless `diffuse.flag` / `diffuse-inproc.flag` entries log
-`image generation is not part of this fork` and write
-`unavailable` to `diffuse-progress.txt`. The Image dialog and the
-LAN images endpoint fail the same way (limits in
-[uwp-constraints.md](./uwp-constraints.md)).
+Image generation is not part of this fork: the diffusion lane (host export,
+DirectML deployment profile, headless `diffuse.flag` driver, Image dialog and
+LAN images endpoint) was removed. A `POST /v1/images/generations` request is
+not a route in this build (limits in [uwp-constraints.md](./uwp-constraints.md)).
 
 ## LAN HTTP endpoint (OpenAI-compat)
 
@@ -832,11 +799,10 @@ restores it when the persistent `LocalState\api.flag` is present. The flag is
 not consumed and the server coexists with the live chat UI. Port 11434
 (override `api-port.txt`); `ConnectionReceived` only queues a work item so a
 second LAN request can observe 503 while a streamed reply holds the compute
-permit. Chat and images take the hub mutex with `try_lock` → HTTP 503 when
+permit. Chat takes the hub mutex with `try_lock` → HTTP 503 when
 busy — busy includes a running **chat-UI turn**; during the session pre-load
 the request waits briefly instead (`acquire_hub_or_busy`, ≤15 s). Stopping
 the endpoint does not free the Session (it is hub-owned).
-Preferences are file I/O only (no inference lock).
 
 Chat runs on the hub-owned Session, over OpenAI `/v1/chat/completions` and
 native Ollama `/api/chat` and `/api/generate` (`api_ollama.h` translates the
@@ -844,14 +810,14 @@ native body into the same chat request, so template, budget, sampling and stops
 stay one path). `/api/ps` reports the resident model and an Ollama
 `keep_alive` acts only on a model the API loaded (`session_residency.h`; the
 console app keeps its model). `/api/catalog` lists the downloadable catalogue;
-embeddings, Ollama-compatible pull, preferences and images
+embeddings and Ollama-compatible pull
 complete the surface. A request with
 a tool schema is a client-side proposal: the GGUF template renders it and the
 response may carry `tool_calls`. The process does not run the tool
 ([ADR 0004](adr/0004-tool-proposals.md)). The route list and the contract
 live in [api-endpoint.md](api-endpoint.md) (the owner of LAN routes);
 validation is `scripts/validate-api.sh
-spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all`
+spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all`
 (`all` skips `disconnect` and `compat`). Capability
 `privateNetworkClientServer` covers LAN inbound; no public inbound.
 
@@ -878,8 +844,7 @@ git history and in the upstream xllama repository.
 
 FloppyLM is not an xllama training lane and not a rewrite of A/B/C.
 [PR #301](https://github.com/gianlucamazza/xllama/pull/301) closed without
-merge on 2026-10-01; this tree has no FloppyLM engine. Status:
-[floppylm.md](floppylm.md).
+merge on 2026-10-01; this tree has no FloppyLM engine.
 
 ## Inference surfaces: in scope vs deferred
 
@@ -888,14 +853,14 @@ optional LAN OpenAI-compat) on a **single resident session**. Chat is the
 showcase shell, not the product thesis — [positioning.md](positioning.md).
 The following are **not** implemented and must not be half-added:
 
-| Surface                                          | Status          | Why deferred / rule                                                                                                                                               |
-| ------------------------------------------------ | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chat instruct (all catalogue text models)        | **In scope**    | One `ChatFormat` + `Session::generate`                                                                                                                            |
-| Coding **chat** (`role: coding`, larger `n_ctx`) | **In scope**    | Same path; catalogue policy only                                                                                                                                  |
-| Thinking models (basename `thinking`)            | **In scope**    | ChatML; `strip_thinking_content` → `postprocess_output` drops `<think>…</think>` for display/persist (KV still saw full stream). Catalogue: `lfm25-1.2b-thinking` |
-| Prompt-lookup speculative (#210, k=2)            | **In (opt-in)** | Same `decode_loop` / `Session`; **default OFF** after console M3 1.04× FAIL gate. Not a second backend. Campaign: [phase15-re-opt.md](phase15-re-opt.md)          |
-| FIM / fill-in-middle / IDE completion            | **Out**         | Second prompt surface (`render_fim` + completions route); not wired                                                                                               |
-| Tool-calling / agent loops                       | **Out**         | Schema + multi-step orchestration above `Session`                                                                                                                 |
+| Surface                                          | Status            | Why deferred / rule                                                                                                             |
+| ------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Chat instruct (all catalogue text models)        | **In scope**      | One `ChatFormat` + `Session::generate`                                                                                          |
+| Coding **chat** (`role: coding`, larger `n_ctx`) | **In scope**      | Same path; catalogue policy only                                                                                                |
+| Thinking models (basename `thinking`)            | **In scope**      | ChatML; `strip_thinking_content` → `postprocess_output` drops `<think>…</think>` for display/persist (KV still saw full stream) |
+| Prompt-lookup speculative (#210, k=2)            | **Out (removed)** | The W2 draft-free prompt-lookup lane was removed; `decode_loop` / `Session` have no draft path.                                 |
+| FIM / fill-in-middle / IDE completion            | **Out**           | Second prompt surface (`render_fim` + completions route); not wired                                                             |
+| Tool-calling / agent loops                       | **Out**           | Schema + multi-step orchestration above `Session`                                                                               |
 
 Two consequences of "the history is stripped, the KV is not", both deliberate:
 
@@ -921,7 +886,7 @@ One direction, no parallel “truths”:
 ```text
 host Release smoke (quality + peak)
     → console headless bench (tok/s, peak, n_ctx)
-        → phase*.csv under bench/results/
+        → a bench CSV under bench/results/
             → optional row in bench/benchmark-summary.json
                 → generate-benchmark-summary.py
                     → docs/benchmarks.md (numbers SSOT)
@@ -938,8 +903,7 @@ host Release smoke (quality + peak)
   exists); only an exact measurement may _decide_ what the user gets. Every #133
   recurrence — three so far — was an estimate promoted from bound to decision.
 - **Do not** restate a number a generated file already owns unless a gate checks
-  the copies agree. `check-coherence.py` now pins the `model-matrix.md` metrics
-  rows against `phase14-console.csv`; that is the price of the second copy.
+  the copies agree; `check-coherence.py` is where those checks live.
 
 ## Unit test map (host suite)
 
@@ -964,18 +928,17 @@ One doctest binary, `xllama-tests`, built from `tests/test_*.cpp`. CI does not p
 | `test_debug_dashboard.cpp`         | `debug_dashboard.h`                                                                                                                                   |
 | `test_api_config.cpp`              | LAN API config validation (`uwp/api-server.h`)                                                                                                        |
 | `test_api_policy.cpp`              | `api_policy.h` numeric admission (F01)                                                                                                                |
-| `test_api_pull.cpp`                | `api_pull_policy.h`, `withdrawn_models.h`                                                                                                             |
+| `test_api_pull.cpp`                | `api_pull_policy.h`                                                                                                                                   |
 | `test_app_settings.cpp`            | `app_settings.h` — settings.json parse/format, per-field fallback, legacy file, round trip                                                            |
 | `test_autopilot.cpp`               | `autopilot.h`                                                                                                                                         |
 | `test_bench.cpp`                   | bench CSV (`inference.h`), `platform.h`, `benchmark_identity.h`                                                                                       |
-| `test_cancel_policy.cpp`           | `cancel_policy.h`                                                                                                                                     |
 | `test_capture_probe.cpp`           | `capture_probe.h`                                                                                                                                     |
 | `test_chat_history.cpp`            | `uwp/chat-history.h`                                                                                                                                  |
 | `test_chat_prompt.cpp`             | `chat_prompt.h`                                                                                                                                       |
 | `test_main.cpp`                    | doctest entry point; stall watchdog off unless `XLLAMA_INFER_STALL_TIMEOUT_S` is exported                                                             |
 | `test_cli.cpp`                     | `cli.h`                                                                                                                                               |
 | `test_decode_loop.cpp`             | `decode_loop.h` via `run_inference` (opt-in model)                                                                                                    |
-| `test_decode_faults.cpp`           | GGUF decode outcomes, speculative KV alignment, and model-backed Session recovery under injected backend faults                                       |
+| `test_decode_faults.cpp`           | GGUF decode outcomes and model-backed Session recovery under injected backend faults                                                                  |
 | `test_inference_progress.cpp`      | `inference_progress.h` cadence, stall policy, watchdog                                                                                                |
 | `test_local_knob.cpp`              | `local_knob.h` LocalState file read/write, CRLF/trim normalisation, strict integer knobs                                                              |
 | `test_diskbw.cpp`                  | `diskbw.h`                                                                                                                                            |
@@ -989,18 +952,14 @@ One doctest binary, `xllama-tests`, built from `tests/test_*.cpp`. CI does not p
 | `test_kv_store.cpp`                | `kv_store.h`                                                                                                                                          |
 | `test_logit_parity.cpp`            | `logit_dump.h` (opt-in model)                                                                                                                         |
 | `test_tensor_capture.cpp`          | `tensor_capture.h`                                                                                                                                    |
-| `test_manifest_merge.cpp`          | `manifest_merge.h`, `withdrawn_models.h`                                                                                                              |
+| `test_manifest_merge.cpp`          | `manifest_merge.h`                                                                                                                                    |
 | `test_membw.cpp`                   | `membw.h`                                                                                                                                             |
 | `test_context_admission.cpp`       | Public GGUF session, failed quantized context, default-KV admission under pressure and retry after relief (pinned CPU fixture)                        |
 | `test_memory_admission.cpp`        | `memory_admission.h` (host limit, GPU budget, refusal prefix); `Session::estimate_memory` opt-in in `test_session.cpp`                                |
 | `test_model_provision.cpp`         | `model_provision.h`                                                                                                                                   |
 | `test_model_file_plan.cpp`         | `model_file_plan.h`                                                                                                                                   |
-| `test_moe_expert_cache.cpp`        | Expert slice admission, eviction, lease lifetime, Reader failures, cancellation and counters                                                          |
-| `test_moe_resident_operator.cpp`   | Resident CPU `MUL_MAT_ID` against scalar dot products for F32, Q4_K and Q6_K with per-token and per-slot activations                                  |
-| `test_moe_streaming.cpp`           | `moe_streaming.h`                                                                                                                                     |
 | `test_model_write.cpp`             | `model_write.h`                                                                                                                                       |
 | `test_path.cpp`                    | `path_utils.h`                                                                                                                                        |
-| `test_preference_capture.cpp`      | `preference_capture.h`                                                                                                                                |
 | `test_prefix_snapshot.cpp`         | `prefix_snapshot.h` — extension keeps; slack restore; regenerate restores; attention prefix required; longest shared checkpoint; grid and byte budget |
 | `test_context_shift.cpp`           | `context_shift.h` — #169 / #723 shift admission, mode selection (`InPlace` / `Rebuild`), checkpoint selection, turn-aligned discard                   |
 | `test_granite_hybrid_snapshot.cpp` | #512 restore on Granite-4.0-H-Tiny (opt-in `XLLAMA_GRANITE_H_TINY`; skips in CI)                                                                      |
@@ -1013,9 +972,7 @@ One doctest binary, `xllama-tests`, built from `tests/test_*.cpp`. CI does not p
 | `test_sdk_consumer.cpp`            | Linux CMake consumer compile, link and upstream header visibility                                                                                     |
 | `test_session.cpp`                 | `session.h`, `session_hub.h`                                                                                                                          |
 | `test_session_spec.cpp`            | `session_spec.h`, hub reuse rule                                                                                                                      |
-| `test_speculative.cpp`             | `speculative.h`                                                                                                                                       |
 | `test_sse.cpp`                     | `sse.h` framing and UTF-8 boundaries                                                                                                                  |
-| `test_stability_attribution.cpp`   | `stability_attribution.h`                                                                                                                             |
 | `test_stop_filter.cpp`             | `stop_sequence_filter.h` parity with `apply_stop_sequences`                                                                                           |
 | `test_tool_budget.cpp`             | `tool_budget.h`                                                                                                                                       |
 | `test_tool_proposal.cpp`           | `api_policy.h`, `tool_request.h`, `tool_transcript.h`, `prompt_budget.h`, `tool_template.h`, `chat_prompt.h`                                          |
@@ -1027,25 +984,22 @@ One doctest binary, `xllama-tests`, built from `tests/test_*.cpp`. CI does not p
 or XAML compositor, giving D3D12-clean hosts for DirectML work. The following
 flags are supported:
 
-| Flag                   | Entry point              | Purpose                                                                                                                                                               |
-| ---------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bench.flag`           | `main_loop`              | Model benchmark (tok/s, peak, latency)                                                                                                                                |
-| `diffuse.flag`         | `run_diffuse`            | Image stub: logs unavailable, writes `unavailable` progress (headless)                                                                                                |
-| `diffuse-inproc.flag`  | `run_diffuse` in-process | Same image stub, in-process entry                                                                                                                                     |
-| `membw.flag`           | `run_membw`              | CPU STREAM bandwidth probe                                                                                                                                            |
-| `diskbw.flag`          | `run_diskbw`             | NVMe sequential + random read probe                                                                                                                                   |
-| `gpubw.flag`           | `run_gpubw`              | GPU STREAM probe (D3D12 compute shader)                                                                                                                               |
-| `gpugemv.flag`         | `run_gpugemv`            | Q4_K GEMV density probe (D3D12 compute shader)                                                                                                                        |
-| `gpustep.flag`         | `run_gpustep(false)`     | GGUF GPU decode probe D1 ([gguf-gpu-decode.md](gguf-gpu-decode.md))                                                                                                   |
-| `gpustep-inproc.flag`  | `run_gpustep(true)`      | D1d: the same probe inside the XAML process                                                                                                                           |
-| `d3d12be.flag`         | `run_d3d12_selftest`     | d3d12 backend selftest vs the CPU (MUL_MAT, GET_ROWS, ADD, ROPE); the CSV host column is declared by `LocalState\d3d12-selftest-host.txt` (default `xbox-undeclared`) |
-| `ramceil.flag`         | `run_ramceil`            | Heap ceiling probe (commit in steps)                                                                                                                                  |
-| `mic.flag`             | `run_mic_probe`          | Microphone / AudioGraph probe                                                                                                                                         |
-| `native-capture.flag`  | capture probe            | GraphicsCapture availability probe (`capture_probe.h`)                                                                                                                |
-| `logits.flag`          | `run_logits`             | Logit-parity dump (float32 + JSON sidecar)                                                                                                                            |
-| `oprepro.flag`         | `run_oprepro`            | Single-op CPU-vs-DML diagnostic (`repro.onnx`)                                                                                                                        |
-| `api.flag`             | `run_server`             | LAN API server (persistence via `LocalState\api.flag`)                                                                                                                |
-| `debug-dashboard.flag` | MainPage (persistence)   | Optional debug dashboard panel; default off; does not replace chat                                                                                                    |
+| Flag                   | Entry point            | Purpose                                                                                                                                                               |
+| ---------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bench.flag`           | `main_loop`            | Model benchmark (tok/s, peak, latency)                                                                                                                                |
+| `membw.flag`           | `run_membw`            | CPU STREAM bandwidth probe                                                                                                                                            |
+| `diskbw.flag`          | `run_diskbw`           | NVMe sequential + random read probe                                                                                                                                   |
+| `gpubw.flag`           | `run_gpubw`            | GPU STREAM probe (D3D12 compute shader)                                                                                                                               |
+| `gpugemv.flag`         | `run_gpugemv`          | Q4_K GEMV density probe (D3D12 compute shader)                                                                                                                        |
+| `gpustep.flag`         | `run_gpustep(false)`   | GGUF GPU decode probe D1                                                                                                                                              |
+| `gpustep-inproc.flag`  | `run_gpustep(true)`    | D1d: the same probe inside the XAML process                                                                                                                           |
+| `d3d12be.flag`         | `run_d3d12_selftest`   | d3d12 backend selftest vs the CPU (MUL_MAT, GET_ROWS, ADD, ROPE); the CSV host column is declared by `LocalState\d3d12-selftest-host.txt` (default `xbox-undeclared`) |
+| `ramceil.flag`         | `run_ramceil`          | Heap ceiling probe (commit in steps)                                                                                                                                  |
+| `mic.flag`             | `run_mic_probe`        | Microphone / AudioGraph probe                                                                                                                                         |
+| `native-capture.flag`  | capture probe          | GraphicsCapture availability probe (`capture_probe.h`)                                                                                                                |
+| `logits.flag`          | `run_logits`           | Logit-parity dump (float32 + JSON sidecar)                                                                                                                            |
+| `api.flag`             | `run_server`           | LAN API server (persistence via `LocalState\api.flag`)                                                                                                                |
+| `debug-dashboard.flag` | MainPage (persistence) | Optional debug dashboard panel; default off; does not replace chat                                                                                                    |
 
 ## UWP front-end summary
 
@@ -1060,8 +1014,6 @@ flags are supported:
   `m_first_token_at`.
 - **Smart autoscroll**: `m_at_bottom` tracked via `ScrollViewer.ViewChanged`;
   auto-scroll suppressed during manual scroll-up.
-- **Feedback controls**: Like/Dislike/Correct buttons with `ContentDialog`
-  correction dialog (TextBox) that rebuilds the assistant message.
 - **History dialog**: `ContentDialog` with `ListView`, per-item delete, clear-all;
   leak fix via `winrt::make_weak(dlg)` (#219).
 - **KV snapshot save**: `WaitKvSnapshotAsync` (#216 race fix) +
@@ -1087,7 +1039,7 @@ flags are supported:
 
 `ChatHistory` (`uwp/chat-history.h`) persists conversations as JSON files under
 `LocalState\chats\<id>.json` (`id`, `title`, `messages[]` with `role`, `content`,
-`ts` (Unix seconds), `partial`, `feedback_label`). An `index.json` (sorted by
+`ts` (Unix seconds), `partial`). An `index.json` (sorted by
 `last_modified` desc) drives the History dialog. A save stages and checks the conversation before replacing it, then stages and replaces the index. A per-chat `.pending` file lets the next index load reconcile a save interrupted between the replacements. Recovery retains the marker and the previous index entry if the conversation cannot be decoded. It validates index timestamps and message counts before replacement and retains only metadata while reconciling multiple conversations. Opening a missing or invalid chat leaves the active conversation and its KV state in place. `TitleFrom()` takes the first
 non-empty line of the first user message (at most 60 UTF-8 bytes, including the ellipsis). IDs use
 `CoCreateGuid`.
@@ -1101,8 +1053,6 @@ non-empty line of the first user message (at most 60 UTF-8 bytes, including the 
 | `kind`        | `wstring`     | `"ort-genai"` | `"ort-genai"` / `"diffusion"` / `"gguf"`                                    |
 | `hf_base_url` | `wstring`     | —             | Download source (GitHub Release / HF)                                       |
 | `files`       | `ModelFile[]` | —             | `{filename, remote, approx_bytes, sha256, role}`                            |
-| `lora`        | `wstring`     | —             | GGUF LoRA relative to model dir                                             |
-| `lora_scale`  | `double`      | `1.0`         | LoRA scale factor                                                           |
 | `n_ctx`       | `int`         | `0`           | `0` → `kDefaultNCtx` (2048); else ≥ 512; GGUF ≤ trained context, ORT ≤ 8192 |
 | `n_predict`   | `int`         | `0`           | `0` → keep Settings value; applied on model select                          |
 | `role`        | `wstring`     | `""`          | `""` (chat) or `"coding"` (4096 ctx, coding system prompt)                  |
@@ -1148,10 +1098,7 @@ write's `on_done` so the two do not contend for the single gate.
 | `--batch <N>`                  | Logical prefill batch (`n_batch`)                                    |
 | `--ubatch <N>`                 | Physical prefill chunk (`n_ubatch`)                                  |
 | `--kv-q8`                      | q8_0 KV cache + flash attention                                      |
-| `--prompt-lookup`              | Draft-free speculative decoding (GGUF)                               |
 | `--gpu-layers <n>`             | GGUF layers on the d3d12 backend (no D3D12 on Linux → CPU)           |
-| `--lora <path>`                | GGUF LoRA adapter                                                    |
-| `--lora-scale <f>`             | LoRA scale                                                           |
 | `--embed`                      | Embedding smoke test (inputs via `-p`)                               |
 | `--dimensions <N>`             | Embedding dimensions for `--embed` (0 = native)                      |
 | `--dump-logits <path>`         | Write last prefill-token logits + JSON sidecar                       |
@@ -1168,8 +1115,6 @@ write's `on_done` so the two do not contend for the single gate.
 | `-h, --help`                   | Usage                                                                |
 
 Numeric options are parsed strictly: the whole text, base 10 for whole numbers (`parse_knob_i64`, the LocalState knob reader), and a finite value the field can hold. `--temp`, `--top-p`, `--top-k`, `--repetition-penalty` and `--seed` take the bounds a LAN API request has (`kApiSamplingFields` in `api_sampling.h`), so the CLI, the API and the catalogue refuse the same values; `--temp 0` is greedy. A bad value exits with the option name and the reason.
-
-Machine-readable output: `SPEC_STATS` line on stderr for bench scripts.
 
 ## Shader pipeline
 
@@ -1211,8 +1156,7 @@ Why those rules exist: [design-decisions.md](design-decisions.md).
 UWP/AppContainer forbids mmap, dlopen, registry access, and arbitrary paths.
 The console has unified memory, a per-process GPU budget, and a per-file cap;
 measured limits live in [uwp-constraints.md](uwp-constraints.md) (§1, §7,
-§8). Shipping builds carry patched ORT/GenAI DLLs until upstream includes the
-AppContainer fixes ([upstream.md](upstream.md)). The app is Developer Mode
+§8). The app is Developer Mode
 only; there is no retail path yet.
 
 ## Repository map
@@ -1239,6 +1183,3 @@ Agent-oriented layout, including load-bearing headers:
 - Inventory / ship status → [model-matrix.md](model-matrix.md)
 - App UI → [using-the-app.md](using-the-app.md)
 - LAN protocol → [api-endpoint.md](api-endpoint.md)
-- v1.0 narrative snapshot → [technical-report.md](technical-report.md)
-- FloppyLM (not an engine in this repo) → [floppylm.md](floppylm.md)
-- Upstream PRs and closed issues → [upstream.md](upstream.md)

@@ -23,16 +23,16 @@ class XabContractTests(unittest.TestCase):
             result = self.run_xab(
                 "--dry-run",
                 "--models",
-                "lfm25-230m,lfm25-350m",
+                "visionpsy2-490m",
                 "--include",
-                "text,kv,h9,diffusion",
+                "text,kv,h9",
                 "--out",
                 output,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             manifest = json.loads((Path(output) / "manifest.json").read_text())
-            self.assertEqual(manifest["workloads"], ["text", "kv", "h9", "diffusion"])
-            self.assertEqual(manifest["models"], ["lfm25-230m", "lfm25-350m"])
+            self.assertEqual(manifest["workloads"], ["text", "kv", "h9"])
+            self.assertEqual(manifest["models"], ["visionpsy2-490m"])
 
     def test_series_x_text_profile_declares_hardware(self):
         with tempfile.TemporaryDirectory() as output:

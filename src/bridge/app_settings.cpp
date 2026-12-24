@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -157,7 +158,7 @@ class Reader {
 // 0.925f is written as 0.925, not 0.925000011920929.
 double shortest(float f) {
     char buf[32];
-    const auto res = std::to_chars(buf, buf + sizeof(buf), f);
+    const auto res = std::to_chars(buf, std::end(buf), f);
     *res.ptr = '\0';
     return std::strtod(buf, nullptr);
 }
@@ -166,9 +167,9 @@ double shortest(float f) {
 
 bool AppSettings::operator==(const AppSettings& o) const {
     return system_prompt == o.system_prompt && model == o.model && kv_reuse == o.kv_reuse &&
-           debug_dashboard == o.debug_dashboard && routing == o.routing &&
-           gpu_model == o.gpu_model && sampling == o.sampling && n_predict == o.n_predict &&
-           n_ctx == o.n_ctx && n_batch == o.n_batch && n_ubatch == o.n_ubatch;
+           debug_dashboard == o.debug_dashboard && sampling == o.sampling &&
+           n_predict == o.n_predict && n_ctx == o.n_ctx && n_batch == o.n_batch &&
+           n_ubatch == o.n_ubatch;
 }
 
 AppSettingsLoad parse_app_settings(std::string_view text) {
@@ -186,8 +187,7 @@ AppSettingsLoad parse_app_settings(std::string_view text) {
     top.text("model", s.model);
     top.flag("kv_reuse", s.kv_reuse);
     top.flag(kDebugDashboardSettingsKey, s.debug_dashboard);
-    top.integer("routing", s.routing, lim::kRoutingMin, lim::kRoutingMax);
-    top.text("gpu_model", s.gpu_model);
+
     // C4: "context" is the stable home. The flat keys were never written by
     // this parser, but operators edited settings.json by hand, so they stay a
     // fallback for files without the object.
@@ -227,10 +227,6 @@ AppSettingsLoad parse_app_settings(std::string_view text) {
         if (u.repetition_penalty == sampling_defaults::kRepetitionPenalty)
             u.repetition_penalty.reset();
     }
-    // An empty gpu_model would select no GPU asset at all; the previous reader
-    // also ignored it.
-    if (s.gpu_model.empty())
-        s.gpu_model = kDefaultGpuModel;
     return out;
 }
 
@@ -241,8 +237,7 @@ std::string format_app_settings(const AppSettings& s) {
     root["model"] = s.model;
     root["kv_reuse"] = s.kv_reuse;
     root[kDebugDashboardSettingsKey] = s.debug_dashboard;
-    root["routing"] = s.routing;
-    root["gpu_model"] = s.gpu_model;
+
     nlohmann::ordered_json sampling;
     // Only the user's own values: an unset one inherits the model's.
     if (s.sampling.temperature)

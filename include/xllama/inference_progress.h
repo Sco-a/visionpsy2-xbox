@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Prefill/decode progress logs and an optional stall watchdog.
 //
-// The 2026-10-11 LFM2-2.6B CPU re-measure hung after `prompt tokens: 298`
+// The 2026-10-11 CPU re-measure hung after `prompt tokens: 298`
 // (printed just before prefill). The next line is only written at end of
 // generation, so a log tail cannot tell prefill from decode. This header is
 // the one place both backends and both surfaces (CLI/bench and Session) read
@@ -32,9 +32,9 @@ inline constexpr int kDefaultDecodeLogEveryN = 64;
 /// Decode progress log: emit when this many milliseconds have passed (0 = off).
 inline constexpr int kDefaultDecodeLogEveryMs = 15000;
 /// Abort if a prefill chunk or decode token produces no progress for this long.
-/// 180 s is above a 2048-token CPU prefill on shipping models (LFM2-2.6B's
-/// successful 298-token prefills were ~5.4 s on Series S, 2026-10-11) and far
-/// below "hang forever". 0 disables the watchdog.
+/// 180 s is above a 2048-token CPU prefill on shipping models (a successful
+/// 298-token prefill was ~5.4 s on Series S, 2026-10-11) and far below "hang
+/// forever". 0 disables the watchdog.
 inline constexpr int kDefaultInferStallTimeoutS = 180;
 
 /// LocalState / cwd marker the bench harness polls when inference cannot
@@ -62,7 +62,7 @@ inline const char* inference_phase_name(InferencePhase phase) {
 }
 
 /// True when a decode-progress line should be emitted. Token cadence uses
-/// integer division so a speculative jump that skips the exact multiple still
+/// integer division so a jump that skips the exact multiple still
 /// logs. Time cadence is independent: a hang at token 5 still identifies the
 /// phase after |every_ms|.
 inline bool should_log_decode_progress(int n_generated, int last_logged, int every_n,

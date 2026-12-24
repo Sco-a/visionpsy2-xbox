@@ -19,7 +19,6 @@ struct Script {
     int calls = 0;
     int fail_call = 0;
     int rc = -3;
-    bool rewind = true;
     bool pending = false;
 };
 Script script;
@@ -96,70 +95,43 @@ llama_memory_t __real_llama_get_memory(const llama_context*);
 llama_memory_t __wrap_llama_get_memory(const llama_context* ctx) {
     return real_model ? __real_llama_get_memory(ctx) : nullptr;
 }
-llama_pos __real_llama_memory_seq_pos_max(llama_memory_t, llama_seq_id);
-llama_pos __wrap_llama_memory_seq_pos_max(llama_memory_t mem, llama_seq_id seq) {
-    return real_model ? __real_llama_memory_seq_pos_max(mem, seq)
-                      : static_cast<llama_pos>(script.cells.size()) - 1;
-}
-bool __real_llama_memory_seq_rm(llama_memory_t, llama_seq_id, llama_pos, llama_pos);
-bool __wrap_llama_memory_seq_rm(llama_memory_t mem, llama_seq_id seq, llama_pos start,
-                                llama_pos end) {
-    if (real_model)
-        return __real_llama_memory_seq_rm(mem, seq, start, end);
-    if (script.rewind)
-        script.cells.resize(static_cast<size_t>(start));
-    return script.rewind;
-}
 }
 
-TEST_CASE("decode failure reaches the shared result from every llama_decode call site") {
-    for (int call : {1, 2, 3}) { // lead, verify batch, rejected draft replacement
-        for (auto [rc, reason] : {std::pair{1, DecodeTermination::NoKvSlot},
-                                  std::pair{2, DecodeTermination::BackendAbort},
-                                  std::pair{-1, DecodeTermination::InvalidBatch},
-                                  std::pair{-3, DecodeTermination::BackendFailure}}) {
-            CAPTURE(call);
-            CAPTURE(rc);
-            script = Script{};
-            script.fail_call = call;
-            script.rc = rc;
-            auto history = script.cells;
-            DecodeLoopParams p;
-            p.n_predict = 3;
-            p.prompt_lookup = true;
-            p.spec_n_gram = 1;
-            p.token_history = &history;
-            InferenceResult result;
-            std::string streamed;
-            p.on_token = [&](std::string_view text) { streamed += text; };
-            const auto loop = decode_loop(p, result.output_text);
-            InferenceWatchdog wd({0, 0, 0}, nullptr);
-            finish_decode(loop, result, wd);
-            CHECK_FALSE(result.success);
-            CHECK(result.termination == reason);
-            CHECK(result.decode_rc == rc);
-            CHECK(result.error_msg.find(std::to_string(rc)) != std::string::npos);
-            CHECK_FALSE(result.hit_token_limit(1));
-            CHECK(script.calls == call);
-            CHECK(result.output_text == streamed);
-            CHECK(streamed == (call == 3 ? "ABX" : "A"));
-            CHECK(result.n_eval == static_cast<int>(streamed.size()));
-            if (rc == 2 || rc < -1)
-                CHECK(history.size() + 1 == script.cells.size());
-            else
-                CHECK(history == script.cells);
-        }
+TEST_CASE("decode failure reaches the shared result from the decode call site") {
+    for (auto [rc, reason] :
+         {std::pair{1, DecodeTermination::NoKvSlot}, std::pair{2, DecodeTermination::BackendAbort},
+          std::pair{-1, DecodeTermination::InvalidBatch},
+          std::pair{-3, DecodeTermination::BackendFailure}}) {
+        CAPTURE(rc);
+        script = Script{};
+        real_model = false;
+        script.fail_call = 1; // the classic loop's only llama_decode call site
+        script.rc = rc;
+        DecodeLoopParams p;
+        p.n_predict = 3;
+        InferenceResult result;
+        std::string streamed;
+        p.on_token = [&](std::string_view text) { streamed += text; };
+        const auto loop = decode_loop(p, result.output_text);
+        InferenceWatchdog wd({0, 0, 0}, nullptr);
+        finish_decode(loop, result, wd);
+        CHECK_FALSE(result.success);
+        CHECK(result.termination == reason);
+        CHECK(result.decode_rc == rc);
+        CHECK(result.error_msg.find(std::to_string(rc)) != std::string::npos);
+        CHECK_FALSE(result.hit_token_limit(1));
+        CHECK(script.calls == 1);
+        CHECK(result.output_text == streamed);
+        CHECK(streamed == "A");
+        CHECK(result.n_eval == 1);
     }
 }
 
-TEST_CASE("decode natural stops and speculative rewinds keep history aligned with cells") {
+TEST_CASE("decode natural stops keep the classic path consistent") {
     script = Script{};
-    auto history = script.cells;
+    real_model = false;
     DecodeLoopParams p;
     p.n_predict = 3;
-    p.prompt_lookup = true;
-    p.spec_n_gram = 1;
-    p.token_history = &history;
     std::vector<std::string> stops;
     p.stop_sequences = &stops;
     std::atomic<bool> cancel{false};
@@ -167,41 +139,23 @@ TEST_CASE("decode natural stops and speculative rewinds keep history aligned wit
     std::string expected_text = "ABX";
     auto reason = DecodeTermination::TokenLimit;
     int expected_count = 3;
-    SUBCASE("rejected draft replacement stays resident") {}
     SUBCASE("classic EOG skips decode") {
         script.samples = {0};
         expected_text.clear();
         expected_count = 0;
         reason = DecodeTermination::EndOfGeneration;
     }
-    SUBCASE("EOG in rejected draft") {
-        script.samples.back() = 0;
-        expected_text = "AB";
-        expected_count = 2;
-        reason = DecodeTermination::EndOfGeneration;
-    }
-    SUBCASE("stop on matching draft commits stop and removes suffix") {
+    SUBCASE("stop sequence commits the stop") {
         stops = {"B"};
         expected_text = "A";
         expected_count = 2;
         reason = DecodeTermination::StopSequence;
     }
-    SUBCASE("stop on rejected replacement at cap takes precedence") {
-        stops = {"X"};
-        expected_text = "AB";
-        reason = DecodeTermination::StopSequence;
-    }
-    SUBCASE("cancel during lead before drafting") {
+    SUBCASE("cancel during the lead") {
         p.on_token = [&](std::string_view) { cancel = true; };
         expected_text = "A";
         expected_count = 1;
         reason = DecodeTermination::Cancelled;
-    }
-    SUBCASE("refused rewind after verify leaves state unusable") {
-        script.rewind = false;
-        expected_text = "AB";
-        expected_count = 2;
-        reason = DecodeTermination::RewindFailure;
     }
     InferenceResult result;
     const auto loop = decode_loop(p, result.output_text);
@@ -211,11 +165,8 @@ TEST_CASE("decode natural stops and speculative rewinds keep history aligned wit
     CHECK(result.output_text == expected_text);
     CHECK(result.n_eval == expected_count);
     CHECK(result.hit_token_limit(p.n_predict) == (reason == DecodeTermination::TokenLimit));
-    CHECK(result.success == (reason != DecodeTermination::RewindFailure));
-    if (result.success) {
-        CHECK(history == script.cells);
-        CHECK(history.size() == 3 + static_cast<size_t>(expected_count));
-    }
+    CHECK(result.success);
+    CHECK(script.cells.size() == 3 + static_cast<size_t>(expected_count));
 }
 
 TEST_CASE("failed generation invalidates Session state and fails run_inference (opt-in model)") {

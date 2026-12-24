@@ -44,10 +44,9 @@ AutopilotAction send(const wchar_t* text) {
 } // namespace
 
 TEST_CASE("autopilot: the op table matches what the driver implements") {
-    for (const char* name :
-         {"send", "new_chat", "load_chat", "set_model", "set_api", "set_routing", "set_sampling",
-          "set_kv_reuse", "set_taesd", "set_system_prompt", "wait_idle", "generate_image", "mark",
-          "show_pane", "rate", "gpu_selftest", "dump_logits", "quit"})
+    for (const char* name : {"send", "new_chat", "load_chat", "set_model", "set_api",
+                             "set_sampling", "set_kv_reuse", "set_system_prompt", "wait_idle",
+                             "mark", "show_pane", "gpu_selftest", "dump_logits", "quit"})
         CHECK(autopilot_op_known(name));
 
     CHECK_FALSE(autopilot_op_known("sned"));  // typo
@@ -71,14 +70,13 @@ TEST_CASE("autopilot: an unknown op is caught before anything runs") {
 }
 
 TEST_CASE("autopilot: payload-carrying ops reject an empty payload") {
-    for (const char* name :
-         {"send", "load_chat", "set_model", "generate_image", "dump_logits", "rate"}) {
+    for (const char* name : {"send", "load_chat", "set_model", "dump_logits"}) {
         CAPTURE(name);
         CHECK_FALSE(ok({op(name)}));
     }
     // ...and accept a non-empty one.
     AutopilotAction m = op("set_model");
-    m.arg = L"lfm25-350m";
+    m.arg = L"visionpsy2-490m";
     CHECK(ok({m}));
 }
 
@@ -107,7 +105,7 @@ TEST_CASE("autopilot: show_pane needs a known pane and a label") {
         a.label = label;
         return a;
     };
-    for (const wchar_t* name : {L"settings", L"history", L"image"}) {
+    for (const wchar_t* name : {L"settings", L"history"}) {
         CAPTURE(name);
         CHECK(ok({pane(name, L"03-pane")}));
     }
@@ -117,28 +115,13 @@ TEST_CASE("autopilot: show_pane needs a known pane and a label") {
     CHECK_FALSE(ok({pane(L"Settings", L"03-pane")})); // case matters
     CHECK_FALSE(ok({pane(L"", L"03-pane")}));
     CHECK(why({pane(L"chat", L"03-pane")}) ==
-          "action 0 show_pane: 'name' must be one of settings|history|image");
+          "action 0 show_pane: 'name' must be one of settings|history");
 
     // Both are required, and the label is the half that would fail silently:
     // the pane would open, nobody would be waiting for it, and the action would
     // sit there until its timeout.
     CHECK_FALSE(ok({pane(L"settings", L"")}));
     CHECK(why({pane(L"settings", L"")}) == "action 0 show_pane: 'label' is required");
-}
-
-TEST_CASE("autopilot: set_routing accepts only 0..2") {
-    for (int r : {0, 1, 2}) {
-        AutopilotAction a = op("set_routing");
-        a.routing = r;
-        CAPTURE(r);
-        CHECK(ok({a}));
-    }
-    for (int r : {-1, 3, 99}) {
-        AutopilotAction a = op("set_routing");
-        a.routing = r;
-        CAPTURE(r);
-        CHECK_FALSE(ok({a}));
-    }
 }
 
 TEST_CASE("autopilot: set_sampling needs at least one key") {
@@ -172,7 +155,7 @@ TEST_CASE("autopilot: top_p must be in (0, 1]") {
 }
 
 TEST_CASE("autopilot: toggles require 'enabled' rather than defaulting to off") {
-    for (const char* name : {"set_kv_reuse", "set_taesd"}) {
+    for (const char* name : {"set_kv_reuse"}) {
         CAPTURE(name);
         // Without the key, the default false would mean "disable" — an op that
         // did nothing would still be reported as applied.
@@ -225,17 +208,6 @@ TEST_CASE("autopilot: wait_idle is a no-payload park") {
     CHECK(ok({timed}));
 }
 
-TEST_CASE("autopilot: generate_image needs at least one step") {
-    AutopilotAction a = op("generate_image");
-    a.arg = L"pixel art robot";
-    a.steps = 1;
-    CHECK(ok({a}));
-    a.steps = 0;
-    CHECK_FALSE(ok({a}));
-    a.steps = -3;
-    CHECK_FALSE(ok({a}));
-}
-
 TEST_CASE("autopilot: a negative timeout is rejected") {
     AutopilotAction a = send(L"hi");
     a.timeout = std::chrono::seconds{-1};
@@ -254,21 +226,19 @@ TEST_CASE("autopilot: the error names the offending action, not just the problem
 
 TEST_CASE("autopilot: a realistic gate script validates") {
     AutopilotAction model = op("set_model");
-    model.arg = L"lfm25-350m";
-    AutopilotAction routing = op("set_routing");
-    routing.routing = 0;
+    model.arg = L"visionpsy2-490m";
     AutopilotAction kv = op("set_kv_reuse");
     kv.has_enabled = true;
     kv.enabled = true;
     AutopilotAction mark = op("mark");
     mark.label = L"01-chat-answer";
 
-    CHECK(ok({model, routing, kv, op("new_chat"), send(L"What can you do?"), mark, op("quit")}));
+    CHECK(ok({model, kv, op("new_chat"), send(L"What can you do?"), mark, op("quit")}));
 
     AutopilotAction wait = op("wait_idle");
     wait.timeout = std::chrono::seconds{120};
-    AutopilotAction image = op("generate_image");
-    image.arg = L"a red sports car on a mountain road at sunset";
-    image.steps = 1;
-    CHECK(ok({wait, image, op("quit")}));
+    AutopilotAction prompt = op("set_system_prompt");
+    prompt.has_text = true;
+    prompt.arg = L"Seja breve.";
+    CHECK(ok({wait, prompt, op("quit")}));
 }

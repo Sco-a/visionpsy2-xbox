@@ -2,8 +2,7 @@
 
 Status: Proposed
 
-Proposed for owner acceptance. Resolves audit finding F08 and records Proposal C
-([adr-proposals.md](../audit/excellence/adr-proposals.md)).
+Proposed for owner acceptance. Resolves audit finding F08 and records Proposal C.
 
 ## Context
 

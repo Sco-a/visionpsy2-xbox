@@ -20,8 +20,6 @@ xllama::AppSettings MainPageController::CurrentSettings() const {
     s.model = ::xllama::wstring_to_utf8(std::wstring(m_model_filename));
     s.kv_reuse = m_kv_reuse;
     s.debug_dashboard = m_debug_dashboard;
-    s.routing = m_routing;
-    s.gpu_model = m_gpu_model;
     s.sampling = m_sampling;
     s.n_predict = m_n_predict;
     return s;
@@ -40,8 +38,6 @@ void MainPageController::LoadSettings() {
             m_model_filename = ::xllama::utf8_to_wstring(s.model);
         m_kv_reuse = s.kv_reuse;
         m_debug_dashboard = s.debug_dashboard;
-        m_routing = s.routing;
-        m_gpu_model = s.gpu_model;
         m_sampling = s.sampling;
         m_n_predict = s.n_predict;
     }
@@ -85,40 +81,21 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     // selection is always representable.
     auto manifest = ::xllama::LoadModelManifest();
     std::vector<std::wstring> model_keys;
-    std::vector<bool> model_is_gguf;             // parallel to model_keys; gates the KV/routing UI
-    std::vector<std::wstring> model_lora_status; // read-only adapter status per entry
     int model_sel = 0;
     for (auto const& e : manifest) {
-        if (e.kind == L"diffusion")
-            continue; // image models belong to the Image dialog, not the chat picker
         if (::xllama::role_is_embedding(::xllama::wstring_to_utf8(e.role)))
             continue; // embedding models are LAN-API only; not for chat
         modelBox.Items().Append(winrt::box_value(winrt::hstring(e.display)));
         if (m_model_filename == e.name)
             model_sel = (int)model_keys.size();
         model_keys.push_back(e.name);
-        model_is_gguf.push_back(e.kind == L"gguf");
-        if (e.lora.empty()) {
-            model_lora_status.push_back(L"Runtime LoRA: none");
-        } else {
-            model_lora_status.push_back(L"Runtime LoRA: " + e.lora + L" (scale " +
-                                        std::to_wstring(e.lora_scale) + L")");
-        }
     }
     if (!m_model_filename.empty() && !::xllama::FindManifestEntry(manifest, m_model_filename)) {
         modelBox.Items().Append(winrt::box_value(winrt::hstring(m_model_filename + L" (custom)")));
         model_sel = (int)model_keys.size();
         model_keys.push_back(m_model_filename);
-        model_is_gguf.push_back(false);
-        model_lora_status.push_back(L"Runtime LoRA: unknown (custom model)");
     }
     modelBox.SelectedIndex(model_sel);
-
-    winrt::Windows::UI::Xaml::Controls::TextBlock loraStatus;
-    loraStatus.TextWrapping(TextWrapping::Wrap);
-    loraStatus.Opacity(0.7);
-    if (model_sel >= 0 && model_sel < static_cast<int>(model_lora_status.size()))
-        loraStatus.Text(model_lora_status[static_cast<size_t>(model_sel)]);
 
     // --- System prompt TextBox ---
     winrt::Windows::UI::Xaml::Controls::TextBox sysPromptBox;
@@ -243,16 +220,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     debugToggle.OffContent(winrt::box_value(L"Off"));
     debugToggle.IsOn(m_debug_dashboard);
 
-    // --- EP routing ComboBox (experimental; needs the DML fp16 model on device) ---
-    winrt::Windows::UI::Xaml::Controls::ComboBox routingBox;
-    routingBox.Header(winrt::box_value(L"EP routing (per conversation)"));
-    routingBox.FontSize(16);
-    routingBox.HorizontalAlignment(HorizontalAlignment::Stretch);
-    routingBox.Items().Append(winrt::box_value(L"CPU only (default)"));
-    routingBox.Items().Append(winrt::box_value(L"GPU only (DML)"));
-    routingBox.Items().Append(winrt::box_value(L"Auto (long prompts → GPU)"));
-    routingBox.SelectedIndex(m_routing >= 0 && m_routing <= 2 ? m_routing : 0);
-
     #ifndef XLLAMA_STORE_SKU
     const bool api_enabled = std::filesystem::exists(local_wpath(L"api.flag"));
     // The port the server binds (api-server.h), not the raw file text.
@@ -303,27 +270,12 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     }
     #endif // !XLLAMA_STORE_SKU
 
-    // GGUF models run stateless on CPU-only llama.cpp: KV-reuse and EP routing do
-    // not apply, so grey them out whenever a GGUF entry is selected (and restore
-    // them for ORT entries). Wired live on the model ComboBox.
-    auto sync_backend_toggles = [kvToggle, routingBox, loraStatus, model_is_gguf,
-                                 model_lora_status](int idx) {
-        bool gguf = idx >= 0 && idx < (int)model_is_gguf.size() && model_is_gguf[idx];
-        // KV reuse works on GGUF now (persistent llama_context); only EP routing
-        // stays ORT-only (the llama.cpp UWP build is CPU-only).
-        kvToggle.IsEnabled(true);
-        routingBox.IsEnabled(!gguf);
-        if (idx >= 0 && idx < static_cast<int>(model_lora_status.size()))
-            loraStatus.Text(model_lora_status[static_cast<size_t>(idx)]);
-    };
-    sync_backend_toggles(model_sel);
     modelBox.SelectionChanged(
-        [sync_backend_toggles, edit, refresh_sampling, model_values,
+        [edit, refresh_sampling, model_values,
          model_keys](winrt::Windows::Foundation::IInspectable const& sender,
                      winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&) {
             auto box = sender.as<winrt::Windows::UI::Xaml::Controls::ComboBox>();
             const int idx = box.SelectedIndex();
-            sync_backend_toggles(idx);
             // The values the user did not choose follow the newly picked model.
             if (idx >= 0 && idx < static_cast<int>(model_keys.size())) {
                 edit->model = model_values(model_keys[static_cast<size_t>(idx)]);
@@ -335,7 +287,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     panel.Orientation(Orientation::Vertical);
     panel.Spacing(12);
     panel.Children().Append(modelBox);
-    panel.Children().Append(loraStatus);
     panel.Children().Append(sysPromptBox);
     panel.Children().Append(tempSlider);
     panel.Children().Append(topPSlider);
@@ -345,7 +296,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     panel.Children().Append(nPredSlider);
     panel.Children().Append(kvToggle);
     panel.Children().Append(debugToggle);
-    panel.Children().Append(routingBox);
     #ifndef XLLAMA_STORE_SKU
     panel.Children().Append(apiToggle);
     panel.Children().Append(apiPortBox);
@@ -410,13 +360,6 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
         }
     }
     #endif
-    int ri = routingBox.SelectedIndex();
-    self->m_routing = (ri >= ::xllama::settings_limits::kRoutingMin &&
-                       ri <= ::xllama::settings_limits::kRoutingMax)
-                          ? ri
-                          : 0;
-    // Routing is per-conversation: a change applies from the next new/loaded chat
-    // (m_active_model stays fixed for the conversation in progress).
     self->SaveSettings();
     #ifndef XLLAMA_STORE_SKU
     self->ApplyApiSettings(apiToggle.IsOn(), selected_api_port);

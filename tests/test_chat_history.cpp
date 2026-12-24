@@ -65,7 +65,6 @@ TEST_CASE("ChatHistory::Save + Load roundtrip") {
     xllama::ui::ChatMessage assistant;
     assistant.role = xllama::ui::MessageRole::Assistant;
     assistant.content = "Hi!";
-    assistant.feedback_label = "like";
     conv.messages.push_back(assistant);
     h.Save(conv);
 
@@ -74,7 +73,8 @@ TEST_CASE("ChatHistory::Save + Load roundtrip") {
     CHECK(loaded.title == conv.title);
     CHECK(loaded.messages.size() == 2);
     CHECK(loaded.messages[0].content == "Hello!");
-    CHECK(loaded.messages[1].feedback_label == "like");
+    CHECK(loaded.messages[1].content == "Hi!");
+    CHECK(loaded.messages[1].role == xllama::ui::MessageRole::Assistant);
 }
 
 TEST_CASE("ChatHistory::Delete removes entry from index and disk") {
@@ -153,7 +153,7 @@ TEST_CASE("aborted staged write preserves the entire prior chat") {
     ChatDirectory temp;
     xllama::ui::ChatHistory history(temp.path.string());
     xllama::ui::Conversation chat{"interrupted", "last good chat", {}};
-    chat.messages.push_back({xllama::ui::MessageRole::User, "existing message", 10, false, {}});
+    chat.messages.push_back({xllama::ui::MessageRole::User, "existing message", 10, false});
     REQUIRE(history.Save(chat));
     CHECK_FALSE(xllama::replace_file_checked(temp.path / "interrupted.json", [](FILE* file) {
         std::fputs("{partial", file);
@@ -243,7 +243,7 @@ TEST_CASE("ChatHistory rejects incomplete saves without replacing their committe
     ChatDirectory temp;
     xllama::ui::ChatHistory history(temp.path.string());
     xllama::ui::Conversation chat{"interrupted", "saved title", {}};
-    chat.messages.push_back({xllama::ui::MessageRole::User, "saved turn", 10, false, {}});
+    chat.messages.push_back({xllama::ui::MessageRole::User, "saved turn", 10, false});
     REQUIRE(history.Save(chat));
     const auto path = temp.path / "interrupted.json";
     const auto marker = temp.path / "interrupted.json.pending";
@@ -281,7 +281,7 @@ TEST_CASE("ChatHistory preserves legacy messages, ignores extension fields and c
     REQUIRE(loaded.messages.size() == 1);
     CHECK(loaded.messages.front().content == "a turn");
     CHECK_FALSE(loaded.messages.front().partial);
-    CHECK(loaded.messages.front().feedback_label.empty());
+    CHECK(loaded.messages.front().role == xllama::ui::MessageRole::User);
     REQUIRE(xllama::replace_file_bytes(path, R"({"id":"different","title":"a","messages":[]})"));
     CHECK(history.Load("saved").id.empty());
     REQUIRE(xllama::replace_file_bytes(path, R"({"id":"saved","title":"a","messages":[]})"));
@@ -294,7 +294,7 @@ TEST_CASE("ChatHistory reads titles that older releases cut inside a UTF-8 chara
     const std::string prefix(56, 'a');
     const std::string text = prefix + "\xe2\x82\xac" + "padding";
     xllama::ui::Conversation chat{"legacy", prefix + "\xe2" + "...", {}};
-    chat.messages.push_back({xllama::ui::MessageRole::User, text, 10, false, {}});
+    chat.messages.push_back({xllama::ui::MessageRole::User, text, 10, false});
     REQUIRE(history.Save(chat));
     const auto path = temp.path / "legacy.json";
     std::ifstream input(path, std::ios::binary);

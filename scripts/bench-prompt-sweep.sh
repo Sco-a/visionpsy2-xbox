@@ -35,7 +35,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-MODELS="smollm2-360m-cpu-int4 smollm2-360m-dml-fp16-v2"
+MODELS="visionpsy2-490m"
 TOKENS="150 300 550 800 1100 1600"
 RUNS=4
 CTX=0      # 0 = engine default; #130 varies it to test the band hypothesis

@@ -163,7 +163,7 @@ void MainPageController::BuildUI() {
     //
     // Found by looking at demo footage rather than by using the app: the
     // keyboard covers the UI from the first completed answer onward, in half of
-    // the captured video and over the image viewer in a Store screenshot.
+    // the captured video.
     // Pressing A still opens it, because that is user interaction, not
     // programmatic focus.
     no_keyboard_on_programmatic_focus(m_promptInput);
@@ -250,11 +250,6 @@ void MainPageController::BuildUI() {
     m_historyButton.MinWidth(100);
     m_historyButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
 
-    m_imageButton = Button();
-    m_imageButton.Content(icon_label(0xEB9F, L"Image"));
-    m_imageButton.MinWidth(100);
-    m_imageButton.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
-
     m_runButton = Button();
     m_runButton.Content(icon_label(0xE768, L"Run"));
     m_runButton.MinWidth(120);
@@ -270,7 +265,6 @@ void MainPageController::BuildUI() {
     btnPanel.Children().Append(m_settingsButton);
     btnPanel.Children().Append(m_newChatButton);
     btnPanel.Children().Append(m_historyButton);
-    btnPanel.Children().Append(m_imageButton);
     btnPanel.Children().Append(m_runButton);
     btnPanel.Children().Append(m_cancelButton);
 
@@ -310,7 +304,6 @@ void MainPageController::BuildTvUI() {
     m_newChatButton = m_tv->NewChatButton();
     m_historyButton = m_tv->HistoryButton();
     m_settingsButton = m_tv->SettingsButton();
-    m_imageButton = m_tv->ImageButton();
     m_promptInput = m_tv->InputBox();
     m_outputBody = m_tv->AssistantBody();
     m_outputScroll = m_tv->ChatScroll();
@@ -385,10 +378,6 @@ void MainPageController::Init() {
     m_historyButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = self.lock())
             s->ShowHistory();
-    });
-    m_imageButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
-        if (auto s = self.lock())
-            s->ShowImageDialog();
     });
 
     // B button (gamepad Back). On Xbox an unhandled BackRequested is the shell's

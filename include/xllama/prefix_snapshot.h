@@ -66,9 +66,9 @@ inline constexpr size_t kPrefixCheckpointDense = 2048;
 
 // Bytes the grid checkpoints of one session may hold together. The memory
 // admission does not count checkpoints, so the grid stays small next to the
-// console budget: a few hundred KiB each on LFM2, where every point fits; on
-// a model whose recurrent state is large (Granite-4.0-H-Tiny, 55 MiB) no grid
-// point fits and only the slacked head is held, as before #601.
+// console budget: a few hundred KiB each on hybrid models, where every point
+// fits; on a model whose recurrent state is large (55 MiB) no grid point fits
+// and only the slacked head is held, as before #601.
 inline constexpr size_t kPrefixCheckpointGridBytes = 32u * 1024u * 1024u;
 
 // Whether a grid checkpoint of |blob_bytes| may join |held_grid_bytes|.
@@ -131,7 +131,7 @@ inline bool tokens_are_prefix(const std::vector<T>& prefix, const std::vector<T>
 
 // |common| is common_kv_prefix(resident, prompt).
 // |can_rewind| is true when llama_memory_seq_rm of the divergent tail would
-// succeed (or no tail needs removing). Hybrid LFM2 caches pass false after a
+// succeed (or no tail needs removing). Hybrid caches pass false after a
 // refused seq_rm; tests pass false as the hybrid-shaped fixture.
 // |checkpoints| are the token counts of the saved checkpoints whose tokens are
 // a prefix of this prompt, in any order.

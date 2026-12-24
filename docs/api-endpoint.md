@@ -1,7 +1,7 @@
 # LAN HTTP endpoint (OpenAI and Ollama)
 
 **Status:** v1 — spike + chat (streaming via SSE on request), native Ollama text
-generation (NDJSON) + UI parity surface (#118: preferences, images).
+generation (NDJSON) + UI parity surface (#118).
 Opt-in, **default OFF**. Developer Mode / LAN research only.
 Not for public inbound.
 
@@ -49,7 +49,6 @@ A failed native Ollama stream ends with an error line and no `done:true`
 (`chat_terminal_frames`, `include/xllama/sse.h`, #677, #678).
 
 [v1.7.0.0 API contract (upstream xllama)](https://github.com/gianlucamazza/xllama/blob/v1.7.0.0/docs/api-endpoint.md) ·
-[v1.8.0 release notes](releases/v1.8.0.md) ·
 [v1.11.0 release notes](releases/v1.11.0.md)
 
 ## Enabling and controlling it
@@ -92,8 +91,7 @@ live XAML chat UI.
 - **GGUF GPU layers:** a GGUF session gets the catalogue entry's `gpu_layers`
   (D3 default per model). `LocalState\gguf_gpu_layers.txt`, when present,
   overrides it for the GUI and this API alike; `0` forces the CPU. A change
-  reloads the resident session. Gate and verdict:
-  [gguf-gpu-decode.md](gguf-gpu-decode.md).
+  reloads the resident session.
 - **GGUF threads:** `LocalState\gguf_n_threads.txt`, when present and
   positive, sets llama.cpp thread count for this API and the GUI. Absent, 0,
   or an invalid value keeps auto-detect. Threads are a tuning knob, not load
@@ -125,9 +123,9 @@ model-management routes xllama does not have.
    connection. URL `http://<console IP>:<port>/v1`, API key empty unless you set `LocalState\api-key.txt`: the endpoint
    has no authentication by default, so use a trusted LAN only. If Open WebUI runs in
    Docker, use the console's LAN address, not localhost.
-3. Select a tool-capable GGUF such as `lfm25-350m` for native function
-   calling. For plain chat on ONNX, edit the model under **Admin → Models →
-   Capabilities** and turn off **Builtin Tools**. Remove any tools attached to
+3. Select a tool-capable GGUF for native function
+   calling. For plain chat, edit the model under **Admin → Models →
+   Capabilities** and turn off **Builtin Tools** so their schemas do not consume the model's context. Remove any tools attached to
    the chat as well.
 4. If a GGUF runs out of context, enable fewer tool categories or try Open
    WebUI's experimental [Tool Search](https://docs.openwebui.com/features/extensibility/plugin/tools/#tool-search).
@@ -152,7 +150,7 @@ The offline test uses synthetic HTTP/SSE frames to exercise SDK serialization, t
 
 ```bash
 "$sdk_env/bin/python" scripts/check-sdk-chat-journey.py \
-  --origin "http://${XBOX_IP}:11434" --model lfm25-350m --package 1.10.0.2000
+  --origin "http://${XBOX_IP}:11434" --model <tool-capable-gguf-id> --package 1.10.0.2000
 ```
 
 The probe discovers models, requests one harmless named function, validates its arguments, supplies a fixed result and consumes a streamed answer. It closes another stream after its first chunk, which is usually still during prefill, and requires a subsequent chat within 30 seconds. Keep its JSON result alongside the package SHA-256, device/OS, model hash, UTC timestamp and gate logs. It measures client-visible recovery; the interruption gate in `scripts/validate-api.sh disconnect` separately exercises cancellation during prefill. A failed probe exits nonzero. Save the stage/error with the same inputs.
@@ -189,24 +187,22 @@ failed` line with the cause. `malformed request body` (400) means only that a
 
 ## Protocol (v1)
 
-| Method    | Path                     | Behaviour                                                                                                                                                                    |
-| --------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`     | `/health`, `/v1/health`  | `200 {"status":"ok",…}` plus build `version`, contract `api` and route `capabilities` ([Discovery](#discovery-health-and-v1models)).                                         |
-| `GET`     | `/`                      | The embedded Pithos web UI (HTML).                                                                                                                                           |
-| `GET`     | `/v1/models`             | OpenAI model discovery: every servable on-device model, with `active`, `kind`, `role`, `n_ctx` and `capabilities` ([Discovery](#discovery-health-and-v1models)).             |
-| `GET`     | `/api/tags`              | Ollama model discovery — same list, Ollama shape.                                                                                                                            |
-| `POST`    | `/api/chat`              | Native Ollama chat and tool proposals on GGUF models; NDJSON, or JSON with `stream: false` ([Native Ollama](#native-ollama-generation-apichat-apigenerate)).                 |
-| `POST`    | `/api/generate`          | Native Ollama prompt completion through the model's chat template; NDJSON or JSON as `/api/chat`.                                                                            |
-| `GET`     | `/api/ps`                | Ollama resident-model discovery: zero or one model, its loaded context, who holds it, and the lease expiry ([Model residency](#model-residency-keep_alive-apips)).           |
-| `GET`     | `/api/catalog`           | The downloadable catalogue: every trusted entry `/api/pull` may fetch, installed or not, with `size_bytes`, `installed` and `pullable` ([Catalogue](#catalogue-apicatalog)). |
-| `POST`    | `/api/pull`              | Download a trusted chat or embedding model from the built-in model list (Ollama-style NDJSON progress), then load it.                                                        |
-| `POST`    | `/v1/chat/completions`   | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                               |
-| `POST`    | `/api/embed`             | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                  |
-| `POST`    | `/api/embeddings`        | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                          |
-| `POST`    | `/v1/embeddings`         | OpenAI embeddings shape; `encoding_format` accepts `float` or `base64`.                                                                                                      |
-| `POST`    | `/v1/preferences`        | Append a preference sample (`label` + `messages[]`) to `training/samples.jsonl` — same contract as the UI rate op (#118).                                                    |
-| `POST`    | `/v1/images/generations` | Image generation: not available in this build. The body is validated, then the endpoint answers `501`.                                                                       |
-| `OPTIONS` | _any_                    | CORS preflight (`204` + `Allow-Methods/Headers`) for browser clients.                                                                                                        |
+| Method    | Path                    | Behaviour                                                                                                                                                                    |
+| --------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`     | `/health`, `/v1/health` | `200 {"status":"ok",…}` plus build `version`, contract `api` and route `capabilities` ([Discovery](#discovery-health-and-v1models)).                                         |
+| `GET`     | `/`                     | The embedded Pithos web UI (HTML).                                                                                                                                           |
+| `GET`     | `/v1/models`            | OpenAI model discovery: every servable on-device model, with `active`, `kind`, `role`, `n_ctx` and `capabilities` ([Discovery](#discovery-health-and-v1models)).             |
+| `GET`     | `/api/tags`             | Ollama model discovery — same list, Ollama shape.                                                                                                                            |
+| `POST`    | `/api/chat`             | Native Ollama chat and tool proposals on GGUF models; NDJSON, or JSON with `stream: false` ([Native Ollama](#native-ollama-generation-apichat-apigenerate)).                 |
+| `POST`    | `/api/generate`         | Native Ollama prompt completion through the model's chat template; NDJSON or JSON as `/api/chat`.                                                                            |
+| `GET`     | `/api/ps`               | Ollama resident-model discovery: zero or one model, its loaded context, who holds it, and the lease expiry ([Model residency](#model-residency-keep_alive-apips)).           |
+| `GET`     | `/api/catalog`          | The downloadable catalogue: every trusted entry `/api/pull` may fetch, installed or not, with `size_bytes`, `installed` and `pullable` ([Catalogue](#catalogue-apicatalog)). |
+| `POST`    | `/api/pull`             | Download a trusted chat or embedding model from the built-in model list (Ollama-style NDJSON progress), then load it.                                                        |
+| `POST`    | `/v1/chat/completions`  | OpenAI-compatible chat completion; one JSON body, or **SSE** chunk events when `stream: true`.                                                                               |
+| `POST`    | `/api/embed`            | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                  |
+| `POST`    | `/api/embeddings`       | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                          |
+| `POST`    | `/v1/embeddings`        | OpenAI embeddings shape; `encoding_format` accepts `float` or `base64`.                                                                                                      |
+| `OPTIONS` | _any_                   | CORS preflight (`204` + `Allow-Methods/Headers`) for browser clients.                                                                                                        |
 
 ### Discovery (`/health` and `/v1/models`)
 
@@ -223,10 +219,8 @@ to branch on (`include/xllama/api_discovery.h`):
     "tools": true,
     "tools_stream": true,
     "embeddings": true,
-    "images": false,
     "vision": true,
     "pull": true,
-    "preferences": true,
     "reasoning_content": true,
     "reasoning_tokens": true,
     "cached_tokens": true,
@@ -256,8 +250,7 @@ to branch on (`include/xllama/api_discovery.h`):
 `version` is the package identity (the CI build stamps the fourth part). `api`
 is the contract version; it increases when a documented response shape or
 status mapping changes in a way a client must branch on. `capabilities` lists
-what the installed build serves. `images` is diffusion image generation
-(`/v1/images/generations`); a llama.cpp-only package reports `images: false`.
+what the installed build serves.
 `vision` is image input on `/v1/chat/completions`: the llamacpp and unified
 packages compile mtmd and report `vision: true`, and the per-model
 `capabilities.vision` says which models have a vision projector. `sampling` lists the sampling fields a chat request may set
@@ -330,18 +323,17 @@ table:
 
 `POST /v1/chat/completions` accepts OpenAI `image_url` content parts when the
 model advertises `capabilities.vision: true` in `/v1/models`. The catalogue
-entries with a vision projector are `smolvlm-256m` and `lfm25-vl-1.6b`; the
+entry with a vision projector is `visionpsy2-490m` (its mmproj file); the
 `image_url.url` is a `data:image/...;base64,...` URI. The image is decoded and
-normalized on the CPU, then the encoder and the LLM run on the D3D12 backend
-([all-GPU inference](all-gpu-inference.md)). The native Ollama routes still
+normalized on the CPU, then the encoder and the LLM run on the D3D12 backend.
+The native Ollama routes still
 refuse `messages[].images`; the OpenAI content-part form is the supported one.
-`GET /health` reports `vision: true` when the build compiles mtmd, independently
-of `images`, which is diffusion image generation.
+`GET /health` reports `vision: true` when the build compiles mtmd.
 
 ```bash
 curl http://<console-ip>:11434/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"smolvlm-256m","messages":[{"role":"user","content":[{"type":"text","text":"What color is the square?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,<...>"}}]}],"max_tokens":8}'
+  -d '{"model":"visionpsy2-490m","messages":[{"role":"user","content":[{"type":"text","text":"What color is the square?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,<...>"}}]}],"max_tokens":8}'
 ```
 
 ### Catalogue (`/api/catalog`)
@@ -355,8 +347,7 @@ replaces the other:
 - `/api/catalog` is **downloadable**: every entry of the catalogue bundled in
   the installed package, the same list `POST /api/pull` downloads from
   (`LoadModelManifest(&trust, false)`), installed or not. A LocalState catalogue
-  override is not in it. Withdrawn ids (`include/xllama/withdrawn_models.h`) and
-  diffusion assets are left out (`catalog_lists_entry` in
+  override is not in it. Diffusion assets are left out (`catalog_lists_entry` in
   `include/xllama/api_discovery.h`).
 
 A client that suggests downloads reads `/api/catalog` instead of keeping its
@@ -369,30 +360,30 @@ no suggestions and say the server is too old for them.
   "object": "list",
   "data": [
     {
-      "id": "lfm25-1.2b-instruct",
-      "display": "LFM2.5 1.2B Instruct (GGUF · GPU · balanced · QAD)",
+      "id": "visionpsy2-490m",
+      "display": "VisionPsy2 490M Q4_K_M (GGUF · D3D12)",
       "kind": "gguf",
       "role": "",
-      "n_ctx": 2048,
-      "size_bytes": 695766084,
+      "n_ctx": 4096,
+      "size_bytes": 357882536,
       "installed": false,
       "pullable": true,
       "sampling": {
-        "temperature": 0.1,
+        "temperature": 0.8,
         "top_p": 0.9,
-        "top_k": 50,
-        "repetition_penalty": 1.05,
+        "top_k": 40,
+        "repetition_penalty": 1.1,
         "source": {
-          "temperature": "model",
+          "temperature": "default",
           "top_p": "default",
-          "top_k": "model",
-          "repetition_penalty": "model"
+          "top_k": "default",
+          "repetition_penalty": "default"
         }
       },
       "capabilities": {
         "reasoning": false,
         "embedding": false,
-        "vision": false
+        "vision": true
       }
     }
   ]
@@ -480,11 +471,11 @@ same ones; only the reply is written as native Ollama objects.
 ```bash
 curl -N http://<console-ip>:11434/api/chat \
   -H 'Content-Type: application/json' \
-  -d '{"model":"lfm25-350m","messages":[{"role":"user","content":"Say hi"}]}'
+  -d '{"model":"visionpsy2-490m","messages":[{"role":"user","content":"Say hi"}]}'
 
 curl -s http://<console-ip>:11434/api/generate \
   -H 'Content-Type: application/json' \
-  -d '{"model":"lfm25-350m","prompt":"Say hi","stream":false,"options":{"num_predict":32}}'
+  -d '{"model":"visionpsy2-490m","prompt":"Say hi","stream":false,"options":{"num_predict":32}}'
 ```
 
 ### Reasoning control (`reasoning_effort`, `enable_thinking`, `think`)
@@ -515,16 +506,18 @@ changes it on a model with `reasoning_control: false` is 400 with
 `code: "reasoning_control_unsupported"` and `param` naming the field: a model
 that always reasons (its template has no off switch) cannot be turned off, and
 a model without a thinking path cannot be turned on. All of this is checked
-before compute admission. The catalogue's Ministral 3 Reasoning is thinking-only: `"none"`
-is 400, while `"low"`, `"medium"`, `"high"` and a token count cap its thinking.
+before compute admission.
+
+The product model `visionpsy2-490m` is a Qwen3.5 hybrid: `/v1/models` reports
+`capabilities.reasoning: false` (reasoning is off by default) and
+`capabilities.reasoning_control: true`, so a request can turn its thinking
+block on or off with the fields above. The same applies to its GGUF filename.
 
 The effective value is what both paths render: plain chat takes the
 template's no-think prefill (off) or its thinking path (on, where a template
 that opens `<think>` in the prompt is split as such), and a tool proposal
-passes it as the template's `enable_thinking`. Mistral / Ministral use the
-square `[THINK]` / `[/THINK]` tokens: the model emits its own opener and both
-tokens are preserved as text. A finite budget forces `[/THINK]` when the
-thinking phase spends it. With reasoning on, the reply carries it as
+passes it as the template's `enable_thinking`. A finite budget forces a closer
+when the thinking phase spends it. With reasoning on, the reply carries it as
 `reasoning_content` (`thinking` on the native routes) and counts it in
 `reasoning_tokens`, as for a model that reasons by default.
 
@@ -538,21 +531,20 @@ passes, treat the field as **not implemented** even if a client sends it.
 Attribution is in [`../NOTICE`](../NOTICE) (MIT, `Copyright (c) 2026
 benmaster82`, commit `39f9b6f`).
 
-| Knob / field                                     | Owner | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Status                                                                                              |
-| ------------------------------------------------ | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `LocalState\api-key.txt`                         | C1    | Optional API key, read once at startup; never in argv, `settings.json`, log or any response. `Authorization: Bearer <key>` on `/v1`, `/api`, `/props`, `/tokenize`; no header → `401 {"error":{"code":401,"type":"authentication_error","message":"invalid API key"}}` before JSON parsing or compute admission. `/health`, the UI and `OPTIONS` preflight stay open. Comparison is constant-time.                                                                                                    | available; absent file keeps the open LAN; a present but empty or invalid file denies (fail-closed) |
-| `LocalState\pithos-tv.flag`                      | C2    | Enables the TV view (header pill, 60/40 chat/log, D-pad focus). Default off, so existing `MainPage` is the fallback. r61 named the same idea `tv-layout.flag`; the owner picks one name before C2 lands. Not an API flag. C3's progress publication has its own `LocalState\startup-progress.flag` (default off).                                                                                                                                                                                     | planned                                                                                             |
-| `LocalState\pithos-backend.flag`                 | P1/P4 | Opt-in parity backend ported from Pithos under `src/bridge/pithos/` (C/D3D12) and `shaders/pithos/`. Absent flag, or a device/PSO/KV/submit failure, keeps today's **ggml `supports_op`** path with the same `SessionHub`; there is never a second resident model. TV and API read the same `StartupSnapshot` and `GpuPathEvidence`, so "whole forward pass on the GPU" stays fail-closed.                                                                                                            | planned; research in `Plano/Agentes/OneS-GPU/60-PITHOS-PORT/`                                       |
-| `LocalState\d3d12-kv-ops.txt`                    | C8    | `1` enables GPU `SET_ROWS` / `CPY` / `CONCAT` (`cs_5_1`, `/Od`, generated DXIL headers `__has_include`-gated) for KV/state snapshots. Default off: the ops stay on the CPU. Strict shape/stride/buft checks refuse unsupported graphs; `offload_kqv=true` is required. Log: `d3d12-phase ... op=set_rows                                                                                                                                                                                              | cpy                                                                                                 | concat`. | implemented, console gate pending |
-| `LocalState\kv_q8.txt`                           | C8    | `1` = KV cache em `q8_0` (K e V) + Flash Attention forçado. Requer `d3d12-kv-ops.txt=1` (o `SET_ROWS` q8_0 não tem implementação CPU) e os PSOs `set_rows_q8_0`/`flash_attn_f16_q8`; se o contexto recusar, a sessão volta para F16. Corta o KV do 3B de 832 MiB para ~440 MiB e o do SmolVLM de 180 MiB para ~90 MiB. Log: `kv_q8=%d` e `d3d12-phase ... op=set_rows`.                                                                                                                               | implemented, console gate pending                                                                   |
-| `LocalState\prompt_lookup.txt`                   | C8    | `1` = speculative decoding draft-free por prompt-lookup (n-gram 2, k=8) no GGUF. Sem modelo draft, sem VRAM extra: procura o par de tokens anterior e copia até 8 tokens seguintes; o token lead é sempre commitado e o draft só entra se o sampler concordar, então o texto é idêntico ao decode clássico. k=8 cabe no tile n8 do verify F32X, então a verificação custa uma leitura de pesos. Desligado com gramática, reasoning cap ou cache híbrido sem rewind. Log: `drafted=%d spec_accept=%d`. | implemented, console gate pending                                                                   |
-| `LocalState\d3d12-shortconv-fused.txt`           | C8    | `1` enables the fused 3-tap, 2-row shortconv with ggml's state layout `[canal][k]` (not Pithos's `[k][D]`); rollbacks (`n_rs_seq>0`) and other layouts fall back. Requires `d3d12-kv-ops.txt=1`, `d3d12-ssmconv.txt=1` and `d3d12-flash-attn.txt=1`. Log: `d3d12: shortconv_fused layers=N`. Default off.                                                                                                                                                                                             | implemented, console gate pending                                                                   |
-| `settings.json` `context.n_ctx`                  | C4    | Allowlist `2048/4096/8192/16384`, default `8192`; schema bump `2 → 3`. `16k` warns about ~192 MiB GPU + ~192 MiB host KV for LFM2.5-1.2B (the often-quoted 352 MiB belongs to LFM3). `options.num_ctx` per request stays reduction-only.                                                                                                                                                                                                                                                              | planned; today `n_ctx` is per request and fixed otherwise                                           |
-| `settings.json` `context.n_ubatch`               | C4    | Allowlist `64/128/256/512`, default `64`; never submit 512 tokens in one D3D12 command list on the console. Gate: prefill ≥100 tok/s, decode ≥26 tok/s, peak ≤5 GB, no TDR, same `temp=0` text.                                                                                                                                                                                                                                                                                                       | planned; today `n_ubatch` is fixed at 512                                                           |
-| `reasoning` aliases                              | C5    | Accept `off`/`none`, `low`/`minimal`, `medium`, `high`, numeric `thinking_budget` and `reasoning.effort` on top of today's `reasoning_effort`/`enable_thinking`; keep `reasoning_control_unsupported` for switches the model cannot perform (never turn a 400 into a silent 200). H1: confirm whether `lfm25-1.2b-instruct` emits `<think>` at `temp=0`.                                                                                                                                              | planned; current accepted values are documented above                                               |
-| `reasoning_content` / `content_to_reasoning`     | C1/C5 | Already on stream and non-stream replies. `content_to_reasoning` moves text emitted as `content` into reasoning when a `</think>` closes late.                                                                                                                                                                                                                                                                                                                                                        | partly present; late-close delta planned                                                            |
-| `timings`, `return_progress` / `prompt_progress` | C1    | Additive SSE fields: `timings` on the final chunk, `prompt_progress` events while prefill runs when `return_progress:true`. `usage.prompt_tokens_details.cached_tokens` is already present and validated by the `chat` gate.                                                                                                                                                                                                                                                                          | planned                                                                                             |
-| numeric `error.code`                             | C1    | Keep `message`/`type`/`param`; add the numeric `code` Pithos/llama-server clients expect.                                                                                                                                                                                                                                                                                                                                                                                                             | planned                                                                                             |
+| Knob / field                                     | Owner | Contract                                                                                                                                                                                                                                                                                                                                                                                           | Status                                                                                              |
+| ------------------------------------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `LocalState\api-key.txt`                         | C1    | Optional API key, read once at startup; never in argv, `settings.json`, log or any response. `Authorization: Bearer <key>` on `/v1`, `/api`, `/props`, `/tokenize`; no header → `401 {"error":{"code":401,"type":"authentication_error","message":"invalid API key"}}` before JSON parsing or compute admission. `/health`, the UI and `OPTIONS` preflight stay open. Comparison is constant-time. | available; absent file keeps the open LAN; a present but empty or invalid file denies (fail-closed) |
+| `LocalState\pithos-tv.flag`                      | C2    | Enables the TV view (header pill, 60/40 chat/log, D-pad focus). Default off, so existing `MainPage` is the fallback. r61 named the same idea `tv-layout.flag`; the owner picks one name before C2 lands. Not an API flag. C3's progress publication has its own `LocalState\startup-progress.flag` (default off).                                                                                  | planned                                                                                             |
+| `LocalState\pithos-backend.flag`                 | P1/P4 | Opt-in parity backend ported from Pithos under `src/bridge/pithos/` (C/D3D12) and `shaders/pithos/`. Absent flag, or a device/PSO/KV/submit failure, keeps today's **ggml `supports_op`** path with the same `SessionHub`; there is never a second resident model. TV and API read the same `StartupSnapshot` and `GpuPathEvidence`, so "whole forward pass on the GPU" stays fail-closed.         | planned; research in `Plano/Agentes/OneS-GPU/60-PITHOS-PORT/`                                       |
+| `LocalState\d3d12-kv-ops.txt`                    | C8    | `1` enables GPU `SET_ROWS` / `CPY` / `CONCAT` (`cs_5_1`, `/Od`, generated DXIL headers `__has_include`-gated) for KV/state snapshots. Default off: the ops stay on the CPU. Strict shape/stride/buft checks refuse unsupported graphs; `offload_kqv=true` is required. Log: `d3d12-phase ... op=set_rows                                                                                           | cpy                                                                                                 | concat`. | implemented, console gate pending |
+| `LocalState\kv_q8.txt`                           | C8    | `1` = KV cache em `q8_0` (K e V) + Flash Attention forçado. Requer `d3d12-kv-ops.txt=1` (o `SET_ROWS` q8_0 não tem implementação CPU) e os PSOs `set_rows_q8_0`/`flash_attn_f16_q8`; se o contexto recusar, a sessão volta para F16. Corta o KV do 3B de 832 MiB para ~440 MiB e o do SmolVLM de 180 MiB para ~90 MiB. Log: `kv_q8=%d` e `d3d12-phase ... op=set_rows`.                            | implemented, console gate pending                                                                   |
+| `LocalState\d3d12-shortconv-fused.txt`           | C8    | `1` enables the fused 3-tap, 2-row shortconv with ggml's state layout `[canal][k]` (not Pithos's `[k][D]`); rollbacks (`n_rs_seq>0`) and other layouts fall back. Requires `d3d12-kv-ops.txt=1`, `d3d12-ssmconv.txt=1` and `d3d12-flash-attn.txt=1`. Log: `d3d12: shortconv_fused layers=N`. Default off.                                                                                          | implemented, console gate pending                                                                   |
+| `settings.json` `context.n_ctx`                  | C4    | Allowlist `2048/4096/8192/16384`, default `8192`; schema bump `2 → 3`. `16k` warns about ~192 MiB GPU + ~192 MiB host KV for LFM2.5-1.2B (the often-quoted 352 MiB belongs to LFM3). `options.num_ctx` per request stays reduction-only.                                                                                                                                                           | planned; today `n_ctx` is per request and fixed otherwise                                           |
+| `settings.json` `context.n_ubatch`               | C4    | Allowlist `64/128/256/512`, default `64`; never submit 512 tokens in one D3D12 command list on the console. Gate: prefill ≥100 tok/s, decode ≥26 tok/s, peak ≤5 GB, no TDR, same `temp=0` text.                                                                                                                                                                                                    | planned; today `n_ubatch` is fixed at 512                                                           |
+| `reasoning` aliases                              | C5    | Accept `off`/`none`, `low`/`minimal`, `medium`, `high`, numeric `thinking_budget` and `reasoning.effort` on top of today's `reasoning_effort`/`enable_thinking`; keep `reasoning_control_unsupported` for switches the model cannot perform (never turn a 400 into a silent 200). H1: confirm whether `lfm25-1.2b-instruct` emits `<think>` at `temp=0`.                                           | planned; current accepted values are documented above                                               |
+| `reasoning_content` / `content_to_reasoning`     | C1/C5 | Already on stream and non-stream replies. `content_to_reasoning` moves text emitted as `content` into reasoning when a `</think>` closes late.                                                                                                                                                                                                                                                     | partly present; late-close delta planned                                                            |
+| `timings`, `return_progress` / `prompt_progress` | C1    | Additive SSE fields: `timings` on the final chunk, `prompt_progress` events while prefill runs when `return_progress:true`. `usage.prompt_tokens_details.cached_tokens` is already present and validated by the `chat` gate.                                                                                                                                                                       | planned                                                                                             |
+| numeric `error.code`                             | C1    | Keep `message`/`type`/`param`; add the numeric `code` Pithos/llama-server clients expect.                                                                                                                                                                                                                                                                                                          | planned                                                                                             |
 
 **P1–P5 parity port (owner update).** The current goal is full Pithos parity
 and then to surpass it, not just selective reuse. P1–P5 own new files under
@@ -579,7 +571,7 @@ two opt-in knobs above without changing the resident-session or API contract.
 P1–P5 port and need their own A/TDR gates. `scripts/validate-api.sh backend`
 is a manual gate that deploys the knobs, runs one `temp=0` chat and checks the
 phase markers, then removes the knobs; snapshot/context_shift, TDR and the
-5→20-pair A/B remain operator gates in `docs/gguf-gpu-decode.md`.
+5→20-pair A/B remain operator gates.
 
 **Validation:** `scripts/validate-api.sh auth|health|backend|chat|stream|disconnect|
 compat|all`. `auth` and `health` are capability-gated by `/health`: a build
@@ -681,7 +673,7 @@ the active job finishes.
 ```bash
 curl -N http://<ip-xbox>:11434/api/pull \
   -H 'Content-Type: application/json' \
-  -d '{"model":"lfm25-350m"}'
+  -d '{"model":"visionpsy2-490m"}'
 
 curl -s http://<ip-xbox>:11434/api/pull \
   -H 'Content-Type: application/json' \
@@ -795,14 +787,7 @@ template's additional stops plus the client's `stop`. The template's preserved t
 `<|tool_call_start|>`, ...) are decoded as text so the parser sees them; every
 other special token is still dropped.
 
-xllama routes tool proposals through the GGUF template and parser. The
-[catalogue's three SmolLM2 ONNX packages](../uwp/models/manifest.json) ship
-without a declared chat template in the [release assets](https://github.com/gianlucamazza/xllama/releases/tag/models-v1). The original
-[SmolLM2-1.7B-Instruct model](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct#function-calling)
-documents function calling with a dedicated prompt and parser. The catalogue's
-ONNX INT4 export remains unqualified for tool calling on Xbox.
-The [ONNX Runtime GenAI C API documents guidance](https://onnxruntime.ai/docs/genai/api/c.html#ogageneratorparamssetguidance).
-xllama's ONNX chat path uses plain chat formatting and its regular sampler.
+xllama routes tool proposals through the GGUF template and parser.
 
 `choices[0].message.tool_calls[]` is `{id, type:"function", function:{name, arguments}}`
 with `arguments` a JSON string. Missing call ids become `call_1`, `call_2`, … in
@@ -815,10 +800,7 @@ rejects the output, the status is still 200 and `content` is the raw text with
 [ADR 0004](adr/0004-tool-proposals.md).
 
 Measured on 1.6.0.1231 with the grammar (Series S, `temperature` 0, `max_tokens` 128,
-one `get_weather` schema, named and `auto` choice; raw rows in
-[api-tools-matrix-1231.json](audit/excellence/evidence/api-tools-matrix-1231.json),
-before the grammar in
-[api-tools-matrix-1210.json](audit/excellence/evidence/api-tools-matrix-1210.json)):
+one `get_weather` schema, named and `auto` choice):
 
 | Model                                                                                                             | Result                                                                                                                                                                                   |
 | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -975,7 +957,7 @@ before sending a request.
 
 For a live response-format check, keep the app in the foreground, install
 `openai==3.60.0` in a host Python environment and run
-`python scripts/validate-api-response-format.py http://<console-ip>:11434/v1 lfm25-350m`.
+`python scripts/validate-api-response-format.py http://<console-ip>:11434/v1 visionpsy2-490m`.
 The SDK checks successful default and explicit-text chat and inspects the HTTP
 400 code and parameter for malformed and unsupported formats with streaming requested.
 
@@ -1040,33 +1022,12 @@ that limit are truncated when `truncate=true` (default), or rejected with 400 wh
 
 Embedding models retain their own pooling behavior from GGUF metadata. The API does not inject task prefixes automatically: clients must prepend the appropriate instruction strings themselves. Models can be downloaded only from the built-in model list; `/api/show` and full Ollama model-management parity are not implemented.
 
-### Preferences (`POST /v1/preferences`)
-
-Same validation as the UI **rate** op. Appends one JSONL line to
-`LocalState\training\samples.jsonl`.
-
-```bash
-curl -s http://<ip-xbox>:11434/v1/preferences \
-  -H 'Content-Type: application/json' \
-  -d '{"label":"like","messages":[
-        {"role":"user","content":"hi"},
-        {"role":"assistant","content":"hello"}
-      ]}'
-# → {"ok":true,"label":"like","path":"training/samples.jsonl"}
-```
-
-`label` ∈ `like|dislike|correction|implicit`. For `correction`, optional
-`preferred_assistant` string. Invalid label or empty messages → `400`.
-
 ### Images (`POST /v1/images/generations`)
 
-Not available in this build: there is no diffusion backend and no
-image model in `models.tsv`. The handler validates the body
-(`400` on invalid JSON or a missing `prompt`), then answers
-`501 Not Implemented` with `image generation is not available in
-this build`. It writes no knobs, downloads nothing, and does not
-release the resident chat model. Discovery reports
-`capabilities.images: false`.
+Not available in this build: the diffusion image-generation lane was
+removed — there is no diffusion backend, no image model in `models.tsv`,
+and no handler for this path: it is not a route in this build and answers
+`404 Not Found`. Discovery reports no `images` capability.
 
 ## Concurrency
 
@@ -1076,8 +1037,8 @@ only queues a bounded thread-pool work item (`kApiMaxInFlightConnections` in
 inline would hide the permit from every later LAN request until the current
 reply ends. Compute requests first acquire the process-wide RAII permit in
 [ADR 0008](adr/0008-process-compute-admission.md), then acquire
-`session_hub().mtx` with `try_lock`: a request arriving while another request,
-GUI turn or image generation is active gets **HTTP 503**
+`session_hub().mtx` with `try_lock`: a request arriving while another request
+or GUI turn is active gets **HTTP 503**
 `{"error":{"message":"busy"}}` for OpenAI-compatible routes and
 `{"error":"busy"}` for native Ollama generation and embedding routes. The slot covers the
 whole process, including a streamed `/v1/chat/completions` reply (the permit
@@ -1101,7 +1062,7 @@ source ~/.config/xllama/xbox-env
 # (a) while a GUI turn is generating, the same URL must be 503:
 curl -sS -o /tmp/xllama-gui-busy.json -w '%{http_code}\n' \
   -H 'Content-Type: application/json' \
-  -d "{\"model\":\"${MODEL:-lfm25-350m}\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":8}" \
+  -d "{\"model\":\"${MODEL:-visionpsy2-490m}\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":8}" \
   "http://${XBOX_IP}:${API_PORT:-11434}/v1/chat/completions"
 ```
 
@@ -1117,10 +1078,10 @@ curl -sS -o /tmp/xllama-gui-busy.json -w '%{http_code}\n' \
 
 ## Validation
 
-See `scripts/validate-api.sh` (`spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all`; `all` runs every mode except `disconnect` and `compat`). Run it **from another host on the LAN**,
+See `scripts/validate-api.sh` (`spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all`; `all` runs every mode except `disconnect` and `compat`). Run it **from another host on the LAN**,
 not from a client on the console itself — cross-device inbound needs no loopback exemption,
 but a same-host localhost client would (`CheckNetIsolation`). Spike gate first (`GET /` → 200
-proves the bind survives the Series S firewall/PLM), then chat / prefs as needed. `discovery` checks the `/health` and `/v1/models` fields and, when `/health` reports `capabilities.catalog`, the `/api/catalog` shape: every entry's fields, `sampling` with a `source` per field on chat entries, and each `installed` id present in `/v1/models`. `tools` checks the tool-proposal contract:
+proves the bind survives the Series S firewall/PLM), then chat as needed. `discovery` checks the `/health` and `/v1/models` fields and, when `/health` reports `capabilities.catalog`, the `/api/catalog` shape: every entry's fields, `sampling` with a `source` per field on chat entries, and each `installed` id present in `/v1/models`. `tools` checks the tool-proposal contract:
 a named `tool_choice` returns a `get_weather` call with JSON arguments, a `tool`
 result is answered, `tools` + `functions` is `400`, `tool_choice: "none"`
 stays plain chat, and an oversized `tools` array is `400` with the
@@ -1181,7 +1142,7 @@ percentiles from the raw timestamps.
 python3 -m unittest tests.test_measure_api_ttfb.MeasureApiTtfbTests.test_request_quantiles_include_only_completions_and_failures_count_towards_error_rate
 ```
 
-Images are not in `all`: the endpoint answers `501` in this build. Chat round-trip:
+Image generation has no gate: the diffusion lane was removed and `/v1/images/generations` is not a route in this build. Chat round-trip:
 
 ```bash
 curl -s http://<ip-xbox>:11434/v1/chat/completions \
@@ -1191,7 +1152,7 @@ curl -s http://<ip-xbox>:11434/v1/chat/completions \
 
 ### SDK replay of the embedding receipts
 
-The contract each surface implements is in its own section above: [Discovery](#discovery-health-and-v1models), [chat request fields](#protocol-v1), streaming and tool proposals ([ADR 0004](adr/0004-tool-proposals.md)), and [embeddings](#embeddings-apiembed-apiembeddings-v1embeddings). The [Series S v1.10.0.2000 LAN receipt](../bench/results/2026-11-27-v1100-series-s-release/receipts/validate-api.log) records which package and models those gates ran on; its results apply to the requests recorded there. That package ignored `response_format` and `stream_options`; later packages refuse an unsupported `response_format` and honour `stream_options.include_usage` (see `CHANGELOG.md`). A specific Open WebUI, SDK or agent release needs its own client run before claiming compatibility.
+The contract each surface implements is in its own section above: [Discovery](#discovery-health-and-v1models), [chat request fields](#protocol-v1), streaming and tool proposals ([ADR 0004](adr/0004-tool-proposals.md)), and [embeddings](#embeddings-apiembed-apiembeddings-v1embeddings). The Series S v1.10.0.2000 LAN receipt recorded which package and models those gates ran on; its results applied to the requests recorded there. That package ignored `response_format` and `stream_options`; later packages refuse an unsupported `response_format` and honour `stream_options.include_usage` (see `CHANGELOG.md`). A specific Open WebUI, SDK or agent release needs its own client run before claiming compatibility.
 
 To replay the captured `/v1/embeddings` success responses with both official SDKs, run from the repository root on a host with Python 3 and Node.js 22 or later. The pinned clients are optional test dependencies installed outside the source tree. The SDK transports compare the serialized request against the capture, return the recorded response and check every decoded value against the on-wire data. One case sends explicit float encoding and one exercises the SDK default base64 path. The replay performs no inference or LAN I/O.
 

@@ -1,7 +1,7 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// MainPageController: chat history and feedback. Split out of MainPage.cpp (#549); shared
+// MainPageController: chat history. Split out of MainPage.cpp (#549); shared
 // includes and helpers are in mainpage-internal.h.
 
 #include "mainpage-internal.h"
@@ -9,153 +9,6 @@
 #ifdef XLLAMA_UWP
 
 namespace xllama {
-
-void MainPageController::AppendFeedbackControls(
-    winrt::Windows::UI::Xaml::Documents::Paragraph const& paragraph, size_t assistant_index) {
-    using namespace winrt::Windows::UI::Xaml::Controls;
-    using namespace winrt::Windows::UI::Xaml::Documents;
-
-    if (assistant_index >= m_current.messages.size())
-        return;
-    const auto& msg = m_current.messages[assistant_index];
-    if (msg.role != xllama::ui::MessageRole::Assistant || msg.partial)
-        return;
-
-    paragraph.Inlines().Append(LineBreak());
-    if (!msg.feedback_label.empty()) {
-        Run recorded;
-        recorded.Text(L"Feedback recorded: " + ::xllama::utf8_to_wstring(msg.feedback_label));
-        recorded.FontSize(13);
-        paragraph.Inlines().Append(recorded);
-        return;
-    }
-
-    StackPanel actions;
-    actions.Orientation(Orientation::Horizontal);
-    actions.Spacing(8);
-
-    auto weak_self = weak_from_this();
-    auto add_button = [&](const wchar_t* text, const std::string& label) {
-        Button button;
-        button.Content(winrt::box_value(text));
-        button.MinWidth(96);
-        button.Click(
-            [weak_self, assistant_index, label](IInspectable const&, RoutedEventArgs const&) {
-                if (auto self = weak_self.lock()) {
-                    std::string err;
-                    if (self->SubmitFeedback(assistant_index, label, {}, &err)) {
-                        self->SetStatus(L"Feedback saved", StatusKind::Success);
-                        self->RenderConversation();
-                    } else {
-                        self->SetStatus(L"Feedback failed: " + ::xllama::utf8_to_wstring(err),
-                                        StatusKind::Error);
-                    }
-                }
-            });
-        actions.Children().Append(button);
-    };
-    add_button(L"Like", "like");
-    add_button(L"Dislike", "dislike");
-
-    Button correct;
-    correct.Content(winrt::box_value(L"Correct"));
-    correct.MinWidth(96);
-    correct.Click([weak_self, assistant_index](IInspectable const&, RoutedEventArgs const&) {
-        if (auto self = weak_self.lock())
-            self->ShowCorrectionDialog(assistant_index);
-    });
-    actions.Children().Append(correct);
-
-    InlineUIContainer container;
-    container.Child(actions);
-    paragraph.Inlines().Append(container);
-}
-
-bool MainPageController::SubmitFeedback(size_t assistant_index, const std::string& label,
-                                        const std::string& preferred_assistant, std::string* err) {
-    auto fail = [&](const std::string& message) {
-        if (err)
-            *err = message;
-        return false;
-    };
-    if (!::xllama::preference_label_valid(label))
-        return fail("invalid label");
-    if (assistant_index >= m_current.messages.size())
-        return fail("response no longer exists");
-    auto& assistant = m_current.messages[assistant_index];
-    if (assistant.role != xllama::ui::MessageRole::Assistant || assistant.partial)
-        return fail("response is not rateable");
-    if (!assistant.feedback_label.empty())
-        return fail("response already rated");
-    if (label == "correction" &&
-        preferred_assistant.find_first_not_of(" \t\r\n") == std::string::npos)
-        return fail("correction text is required");
-
-    const xllama::ui::ChatMessage* user = nullptr;
-    for (size_t i = assistant_index; i-- > 0;) {
-        if (m_current.messages[i].role == xllama::ui::MessageRole::User) {
-            user = &m_current.messages[i];
-            break;
-        }
-    }
-    if (!user)
-        return fail("preceding user message not found");
-
-    const std::vector<std::pair<std::string, std::string>> messages = {
-        {"user", user->content}, {"assistant", assistant.content}};
-    const std::string line =
-        ::xllama::format_preference_sample_jsonl(label, messages, preferred_assistant);
-    if (line.empty())
-        return fail("could not format preference sample");
-
-    CreateDirectoryW(local_wpath(L"training").c_str(), nullptr);
-    const std::string samples_path =
-        ::xllama::wstring_to_utf8(local_wpath(L"training\\samples.jsonl"));
-    if (!::xllama::append_preference_sample_file(samples_path, line))
-        return fail("could not append training/samples.jsonl");
-
-    assistant.feedback_label = label;
-    if (!SaveCurrentConversation())
-        return fail("rating recorded but chat history could not be saved");
-    log_output("[xllama] feedback label=" + label + " appended preference sample\n");
-    return true;
-}
-
-winrt::fire_and_forget MainPageController::ShowCorrectionDialog(size_t assistant_index) {
-    using namespace winrt::Windows::UI::Xaml::Controls;
-    auto self = shared_from_this();
-    if (assistant_index >= m_current.messages.size() ||
-        !m_current.messages[assistant_index].feedback_label.empty())
-        co_return;
-
-    TextBox correction;
-    no_keyboard_on_programmatic_focus(correction);
-    correction.Header(winrt::box_value(L"Preferred answer"));
-    correction.AcceptsReturn(true);
-    correction.TextWrapping(TextWrapping::Wrap);
-    correction.MinHeight(140);
-    correction.IsFocusEngagementEnabled(true);
-
-    ContentDialog dialog;
-    dialog.Title(winrt::box_value(L"Correct this response"));
-    dialog.Content(correction);
-    dialog.PrimaryButtonText(L"Save correction");
-    dialog.CloseButtonText(L"Cancel");
-    dialog.XamlRoot(m_root.XamlRoot());
-    ApTrackDialog(dialog);
-
-    if (co_await dialog.ShowAsync() != ContentDialogResult::Primary)
-        co_return;
-    const std::string preferred =
-        ::xllama::wstring_to_utf8(std::wstring(correction.Text().c_str()));
-    std::string err;
-    if (self->SubmitFeedback(assistant_index, "correction", preferred, &err)) {
-        self->SetStatus(L"Correction saved", StatusKind::Success);
-        self->RenderConversation();
-    } else {
-        self->SetStatus(L"Correction failed: " + ::xllama::utf8_to_wstring(err), StatusKind::Error);
-    }
-}
 
 bool MainPageController::SaveCurrentConversation(bool partial) {
     if (m_current.id.empty())
@@ -178,7 +31,7 @@ void MainPageController::NewChat() {
         return;
     SaveKvSnapshotAsync();  // #170b: before m_kv_valid/m_active_model are cleared
     m_kv_valid = false;     // new conversation → discard reused KV
-    m_active_model.clear(); // re-decide EP routing for the new conversation
+    m_active_model.clear(); // the new conversation gets its own active model
     m_current = xllama::ui::Conversation{};
     m_current.id = xllama::ui::ChatHistory::NewId();
     m_outputBody.Blocks().Clear();
@@ -212,8 +65,6 @@ void MainPageController::RenderConversation() {
         if (msg.partial)
             content.Text(content.Text() + L" [incomplete]");
         p.Inlines().Append(content);
-        if (msg.role == xllama::ui::MessageRole::Assistant)
-            AppendFeedbackControls(p, message_index);
         m_outputBody.Blocks().Append(p);
         m_outputBody.Blocks().Append(Paragraph()); // spacing
     }
@@ -227,10 +78,10 @@ void MainPageController::RenderConversation() {
 void MainPageController::FinalizeStreamedTurn(const std::string& output_text) {
     using namespace winrt::Windows::UI::Xaml::Documents;
     // The streamed paragraph holds the raw pieces; swap in the postprocessed
-    // text (the caller already ran postprocess_output) and attach the
-    // feedback controls. The rest of the conversation tree is untouched —
-    // the previous shape rebuilt every Paragraph/Run of the conversation
-    // after each turn, discarding what streaming had just appended.
+    // text (the caller already ran postprocess_output). The rest of the
+    // conversation tree is untouched — the previous shape rebuilt every
+    // Paragraph/Run of the conversation after each turn, discarding what
+    // streaming had just appended.
     if (!m_currentParagraph) {
         RenderConversation();
         return;
@@ -243,8 +94,6 @@ void MainPageController::FinalizeStreamedTurn(const std::string& output_text) {
     Run content;
     content.Text(::xllama::utf8_to_wstring(output_text));
     m_currentParagraph.Inlines().Append(content);
-    // The assistant message was just pushed onto m_current.messages.
-    AppendFeedbackControls(m_currentParagraph, m_current.messages.size() - 1);
     m_outputBody.Blocks().Append(Paragraph()); // spacing
     m_currentParagraph = Paragraph();
     m_outputBody.Blocks().Append(m_currentParagraph);
@@ -262,7 +111,7 @@ void MainPageController::LoadConversation(const std::string& id) {
     }
     SaveKvSnapshotAsync();  // #170b: before m_kv_valid/m_active_model are cleared
     m_kv_valid = false;     // switching conversations → the reused KV no longer applies
-    m_active_model.clear(); // re-decide EP routing for the loaded conversation
+    m_active_model.clear(); // the loaded conversation carries its own active model
     m_current = std::move(loaded);
     RenderConversation();
     SetStatus(L"Conversation loaded");

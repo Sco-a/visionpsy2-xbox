@@ -4,7 +4,9 @@
 // ORT GenAI path (UWP): model + tokenizer loaded once, reused per generate().
 // llama.cpp path (Linux): model kept alive; context rebuilt per generate().
 
-#include "xllama/session.h"
+#include <cstdint>
+#include <type_traits>
+
 #include "xllama/chat_prompt.h"
 #include "xllama/context_shift.h"
 #include "xllama/inference_params.h"
@@ -15,6 +17,7 @@
 #include "xllama/prefix_snapshot.h"
 #include "xllama/prompt_budget.h"
 #include "xllama/routing_policy.h"
+#include "xllama/session.h"
 #include "xllama/session_hub.h"
 #include "xllama/utf8_utils.h"
 #include "xllama/vision_bridge.h"
@@ -44,6 +47,16 @@ namespace detail {
 std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err);
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err);
 #endif
+
+// FNV-1a over the given text (KV store manifest hashing).
+inline uint64_t fnv1a_hash(const std::string& text) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned char c : text) {
+        h ^= c;
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
 } // namespace detail
 } // namespace xllama
 
@@ -74,109 +87,6 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
 
 namespace xllama {
 
-// --- P4: opt-in Pithos forward path ----------------------------------------
-// Everything here is host-testable and read-only. The decision is made once,
-// at Session::create, and reported on the Session and in xllama.log. A wrong
-// flag value, a missing P3 build or an unsupported model is never an error:
-// the resident session is the unchanged ggml graph.
-
-namespace detail {
-
-inline std::string pithos_lower(std::string s) {
-    for (char& c : s)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-struct PithosFlag {
-    bool requested = false;
-    std::string reason;
-};
-
-inline PithosFlag pithos_flag() {
-    const std::optional<std::string> raw = read_local_file("pithos-backend.flag");
-    if (!raw)
-        return {false, "pithos-backend.flag absent"};
-    // Hard rollback: an operator can stop using the experimental forward
-    // without deleting the opt-in file. Presence is enough, content is ignored.
-    if (read_local_file("pithos-backend.rollback.flag"))
-        return {false, "rollback flag present"};
-    const std::string value = pithos_lower(normalize_knob_text(*raw));
-    if (value.empty() || value == "1" || value == "on" || value == "true")
-        return {true, "pithos-backend.flag enabled"};
-    if (value == "0" || value == "off" || value == "false" || value == "ggml")
-        return {false, "pithos-backend.flag disabled"};
-    return {false, "invalid pithos-backend.flag value (expected 1/on or 0/off)"};
-}
-
-// LFM2.5 Q4_K_M only. Pithos' kernels are Q4_K/Q6_K; Q4_0 and other families
-// stay on the ggml/D3D12 graph. The check reads the GGUF header, not tensor
-// data, and also refuses a model directory carrying a multimodal projector.
-inline bool pithos_model_supported(const std::string& gguf_path, std::string* reason) {
-    const std::filesystem::path file(gguf_path);
-    const std::string name = pithos_lower(file.filename().string());
-    const bool vision = name.find("vl") != std::string::npos ||
-                        name.find("vision") != std::string::npos ||
-                        name.find("mmproj") != std::string::npos;
-    if (vision) {
-        if (reason)
-            *reason = "vision model: Pithos is text-only";
-        return false;
-    }
-    const std::string parent = file.parent_path().string();
-    if (!parent.empty()) {
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
-            const std::string child = pithos_lower(entry.path().filename().string());
-            if (child.rfind("mmproj", 0) == 0) {
-                if (reason)
-                    *reason = "vision model (mmproj present): Pithos is text-only";
-                return false;
-            }
-        }
-    }
-    if (name.find("q4_k_m") == std::string::npos) {
-        if (reason)
-            *reason = "model is not Q4_K_M (Pithos kernels are Q4_K/Q6_K)";
-        return false;
-    }
-    gguf_init_params gp = {};
-    gp.no_alloc = true;
-    gp.ctx = nullptr;
-    gguf_context* g = gguf_init_from_file(gguf_path.c_str(), gp);
-    if (!g) {
-        if (reason)
-            *reason = "cannot read the GGUF header";
-        return false;
-    }
-    bool ok = false;
-    const int64_t arch = gguf_find_key(g, "general.architecture");
-    if (arch >= 0 && gguf_get_kv_type(g, arch) == GGUF_TYPE_STRING) {
-        const std::string a = pithos_lower(gguf_get_val_str(g, arch));
-        const int64_t embd = gguf_find_tensor(g, "token_embd.weight");
-        // P3 dequantizes embedding rows for both types and P2 has MM kernels
-        // for both; LFM2.5-1.2B Q4_K_M ships a Q6_K token_embd with the output
-        // tensor tied to it, so Q4_K-only would reject the shipped quant.
-        const int et = embd >= 0 ? static_cast<int>(gguf_get_tensor_type(g, embd)) : -1;
-        ok = a == "lfm2" && (et == GGML_TYPE_Q4_K || et == GGML_TYPE_Q6_K);
-    }
-    gguf_free(g);
-    if (!ok && reason)
-        *reason = "model is not LFM2.5 with Q4_K/Q6_K embeddings";
-    return ok;
-}
-
-inline uint64_t pithos_fnv1a(const std::string& text) {
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (unsigned char c : text) {
-        h ^= c;
-        h *= 0x100000001b3ull;
-    }
-    return h;
-}
-
-} // namespace detail
-
 // Log the D3D12 counters accumulated by one generation phase. The backend
 // resets them on read, so the prefill call must happen before decode starts.
 static void log_d3d12_generation_phase(const char* phase) {
@@ -198,8 +108,7 @@ static_assert(kGgufNThreadsMax == GGML_MAX_N_THREADS,
 // context (ensure_ctx) and the memory dry run (estimate_session_memory) both
 // build them here, so the admission measures the context that will be made.
 llama_context_params make_context_params(int n_ctx, int n_threads, int n_batch, int n_ubatch,
-                                         int gpu_layers, bool kv_q8, bool prompt_lookup,
-                                         bool for_embedding) {
+                                         int gpu_layers, bool kv_q8, bool for_embedding) {
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(n_ctx);
     cparams.n_threads = n_threads;
@@ -221,7 +130,7 @@ llama_context_params make_context_params(int n_ctx, int n_threads, int n_batch, 
     // no submit ever carries 128+ tokens with FA or 64+ without it.
     cparams.n_batch = static_cast<uint32_t>(cb.chunk);
     cparams.n_ubatch = static_cast<uint32_t>(cb.n_ubatch);
-    apply_gguf_gpu_context(gpu_layers, cparams, gguf_gpu_outputs_max(for_embedding, prompt_lookup));
+    apply_gguf_gpu_context(gpu_layers, cparams, gguf_gpu_outputs_max(for_embedding));
     if (for_embedding) {
         // Non-causal embedding graphs cannot split a sequence into physical
         // micro-batches (llama.cpp asserts instead of failing).
@@ -251,7 +160,7 @@ llama_context_params make_context_params(int n_ctx, int n_threads, int n_batch, 
 // llama_get_memory_breakdown reports the bytes every buffer would take. Not
 // common_get_device_memory_data (common/fit.h): it drops buffers whose device is
 // the CPU but that are not host buffers (CPU_REPACK holds most Q4_0 weights on
-// AVX2: 105 of ~700 MB counted for LFM2.5-1.2B) and it swaps the process-wide
+// AVX2: 105 of ~700 MB counted for a 1.2B Q4_0 load) and it swaps the process-wide
 // logger, which install_llama_log sets once. nullopt when the dry run fails;
 // the real load then reports why.
 std::optional<SessionMemory> estimate_session_memory(const std::string& path,
@@ -297,8 +206,6 @@ class LlamaSession final : public Session {
 
   public:
     LlamaModelPtr m_model;
-    LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
-    float m_lora_scale = 1.0f;
     int m_n_ctx;
     int m_n_threads;
     int m_n_batch;  // 0 = llama.cpp default
@@ -316,11 +223,6 @@ class LlamaSession final : public Session {
     // from ORT's whole-sequence penalty — see sampling.h.
     LlamaSamplerPtr m_sampler;
     SamplingConfig m_sampler_cfg;
-    // P4: the Pithos adapter samples through this same chain (no second
-    // sampler). The grammar sampler follows the same per-turn lifecycle.
-    LlamaSamplerPtr m_pithos_grammar;
-    std::string m_pithos_sample_sig;
-
     // #170a: the tokens whose KV is currently resident (prefilled + generated,
     // in position order). A full-prompt turn diffs its tokenization against
     // this and rewinds only the divergent tail (llama_memory_seq_rm) instead
@@ -351,7 +253,6 @@ class LlamaSession final : public Session {
     std::string m_model_path;       // the .gguf the session loaded, for the memory dry run
     llama_model_params m_mparams;   // as loaded (GPU placement included)
     bool m_kv_q8 = false;           // #171: q8_0 KV + forced flash attention
-    bool m_prompt_lookup = false;   // #210: draft-free speculative decoding
     bool m_prefix_snapshots = true; // hybrid prefix snapshots; false = opt out
     int m_gpu_layers = 0;           // layers on the d3d12 backend (llama_gpu.h)
     // C4: the dry-run numbers already charged at load, logged when the lazy
@@ -369,14 +270,12 @@ class LlamaSession final : public Session {
     ContextShiftMode m_shift_mode = ContextShiftMode::None;
     bool m_can_shift = false;
 
-    explicit LlamaSession(LlamaModelPtr model, LlamaAdapterLoraPtr adapter, float lora_scale,
-                          int n_ctx, int n_threads, int n_batch, int n_ubatch, bool kv_q8,
-                          bool prompt_lookup, bool prefix_snapshots, int gpu_layers,
-                          std::string model_path, const llama_model_params& mparams,
+    explicit LlamaSession(LlamaModelPtr model, int n_ctx, int n_threads, int n_batch, int n_ubatch,
+                          bool kv_q8, bool prefix_snapshots, int gpu_layers, std::string model_path,
+                          const llama_model_params& mparams,
                           const SessionMemory* admitted = nullptr)
-        : m_model(std::move(model)), m_adapter(std::move(adapter)), m_lora_scale(lora_scale),
-          m_n_ctx(n_ctx), m_n_threads(n_threads), m_n_batch(n_batch), m_n_ubatch(n_ubatch),
-          m_kv_q8(kv_q8), m_prompt_lookup(prompt_lookup), m_prefix_snapshots(prefix_snapshots),
+        : m_model(std::move(model)), m_n_ctx(n_ctx), m_n_threads(n_threads), m_n_batch(n_batch),
+          m_n_ubatch(n_ubatch), m_kv_q8(kv_q8), m_prefix_snapshots(prefix_snapshots),
           m_gpu_layers(gpu_layers), m_model_path(std::move(model_path)), m_mparams(mparams) {
         if (admitted) {
             m_admitted_context_mb = admitted->host_context_mb;
@@ -426,9 +325,8 @@ class LlamaSession final : public Session {
         if (m_ctx)
             return true;
         {
-            llama_context_params cparams =
-                make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
-                                    m_kv_q8, m_prompt_lookup, for_embedding);
+            llama_context_params cparams = make_context_params(
+                m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers, m_kv_q8, for_embedding);
             if (for_embedding && !admit_new_context(cparams, err))
                 return false;
             m_ctx.reset(llama_init_from_model(m_model.get(), cparams));
@@ -437,7 +335,7 @@ class LlamaSession final : public Session {
                            "to default cache types (#171)\n");
                 cparams =
                     make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
-                                        /*kv_q8=*/false, m_prompt_lookup, for_embedding);
+                                        /*kv_q8=*/false, for_embedding);
                 if (!admit_new_context(cparams, err))
                     return false;
                 m_ctx.reset(llama_init_from_model(m_model.get(), cparams));
@@ -457,11 +355,13 @@ class LlamaSession final : public Session {
                 const std::size_t kv_est_mib = context_batch::kv_mib_estimate(m_n_ctx);
                 snprintf(cb, sizeof(cb),
                          "[xllama] session: context n_ctx=%d n_batch=%u n_ubatch=%u "
-                         "(configured %d/%d) kv_est=%zu MiB (12 KiB/tok LFM2.5) "
+                         "(configured %d/%d) kv_est=%zu MiB (~%zu KiB/tok estimate) "
                          "admission=%s host_ctx=%zuMB device=%zuMB\n",
                          m_n_ctx, llama_n_batch(m_ctx.get()), llama_n_ubatch(m_ctx.get()),
-                         m_n_batch, m_n_ubatch, kv_est_mib, m_admitted ? "ok" : "unadmitted",
-                         m_admitted_context_mb, m_admitted_device_mb);
+                         m_n_batch, m_n_ubatch, kv_est_mib,
+                         m_n_ctx > 0 ? kv_est_mib * 1024u / static_cast<std::size_t>(m_n_ctx) : 0u,
+                         m_admitted ? "ok" : "unadmitted", m_admitted_context_mb,
+                         m_admitted_device_mb);
                 log_output(cb);
             }
             const bool is_hybrid = llama_model_is_hybrid(m_model.get());
@@ -485,20 +385,6 @@ class LlamaSession final : public Session {
                          llama_memory_can_shift(llama_get_memory(m_ctx.get())) ? 1 : 0,
                          (int)llama_model_n_swa(m_model.get()), m_needs_prefix_snapshot ? 1 : 0);
                 log_output(cb);
-            }
-            // Apply runtime LoRA after context exists (llama_set_adapters_lora is
-            // context-scoped). Must re-apply if context is ever recreated.
-            if (m_adapter) {
-                llama_adapter_lora* arr[1] = {m_adapter.get()};
-                float scales[1] = {m_lora_scale};
-                if (llama_set_adapters_lora(m_ctx.get(), arr, 1, scales) != 0) {
-                    if (err)
-                        *err = "llama_set_adapters_lora failed";
-                    log_output("[xllama] session: set_adapters_lora failed\n");
-                    m_ctx.reset();
-                    return false;
-                }
-                log_output("[xllama] session: runtime LoRA adapter applied\n");
             }
         }
         return true;
@@ -534,7 +420,7 @@ class LlamaSession final : public Session {
         // passes a TEMPLATED prompt, whose <|im_start|>/<|im_end|> markers must
         // become the special ids the model was trained on. As plain text the
         // model sees an alien template and its next-token distribution goes flat
-        // (LFM2.5: top-2 gap 0.52 vs 3.91 with specials) — flat enough that the
+        // (measured: top-2 gap 0.52 vs 3.91 with specials) — flat enough that the
         // Zen2-vs-desktop kernel jitter (max |Δlogit| ~1.6 measured) flipped the
         // greedy token on-device ("User\n\n<|end|>" instead of a greeting).
         int32_t n_tokens =
@@ -574,7 +460,7 @@ class LlamaSession final : public Session {
         // last message keeps everything before the edit; an unrelated prompt
         // diverges immediately and degrades to the old full clear.
         //
-        // Hybrid caches (LFM2) refuse that tail erase. When the prefix
+        // Hybrid caches refuse that tail erase. When the prefix
         // checkpoint (partial state at n tokens) is a strict prefix of the new
         // prompt and the attention cells [0, n) are still resident, restore
         // the recurrent state, truncate the attention to n and prefill only
@@ -1005,11 +891,6 @@ class LlamaSession final : public Session {
         dlp.on_token = gp.on_token;
         dlp.on_accepted = [this](llama_token t) { m_kv_tokens.push_back(t); };
         dlp.decode_start = t_decode0;
-        // W2: seed + live history is m_kv_tokens (prefill already recorded above).
-        dlp.prompt_lookup = m_prompt_lookup;
-        if (m_prompt_lookup)
-            dlp.spec_k = kGgufSpecDraftK; // one tiled-GEMM verify per weight read
-        dlp.token_history = &m_kv_tokens;
         dlp.watchdog = &wd;
         wd.enter_decode(n_predict_eff);
         const DecodeLoopResult dlr = decode_loop(dlp, res.output_text);
@@ -1033,10 +914,8 @@ class LlamaSession final : public Session {
 
         char log_buf[320];
         snprintf(log_buf, sizeof(log_buf),
-                 "[xllama] session generate: n=%d prefill=%.1fms (%d tok) reuse=%d "
-                 "drafted=%d spec_accept=%d\n",
-                 n_generated, res.t_p_eval_ms, res.n_p_eval, gp.reuse_kv && !gp.reset_kv,
-                 dlr.n_drafted, dlr.n_accepted);
+                 "[xllama] session generate: n=%d prefill=%.1fms (%d tok) reuse=%d\n", n_generated,
+                 res.t_p_eval_ms, res.n_p_eval, gp.reuse_kv && !gp.reset_kv);
         log_output(log_buf);
         {
             char hb[192];
@@ -1078,140 +957,6 @@ class LlamaSession final : public Session {
         if (n == INT32_MIN)
             return 0;
         return -n;
-    }
-
-    // --- P4 hooks for the Pithos forward adapter --------------------------
-    // The forward has logits but no ggml context, so it borrows this session's
-    // tokenizer with the same special-token rules and its sampler chain.
-
-    bool pithos_tokenize(const std::string& prompt, bool add_special,
-                         std::vector<int32_t>* out) override {
-        if (!out)
-            return false;
-        const llama_vocab* vocab = llama_model_get_vocab(m_model.get());
-        int32_t n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                                   nullptr, 0, add_special, true);
-        if (n == INT32_MIN)
-            return false;
-        n = -n;
-        out->resize(static_cast<size_t>(n));
-        n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                           reinterpret_cast<llama_token*>(out->data()), n, add_special, true);
-        if (n < 0) {
-            out->clear();
-            return false;
-        }
-        out->resize(static_cast<size_t>(n));
-        return true;
-    }
-
-    int pithos_sample(const GenerateParams& gp, const float* logits, int n_vocab) override {
-        if (!logits || n_vocab <= 0)
-            return -1;
-        const llama_vocab* vocab = llama_model_get_vocab(m_model.get());
-        const SamplingConfig sc = gp.sampling();
-        // Greedy is a single first-wins argmax with a null accept callback. Skipping
-        // the 65,536-entry token_data array is bit-identical; a grammar needs the chain.
-        // Static so the knob is read once, not once per token.
-        static const bool greedy_fast = read_local_text("pithos-greedy-slow.txt").empty();
-        if (greedy_fast && sc.is_greedy() && gp.grammar.empty()) {
-            int best = 0;
-            for (int i = 1; i < n_vocab; ++i)
-                if (logits[i] > logits[best])
-                    best = i;
-            return best;
-        }
-        // One chain per sampling+grammar signature, rebuilt only on change.
-        std::string sig = std::to_string(sc.temperature) + "," + std::to_string(sc.top_p) + "," +
-                          std::to_string(sc.top_k) + "," + std::to_string(sc.repetition_penalty) +
-                          "," + std::to_string(sc.seed) + "|" + gp.grammar.gbnf + "|" +
-                          (gp.grammar.lazy ? "1" : "0") + "|";
-        for (const std::string& s : gp.grammar.trigger_patterns)
-            sig += s + ";";
-        for (int32_t t : gp.grammar.trigger_tokens)
-            sig += std::to_string(t) + ";";
-        if (sig != m_pithos_sample_sig) {
-            const llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
-            m_sampler.reset(llama_sampler_chain_init(sparams));
-            add_sampler_stages(m_sampler.get(), sc, vocab);
-            m_sampler_cfg = sc;
-            m_pithos_grammar.reset();
-            if (!gp.grammar.empty()) {
-                m_pithos_grammar.reset(make_grammar_sampler(vocab, gp.grammar));
-                if (!m_pithos_grammar ||
-                    (!gp.grammar.lazy && !prefill_grammar(m_pithos_grammar.get(), vocab,
-                                                          gp.grammar.generation_prompt))) {
-                    m_pithos_grammar.reset();
-                    m_pithos_sample_sig.clear();
-                    return -1;
-                }
-            }
-            m_pithos_sample_sig = sig;
-        }
-        std::vector<llama_token_data> cur(static_cast<size_t>(n_vocab));
-        auto fill = [&]() {
-            for (int i = 0; i < n_vocab; ++i)
-                cur[static_cast<size_t>(i)] = llama_token_data{i, logits[i], 0.0f};
-            return llama_token_data_array{cur.data(), cur.size(), -1, false};
-        };
-        llama_token_data_array all = fill();
-        llama_sampler_apply(m_sampler.get(), &all);
-        if (all.selected < 0 || all.selected >= static_cast<int32_t>(all.size))
-            return -1;
-        llama_token id = all.data[all.selected].id;
-        if (m_pithos_grammar) {
-            llama_token_data one_data{id, 1.0f, 0.0f};
-            llama_token_data_array one{&one_data, 1, -1, false};
-            llama_sampler_apply(m_pithos_grammar.get(), &one);
-            if (one.data[0].logit == -INFINITY) {
-                all = fill();
-                llama_sampler_apply(m_pithos_grammar.get(), &all);
-                llama_sampler_apply(m_sampler.get(), &all);
-                if (all.selected < 0 || all.selected >= static_cast<int32_t>(all.size))
-                    return -1;
-                id = all.data[all.selected].id;
-            }
-            llama_sampler_accept(m_pithos_grammar.get(), id);
-        }
-        llama_sampler_accept(m_sampler.get(), id);
-        return id;
-    }
-
-    bool pithos_detokenize(int32_t token, std::string* out) override {
-        if (!out)
-            return false;
-        const llama_vocab* vocab = llama_model_get_vocab(m_model.get());
-        char buf[256] = {};
-        int n = llama_token_to_piece(vocab, static_cast<llama_token>(token), buf, sizeof(buf) - 1,
-                                     0, false);
-        if (n < 0) {
-            // The piece is longer than the stack buffer: retry with its size.
-            std::string big(static_cast<size_t>(-n), '\0');
-            n = llama_token_to_piece(vocab, static_cast<llama_token>(token), big.data(),
-                                     static_cast<int>(big.size()), 0, false);
-            if (n <= 0) {
-                out->clear();
-                return true;
-            }
-            out->assign(big.data(), static_cast<size_t>(n));
-            return true;
-        }
-        // n == 0 is a special token with an empty piece (chat markers, BOS):
-        // a valid token, just not text. The old code failed the whole turn.
-        out->assign(buf, static_cast<size_t>(n));
-        return true;
-    }
-
-    std::string pithos_state_fingerprint() const override {
-        return state_fingerprint();
-    }
-    bool pithos_write_snapshot_manifest(const std::string& path, std::size_t bytes,
-                                        std::size_t tokens) override {
-        write_snapshot_manifest(path, bytes, tokens);
-        return true; // fail-soft by contract: the .blob is already committed
-    }
-    bool pithos_check_snapshot(const std::string& path) override {
-        return c6_snapshot_usable(path);
     }
 
     EmbeddingResult embed(const EmbeddingParams& params) override {
@@ -1384,7 +1129,7 @@ class LlamaSession final : public Session {
     // state seq_rm cannot rebuild — the recurrent / conv cells of a hybrid —
     // at the current end of the KV. The attention KV is not copied: it stays
     // resident, and a restore truncates it back to the checkpoint instead.
-    // For LFM2 that is a few hundred KiB instead of a copy of the whole KV.
+    // For hybrid models that is a few hundred KiB instead of a copy of the whole KV.
     // A |head| replaces the previous head and is always taken, so a long
     // conversation holds one head, and a model whose state is too large for
     // the grid keeps the head as it did before #601. A grid checkpoint is
@@ -1462,8 +1207,7 @@ class LlamaSession final : public Session {
     // Layout: one text header line, then the resident token ids, then the raw
     // sequence state. Everything the pin does NOT check lives in the header —
     // it validates cache shape only, so a re-quantized build of the same model
-    // or the same model with a LoRA applied would load this file and generate
-    // silent garbage.
+    // would load this file and generate silent garbage.
 
     static constexpr const char* kStateMagic = "xllama-kv";
     static constexpr int kStateVersion = 1;
@@ -1508,8 +1252,8 @@ class LlamaSession final : public Session {
         char desc[192] = {};
         llama_model_desc(m_model.get(), desc, sizeof(desc) - 1);
         char buf[320];
-        snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d lora=%.4f params=%llu %s", kStateVersion,
-                 m_n_ctx, m_kv_q8 ? 1 : 0, m_adapter ? m_lora_scale : 0.0f,
+        snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d params=%llu %s", kStateVersion, m_n_ctx,
+                 m_kv_q8 ? 1 : 0,
                  static_cast<unsigned long long>(llama_model_n_params(m_model.get())), desc);
         return buf;
     }
@@ -1552,8 +1296,8 @@ class LlamaSession final : public Session {
         KvStore store{p.parent_path().string()};
         KvStore::Manifest m;
         m.key = id;
-        m.model_hash = detail::pithos_fnv1a(m_model_path);
-        m.fingerprint_hash = detail::pithos_fnv1a(state_fingerprint());
+        m.model_hash = detail::fnv1a_hash(m_model_path);
+        m.fingerprint_hash = detail::fnv1a_hash(state_fingerprint());
         m.state_bytes = n_state;
         m.n_tokens = n_tokens;
         if (!m_checkpoints.empty()) {
@@ -1713,8 +1457,8 @@ class LlamaSession final : public Session {
             return false;
         }
         if (line.substr(pos) != state_fingerprint()) {
-            // The common, expected case: model / n_ctx / KV-quant / LoRA
-            // changed since the file was written. Not an error worth shouting
+            // The common, expected case: model / n_ctx / KV-quant changed
+            // since the file was written. Not an error worth shouting
             // about — the caller just prefills.
             if (err)
                 *err = "state file belongs to a different model or context";
@@ -1825,73 +1569,6 @@ class LlamaSession final : public Session {
     }
 };
 
-// P4: the resident session when the opt-in Pithos forward is active. The ggml
-// load stays resident for admission, the chat template and embedding requests,
-// but generate() never builds a ggml graph. State files belong to the forward,
-// which owns the KV; a forward that cannot persist says so instead of handing
-// back a snapshot it cannot restore.
-class PithosSession final : public Session {
-  public:
-    PithosSession(std::unique_ptr<Session> base, std::unique_ptr<pithos::Forward> forward)
-        : m_base(std::move(base)), m_forward(std::move(forward)) {
-        set_pithos_backend(true, "pithos forward active");
-    }
-
-    InferenceResult generate(const GenerateParams& gp) override {
-        if (!gp.reset_kv && gp.reuse_kv && gp.expected_kv_epoch != 0 &&
-            gp.expected_kv_epoch != kv_epoch()) {
-            InferenceResult res;
-            res.retry_full_prompt = true;
-            res.error_msg = "the resident context changed since the last turn";
-            return res;
-        }
-        InferenceResult res = m_forward->generate(gp);
-        // Only a full-prompt turn replaces the resident KV (same rule as the
-        // ggml Session); a continuation keeps the epoch, so the hub's snapshot
-        // guard still means "this is the context I left".
-        // A failed forward resets the Pithos context, so the KV is no longer the
-        // one the caller left either; bump on failure as ggml's invalidate does.
-        if (!res.success || gp.reset_kv || !gp.reuse_kv)
-            touch_kv();
-        return res;
-    }
-
-    int count_tokens(const std::string& prompt) override {
-        return m_forward->count_tokens(prompt);
-    }
-    EmbeddingResult embed(const EmbeddingParams& params) override {
-        return m_base->embed(params);
-    }
-    int context_length() const override {
-        return m_base->context_length();
-    }
-    int batch_size() const override {
-        return m_base->batch_size();
-    }
-    int ubatch_size() const override {
-        return m_base->ubatch_size();
-    }
-    bool can_context_shift() const override {
-        return m_base->can_context_shift();
-    }
-    const void* resident_llama_model() const override {
-        return m_base->resident_llama_model();
-    }
-    bool save_state(const std::string& path, std::string* err, std::size_t max_bytes) override {
-        return m_forward->save_state(path, max_bytes, err);
-    }
-    bool load_state(const std::string& path, std::string* err) override {
-        const bool ok = m_forward->load_state(path, err);
-        if (ok)
-            touch_kv();
-        return ok;
-    }
-
-  private:
-    std::unique_ptr<Session> m_base;
-    std::unique_ptr<pithos::Forward> m_forward;
-};
-
 namespace detail {
 // Everything a GGUF load is decided from, built once for both the load and
 // the memory estimate.
@@ -1909,33 +1586,15 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     // resolve_model_path yields a FILE path on Linux (a direct .gguf) but the
     // model DIRECTORY on UWP (catalogue layout LocalState\models\<name>\). llama
     // loads a file, so descend into a directory and pick the single .gguf inside.
-    // Exclude LoRA basename so dirs with model.gguf + adapter.gguf load the base.
-    std::string lora_base;
-    if (!sp.lora_path.empty())
-        lora_base = std::filesystem::path(sp.lora_path).filename().string();
     LlamaLoadPlan plan;
-    plan.path = first_gguf_in_dir(resolve_model_path(sp.model_path), lora_base);
+    plan.path = first_gguf_in_dir(resolve_model_path(sp.model_path));
     if (plan.path.empty()) {
         if (err)
             *err = "no .gguf file in model dir: " + resolve_model_path(sp.model_path);
         return std::nullopt;
     }
     plan.mparams = llama_model_default_params();
-    // The console rejects a second D3D12 device while the base llama model owns
-    // one (Pithos init fails with DXGI_ERROR_DEVICE_RESET). When the Pithos
-    // forward is going to load, the base session is only the tokenizer/sampler,
-    // so keep its weights on the CPU and let Pithos own the GPU.
-    int base_layers = sp.n_gpu_layers;
-    {
-        const detail::PithosFlag flag = detail::pithos_flag();
-        std::string preason;
-        if ((flag.requested || sp.pithos_backend) &&
-            detail::pithos_model_supported(plan.path, &preason)) {
-            base_layers = 0;
-            log_output("[xllama] Session: Pithos forward enabled; base model on CPU\n");
-        }
-    }
-    plan.gpu_layers = apply_gguf_gpu_layers(base_layers, plan.mparams, plan.path);
+    plan.gpu_layers = apply_gguf_gpu_layers(sp.n_gpu_layers, plan.mparams, plan.path);
     plan.n_threads = sp.n_threads > 0 ? sp.n_threads : detect_threads_llama();
     // #570: the model's trained context bounds n_ctx; memory is the
     // admission's decision (admit_memory, below in create_llama).
@@ -1944,9 +1603,8 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     if (plan.n_ctx < session_n_ctx(sp.n_ctx))
         log_output("[xllama] Session: n_ctx " + std::to_string(session_n_ctx(sp.n_ctx)) +
                    " capped at the model's trained context " + std::to_string(plan.n_ctx) + "\n");
-    plan.chat_cparams =
-        make_context_params(plan.n_ctx, plan.n_threads, sp.n_batch, sp.n_ubatch, plan.gpu_layers,
-                            sp.kv_q8, sp.prompt_lookup, /*for_embedding=*/false);
+    plan.chat_cparams = make_context_params(plan.n_ctx, plan.n_threads, sp.n_batch, sp.n_ubatch,
+                                            plan.gpu_layers, sp.kv_q8, /*for_embedding=*/false);
     return plan;
 }
 
@@ -2017,65 +1675,21 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         return nullptr;
     }
 
-    LlamaAdapterLoraPtr adapter;
-    if (!sp.lora_path.empty()) {
-        llama_adapter_lora* raw_ad = llama_adapter_lora_init(raw_model, sp.lora_path.c_str());
-        if (!raw_ad) {
-            llama_model_free(raw_model);
-            if (err)
-                *err = "failed to load LoRA adapter: " + sp.lora_path;
-            return nullptr;
-        }
-        adapter.reset(raw_ad);
-        log_output("[xllama] Session: GGUF LoRA adapter loaded (runtime)\n");
-    }
-
     log_output("[xllama] Session: GGUF model loaded via llama.cpp (persistent)\n");
     {
         char cb[192];
+        const std::size_t kv_mib = context_batch::kv_mib_estimate(n_ctx);
         snprintf(cb, sizeof(cb),
                  "[xllama] Session: C4 config n_ctx=%d n_batch=%d n_ubatch=%d kv_est=%zu MiB "
-                 "(12 KiB/tok LFM2.5)\n",
-                 n_ctx, sp.n_batch, sp.n_ubatch, context_batch::kv_mib_estimate(n_ctx));
+                 "(~%zu KiB/tok estimate)\n",
+                 n_ctx, sp.n_batch, sp.n_ubatch, kv_mib,
+                 n_ctx > 0 ? kv_mib * 1024u / static_cast<std::size_t>(n_ctx) : 0u);
         log_output(cb);
     }
     auto session = std::make_unique<LlamaSession>(
-        LlamaModelPtr(raw_model), std::move(adapter), sp.lora_scale, n_ctx, n_threads, sp.n_batch,
-        sp.n_ubatch, sp.kv_q8, sp.prompt_lookup, sp.prefix_snapshots, gpu_layers, abs_path, mparams,
-        need ? &*need : nullptr);
+        LlamaModelPtr(raw_model), n_ctx, n_threads, sp.n_batch, sp.n_ubatch, sp.kv_q8,
+        sp.prefix_snapshots, gpu_layers, abs_path, mparams, need ? &*need : nullptr);
 
-    // P4: one decision, at load time. The LocalState flag and an explicit
-    // SessionParams request are ORed; every other gate falls back to the ggml
-    // graph that was already built above (no reload, no partial state).
-    const PithosFlag flag = pithos_flag();
-    const bool want = flag.requested || sp.pithos_backend;
-    std::string reason;
-    bool use_pithos = false;
-    std::unique_ptr<pithos::Forward> forward;
-    if (!want) {
-        reason = flag.reason;
-    } else if (!pithos_model_supported(abs_path, &reason)) {
-        // reason set by the gate
-    } else {
-        forward = pithos::make_forward(session.get());
-        if (!forward) {
-            reason = "P3 forward not compiled (XLLAMA_USE_PITHOS off)";
-        } else if (!forward->load(abs_path, n_ctx, sp.n_batch, sp.n_ubatch, &reason)) {
-            forward.reset();
-            if (reason.empty())
-                reason = "P3 forward refused to load";
-        } else {
-            use_pithos = true;
-        }
-    }
-    if (use_pithos) {
-        log_output("[xllama] pithos_backend=on reason=" + reason + "\n");
-        return std::make_unique<PithosSession>(std::move(session), std::move(forward));
-    }
-    if (reason.empty())
-        reason = "ggml graph";
-    session->set_pithos_backend(false, reason);
-    log_output("[xllama] pithos_backend=off reason=" + reason + "\n");
     return session;
 }
 } // namespace detail
@@ -2093,18 +1707,6 @@ namespace {
 // Process-wide so an epoch is never reused by a later Session instance.
 std::atomic<uint64_t> g_next_kv_epoch{1};
 } // namespace
-
-#if !defined(XLLAMA_USE_PITHOS)
-namespace pithos {
-// P3 owns the real definition once its sources are linked in. Until then the
-// integration point exists, is compiled and always declines, so the ggml path
-// is the only reachable one and no call site has to change later.
-std::unique_ptr<Forward> make_forward(Session* base) {
-    (void)base;
-    return nullptr;
-}
-} // namespace pithos
-#endif
 
 Session::Session() : m_kv_epoch(g_next_kv_epoch.fetch_add(1, std::memory_order_relaxed)) {}
 

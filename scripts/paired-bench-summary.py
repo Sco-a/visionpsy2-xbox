@@ -77,12 +77,9 @@ PHASE_WORK = re.compile(
     r"submissions=(\d+) dispatches=(\d+)\b"
 )
 
-BIAS_ADD_MODELS = {
-    "qwen25-coder-1.5b": "Q4_K_M",
-    "qwen25-coder-3b": "Q4_K_M",
-}
-BIAS_ADD_CONTROL_MODELS = {"lfm25-1.2b-instruct": "Q4_0"}
-C4_MODELS = {"lfm25-1.2b-instruct": "Q4_0", "qwen25-coder-3b": "Q4_K_M"}
+BIAS_ADD_MODELS = {"visionpsy2-490m": "Q4_K_M"}
+BIAS_ADD_CONTROL_MODELS = {"visionpsy2-490m": "Q4_0"}
+C4_MODELS = {"visionpsy2-490m": "Q4_0"}
 # profile: (gates, models, submission check). The check compares the measured
 # phase counters of the two arms of a pair: "equal" or "fewer" (B < A in decode,
 # B <= A in prefill); None reads no log.

@@ -22,7 +22,7 @@ floors 5.0.1 and 2026.6.0 respectively. The current `datasets<4` bound excludes
 that patch. Temporary bootstrap pip 25.0.1 also has findings, and the CPU Torch
 wheel is skipped by the installed-graph auditor. No current training-path
 exploit is claimed; this graph cannot be promoted on API smoke alone. The dated
-[program evidence](../audit/excellence/execution-2026-11-07.md) owns the receipt.
+program evidence owns the receipt.
 
 A second isolated candidate explicitly changes the proposed Datasets bound to
 5.0.1 and resolves fsspec 2026.6.0. The same synthetic trial passes; its installed

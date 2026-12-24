@@ -93,25 +93,18 @@ stability, not retrieval quality or cross-platform parity.
 
 Configuration for creating a persistent session.
 
-| Field              | Default | Description                                                      |
-| ------------------ | ------- | ---------------------------------------------------------------- |
-| `model_path`       | —       | Path to model                                                    |
-| `n_ctx`            | 2048    | Context size; GGUF caps it at the model's trained context        |
-| `n_threads`        | 0       | Thread count (0=auto)                                            |
-| `n_batch`          | 0       | llama.cpp logical prefill batch (0=default 2048)                 |
-| `n_ubatch`         | 0       | llama.cpp physical prefill chunk (0=default 512)                 |
-| `backend`          | Auto    | ORTGenAI, LlamaCpp, or Auto (inspects model)                     |
-| `n_gpu_layers`     | 0       | llama.cpp GPU layers (0=CPU)                                     |
-| `lora_path`        | ""      | GGUF LoRA adapter                                                |
-| `lora_scale`       | 1.0f    | LoRA scale                                                       |
-| `kv_q8`            | false   | Quantize KV cache to q8_0                                        |
-| `dml_warmup`       | true    | Warm-up DML models at load time                                  |
-| `prompt_lookup`    | false   | Draft-free prompt-lookup speculative decoding                    |
-| `prefix_snapshots` | true    | Hybrid prefix snapshots; `false` or LocalState file `0` opts out |
-
-For GGUF catalogue entries, `resolve_session_params` joins the relative LoRA
-adapter name to the model directory using the host filesystem separator. An
-empty model directory leaves the adapter name relative.
+| Field              | Default | Description                                                         |
+| ------------------ | ------- | ------------------------------------------------------------------- |
+| `model_path`       | —       | Path to model                                                       |
+| `n_ctx`            | 2048    | Context size; GGUF caps it at the model's trained context           |
+| `n_threads`        | 0       | Thread count (0=auto)                                               |
+| `n_batch`          | 0       | llama.cpp logical prefill batch (0=default 2048)                    |
+| `n_ubatch`         | 0       | llama.cpp physical prefill chunk (0=default 512)                    |
+| `backend`          | Auto    | Auto or LlamaCpp (this fork builds llama.cpp only)                  |
+| `n_gpu_layers`     | 0       | llama.cpp GPU layers (0=CPU)                                        |
+| `kv_q8`            | false   | Quantize KV cache to q8_0                                           |
+| `dml_warmup`       | true    | Ignored by the llama.cpp backend (kept for call-site compatibility) |
+| `prefix_snapshots` | true    | Hybrid prefix snapshots; `false` or LocalState file `0` opts out    |
 
 On UWP, interactive GGUF chat (GUI and LAN API) reads
 `LocalState\gguf_n_threads.txt` through `resolve_session_params`. Absent, 0,
@@ -162,7 +155,7 @@ KV is rewound, so it never costs the resident conversation.
 
 A full-prompt turn (LAN API, regenerate) diffs the new tokens against the
 resident KV. Non-hybrid caches rewind the divergent tail (#170a). Hybrid
-caches (LFM2) cannot always rewind: after the prompt head the session keeps
+caches (hybrid/recurrent models) cannot always rewind: after the prompt head the session keeps
 an in-memory prefix checkpoint, the partial state that `seq_rm` cannot rebuild
 (the recurrent cells only; `PARTIAL_ONLY`). On a long prompt the checkpoint
 sits a few tokens before the prompt end, then that tail prefills. If the new

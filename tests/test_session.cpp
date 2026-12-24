@@ -78,8 +78,8 @@ TEST_CASE("model_uses_llama_backend detects .gguf suffix and dir layout") {
 
     CHECK(model_uses_llama_backend("foo.gguf"));
     CHECK(model_uses_llama_backend("/abs/path/model.Q4_K.gguf"));
-    CHECK_FALSE(model_uses_llama_backend("smollm2-360m"));
-    CHECK_FALSE(model_uses_llama_backend("some-ort-model-dir"));
+    CHECK_FALSE(model_uses_llama_backend("no-such-model"));
+    CHECK_FALSE(model_uses_llama_backend("some-non-gguf-dir"));
 
     // Temp dir containing a .gguf file (simulates catalogue layout on disk)
     auto tmp = std::filesystem::temp_directory_path() / "xllama-gguf-layout-test";
@@ -113,25 +113,9 @@ TEST_CASE("first_gguf_in_dir prefers model.gguf over adapter.gguf") {
         std::ofstream m((tmp / "model.gguf").string());
         m << "model";
     }
-    const std::string picked = first_gguf_in_dir(tmp.string(), "adapter.gguf");
+    const std::string picked = first_gguf_in_dir(tmp.string());
     CHECK(picked.find("model.gguf") != std::string::npos);
-    // Without exclude, model.gguf still preferred by name
-    const std::string picked2 = first_gguf_in_dir(tmp.string());
-    CHECK(picked2.find("model.gguf") != std::string::npos);
     std::filesystem::remove_all(tmp, ec);
-}
-
-TEST_CASE("Session::create fails when LoRA path is invalid (llama)") {
-    // Real base not required: create fails at model load first if path is junk.
-    // Here we only assert empty model + lora still rejects cleanly.
-    xllama::SessionParams sp;
-    sp.model_path = "/nonexistent/base.gguf";
-    sp.lora_path = "/nonexistent/adapter.gguf";
-    sp.backend = xllama::Backend::LlamaCpp;
-    std::string err;
-    auto s = xllama::Session::create(sp, &err);
-    CHECK(s == nullptr);
-    CHECK(!err.empty());
 }
 
 TEST_CASE("Session::create Auto with explicit Backend::LlamaCpp on GGUF layout") {
@@ -189,7 +173,7 @@ TEST_CASE("Session: KV prefix reuse collapses a repeated prefill (opt-in: XLLAMA
 
     // Regenerate: identical prompt on the same session. Two legal regimes:
     // pure-attention caches rewind and re-prefill exactly 1 token (the logits
-    // source); hybrid caches (LFM2) cannot erase a partial tail — seq_rm
+    // source); hybrid caches cannot erase a partial tail — seq_rm
     // returns false — so the session Clears and re-prefills the whole prompt
     // (a full-state snapshot restore would skip the last-token logit seed).
     // Byte-identical output is the correctness bar in both regimes.
@@ -228,7 +212,7 @@ TEST_CASE("Session: KV prefix reuse collapses a repeated prefill (opt-in: XLLAMA
         REQUIRE(r_ext.output_text.size() >= 5);
         CHECK(r_ext.output_text.substr(0, 5) == r_fresh.output_text.substr(0, 5));
     } else {
-        // Hybrid (LFM2): seq_rm refuses a tail rewind. A matching prefix
+        // Hybrid: seq_rm refuses a tail rewind. A matching prefix
         // snapshot means only the suffix prefills; otherwise this is a full
         // clear + single-batch re-prefill (byte-identical to a fresh session).
         CHECK(r_ext.n_p_eval <= r_fresh.n_p_eval);
@@ -474,7 +458,7 @@ TEST_CASE(
 
     // Enough continuation turns to overflow n_ctx=256 several times over.
     // Capability decides the contract (known once the lazy context exists):
-    // LFM2 and pure-attention archs shift, so every turn must succeed;
+    // Hybrid and pure-attention archs shift, so every turn must succeed;
     // an arch that cannot shift (Qwen3.5's imrope cache — seq_add would be
     // a GGML_ASSERT abort, which the gate must prevent) keeps the #173
     // fail-fast, so the overflowing turn must fail CLEANLY with n_eval == 0 —
@@ -1219,8 +1203,8 @@ TEST_CASE("Session: an abort ends a prefill inside its batch, and the next turn 
 // #585: usage.completion_tokens_details.reasoning_tokens counts on_token
 // pieces, so on_token must report one piece per generated token, and a reply
 // cut off mid-thought must count every token as reasoning. Opt-in, needs a
-// thinking GGUF (the case was seen on LFM2.5-8B-A1B):
-//   XLLAMA_TEST_THINKING_MODEL=/path/to/LFM2.5-8B-A1B-Q4_K_M.gguf ./xllama-tests
+// thinking GGUF:
+//   XLLAMA_TEST_THINKING_MODEL=/path/to/thinking-model.gguf ./xllama-tests
 TEST_CASE("Session: reasoning tokens of a reply cut off mid-thought "
           "(opt-in: XLLAMA_TEST_THINKING_MODEL)") {
     const char* model_env = std::getenv("XLLAMA_TEST_THINKING_MODEL");

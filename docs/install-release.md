@@ -246,7 +246,7 @@ On all builds that default is
 
 For image generation: not available in this build (no diffusion backend);
 the product accepts image input through the vision projector, it does not
-generate images. The Image dialog says so and downloads nothing.
+generate images.
 
 ## Troubleshooting
 

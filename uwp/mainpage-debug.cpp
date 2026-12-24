@@ -70,8 +70,6 @@ void MainPageController::RefreshDebugDashboard() {
                 const int loaded_n_ctx = hub.session->context_length();
                 in.n_ctx = loaded_n_ctx > 0 ? loaded_n_ctx : hub.params.n_ctx;
                 in.n_gpu_layers = hub.params.n_gpu_layers;
-                if (!hub.params.lora_path.empty())
-                    in.lora_path = hub.params.lora_path;
             }
         }
     }
@@ -102,7 +100,6 @@ void MainPageController::RefreshDebugDashboard() {
     in.live_decode_tok_s = m_live_decode_tok_s;
     in.live_tokens = m_live_tokens;
     in.gui_generating = m_is_running.load();
-    in.gui_diffusing = m_diffuse_running.load();
 
     const auto snap = ::xllama::compose_debug_dashboard(in);
     m_debugDashboardText.Text(::xllama::utf8_to_wstring(::xllama::format_debug_dashboard(snap)));

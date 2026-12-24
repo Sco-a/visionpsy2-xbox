@@ -21,7 +21,7 @@ TEST_CASE("context_shift_allowed: attention can_shift and no SWA is #169") {
 }
 
 TEST_CASE("context_shift_allowed: hybrid is not a third gate") {
-    // LFM2 catalogue models and granitehybrid both report memory_can_shift=1
+    // Hybrid / recurrent models report memory_can_shift=1
     // with n_swa=0. Folding is_hybrid into the predicate would change shipping
     // long-chat behavior. Instead, context_shift_mode selects Rebuild for them.
     const bool hybrid_like_memory_can_shift = true;

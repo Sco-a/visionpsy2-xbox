@@ -31,12 +31,12 @@ TEST_CASE("inference_phase_name covers every phase") {
     CHECK(std::string(inference_phase_name(InferencePhase::Decode)) == "decode");
 }
 
-TEST_CASE("should_log_decode_progress: token cadence and speculative skip") {
+TEST_CASE("should_log_decode_progress: token cadence") {
     using ms = std::chrono::milliseconds;
     CHECK_FALSE(should_log_decode_progress(0, 0, 64, ms{0}, 15000));
     CHECK_FALSE(should_log_decode_progress(63, 0, 64, ms{0}, 0));
     CHECK(should_log_decode_progress(64, 0, 64, ms{0}, 0));
-    // Speculative jump past the exact multiple still logs.
+    // A jump past the exact multiple still logs.
     CHECK(should_log_decode_progress(70, 60, 64, ms{0}, 0));
     CHECK_FALSE(should_log_decode_progress(70, 64, 64, ms{0}, 0));
     CHECK_FALSE(should_log_decode_progress(32, 0, 0, ms{0}, 0));

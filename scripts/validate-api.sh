@@ -5,7 +5,7 @@
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
-#   ./scripts/validate-api.sh <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all>
+#   ./scripts/validate-api.sh <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all>
 #
 #   spike  bind gate only: GET / -> HTTP 200 (proves the StreamSocketListener
 #          survives the Series S firewall/PLM). No inference.
@@ -62,9 +62,8 @@
 #          and a probe is served within DISCONNECT_LIMIT_S (default 30) while the
 #          prefill alone would take a minute. It runs once for plain chat and
 #          once for a streamed tool proposal (#594). DISCONNECT_MODEL (default
-#          llama32-3b) must be slow enough for that and a GGUF with a tool
+#          visionpsy2-490m) must be slow enough for that and a GGUF with a tool
 #          template. Not part of `all`.
-#   prefs  POST /v1/preferences -> appends a like sample (#118).
 #   compat native Ollama /api/chat and /api/generate (validate-api-compat.py):
 #          NDJSON and JSON framing, refused options and fields, think,
 #          load-only requests, a tool proposal and its replay, and busy while a
@@ -75,12 +74,12 @@
 #          set, must be refused by the native routes. API_COMPAT_SDKS=1 also
 #          runs the installed `openai` and `ollama` Python packages. Not part
 #          of `all`.
-#   all    spike + chat + embed + budget + tools + prefs + pull (images are manual).
+#   all    spike + health + auth + discovery + chat + stream + admission + embed + budget + tools + framing + pull.
 #
 # Requires: an installed xllama build with the endpoint, a chat model already in
 # LocalState (set MODEL, or seed LocalState\model.txt), and XBOX_IP/USER/PASS.
-# The app must NOT be running a headless flag (bench/diffuse) — those exit the
-# process and never bind the socket.
+# The app must NOT be running a headless flag (bench) — it exits the
+# process and never binds the socket.
 
 set -euo pipefail
 
@@ -98,7 +97,7 @@ DEPLOY="${SCRIPT_DIR}/deploy.sh"
 BASE_URL="https://${XBOX_IP}:11443"
 
 PORT="${API_PORT:-11434}"
-MODEL="${MODEL:-lfm25-350m}"
+MODEL="${MODEL:-visionpsy2-490m}"
 API_URL="http://${XBOX_IP}:${PORT}"
 
 CSRF_TOKEN=$(curl "${CURL_AUTH[@]}" "${BASE_URL}/" -o /dev/null -D - 2>/dev/null |
@@ -275,7 +274,7 @@ start_endpoint() {
 	printf '%s' "$MODEL" >"${TMPDIR_LOCAL}/model.txt"
 	[[ "$PORT" != "11434" ]] && printf '%s' "$PORT" >"${TMPDIR_LOCAL}/api-port.txt"
 	delete_file "bench.flag" # a stale headless flag would exit before binding
-	delete_file "diffuse.flag"
+
 	upload_file "${TMPDIR_LOCAL}/api.flag"
 	upload_file "${TMPDIR_LOCAL}/model.txt"
 	[[ "$PORT" != "11434" ]] && upload_file "${TMPDIR_LOCAL}/api-port.txt"
@@ -341,7 +340,7 @@ assert isinstance(h["version"], str) and h["version"].count(".") == 3, h["versio
 assert isinstance(h["api"], int) and h["api"] >= 1, h["api"]
 assert h["response_formats"] == ["text"], h.get("response_formats")
 caps = h["capabilities"]
-for key in ("tools", "tools_stream", "embeddings", "images", "pull", "preferences",
+for key in ("tools", "tools_stream", "embeddings", "pull",
             "reasoning_content", "reasoning_tokens", "cached_tokens"):
     assert isinstance(caps[key], bool), (key, caps)
 m = json.loads(sys.argv[2])
@@ -353,7 +352,7 @@ for entry in m["data"]:
         assert isinstance(entry["capabilities"][key], bool), entry
     if caps.get("reasoning_control"):
         assert isinstance(entry["capabilities"]["reasoning_control"], bool), entry
-    chat = entry["role"] != "embedding" and entry.get("kind") != "diffusion"
+    chat = entry["role"] != "embedding"
     if caps.get("model_sampling") and chat:
         s = entry["sampling"]
         for key in ("temperature", "top_p", "top_k", "repetition_penalty"):
@@ -633,7 +632,7 @@ sys.exit(0 if json.load(sys.stdin)["capabilities"].get("reasoning_control") else
 import json, sys
 wanted = sys.argv[1]
 chat = [e for e in json.load(sys.stdin)["data"]
-        if e["role"] != "embedding" and e.get("kind") != "diffusion"]
+        if e["role"] != "embedding"]
 on = [e["id"] for e in chat if e["capabilities"].get("reasoning_control")]
 if wanted:
     on = [i for i in on if i == wanted] or ["missing:" + wanted]
@@ -947,7 +946,7 @@ disconnect_round() {
 
 validate_disconnect() {
 	echo "=== disconnect: a client gone during prefill releases the session ==="
-	local model="${DISCONNECT_MODEL:-llama32-3b}" limit="${DISCONNECT_LIMIT_S:-30}"
+	local model="${DISCONNECT_MODEL:-visionpsy2-490m}" limit="${DISCONNECT_LIMIT_S:-30}"
 	local plain_req tool_req probe_req code verdict=0
 	# About 1600 tokens: inside a 2048 context, a minute of CPU prefill on a 3B.
 	# The nonce keeps a cached prefix from making it fast. The tool variant
@@ -1087,7 +1086,7 @@ validate_embed() {
 # --- Ollama model pull -----------------------------------------------------
 
 validate_pull() {
-	local pull_model="${PULL_MODEL:-lfm25-350m}" pull_kind="${PULL_MODEL_KIND:-chat}"
+	local pull_model="${PULL_MODEL:-visionpsy2-490m}" pull_kind="${PULL_MODEL_KIND:-chat}"
 	local req code verdict=0
 	echo "=== pull: /api/pull (${pull_model}) ==="
 	req=$(python3 -c 'import json,sys; print(json.dumps({"model":sys.argv[1]}))' "$pull_model")
@@ -1150,25 +1149,6 @@ assert any(e.get("status") == "pulling model" for e in events)
 	return $verdict
 }
 
-# --- #118 prefs ------------------------------------------------------------
-
-validate_prefs() {
-	echo "=== prefs: POST /v1/preferences ==="
-	local req resp code
-	req='{"label":"like","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]}'
-	code=$(curl -sS -m 30 -o "${TMPDIR_LOCAL}/prefs.json" -w "%{http_code}" \
-		-H 'Content-Type: application/json' -d "$req" \
-		"${API_URL}/v1/preferences" || echo "000")
-	resp=$(cat "${TMPDIR_LOCAL}/prefs.json" 2>/dev/null || true)
-	echo "  HTTP ${code}: ${resp:0:120}"
-	if [[ "$code" == "200" ]] && grep -qE '"ok"[[:space:]]*:[[:space:]]*true' <<<"$resp"; then
-		echo "prefs: PASS"
-		return 0
-	fi
-	echo "prefs: FAIL"
-	return 1
-}
-
 # --- HTTP framing over the wire (ADR 0006, audit F02) ---------------------
 
 validate_framing() {
@@ -1199,14 +1179,14 @@ def exchange(raw, close_write=True, timeout=40):
     status = data.split(b" ", 2)[1].decode() if data.startswith(b"HTTP/") else "none"
     return status, time.time() - t0, data.split(b"\r\n\r\n", 1)[-1].decode(errors="replace")
 
-pref = b'{"label":"like","messages":[{"role":"user","content":"framing probe"},{"role":"assistant","content":"ok"}]}'
+chatreq = b'{"messages":[{"role":"user","content":"framing probe"}]}'
 cases = [
-    ("negative Content-Length", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: -1\r\n\r\n" + pref, True, "400"),
-    ("conflicting Content-Length", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello", True, "400"),
-    ("oversized Content-Length", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: 9000000\r\n\r\n", True, "413"),
-    ("chunked", b"POST /v1/preferences HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", True, "411"),
-    ("short body", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % (len(pref) + 100) + pref, True, "400"),
-    ("stalled body", b"POST /v1/preferences HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc", False, "408"),
+    ("negative Content-Length", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: -1\r\n\r\n" + chatreq, True, "400"),
+    ("conflicting Content-Length", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello", True, "400"),
+    ("oversized Content-Length", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 9000000\r\n\r\n", True, "413"),
+    ("chunked", b"POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", True, "411"),
+    ("short body", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % (len(chatreq) + 100) + chatreq, True, "400"),
+    ("stalled body", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc", False, "408"),
     ("valid request", b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", True, "200"),
 ]
 fail = 0
@@ -1628,10 +1608,6 @@ disconnect)
 	validate_spike || exit 1
 	validate_disconnect
 	;;
-prefs)
-	validate_spike || exit 1
-	validate_prefs
-	;;
 pull)
 	validate_spike || exit 1
 	validate_pull
@@ -1647,7 +1623,7 @@ compat)
 	python3 "${SCRIPT_DIR}/validate-api-compat.py" "$API_URL" "$MODEL" "${compat_args[@]}"
 	;;
 # Every check below, in order: spike, health, auth, discovery, chat, stream,
-# admission, embed, budget, tools, framing, prefs, pull.
+# admission, embed, budget, tools, framing, pull.
 all)
 	rc=0
 	validate_spike || {
@@ -1665,7 +1641,6 @@ all)
 	validate_budget || rc=1
 	validate_tools || rc=1
 	validate_framing || rc=1
-	validate_prefs || rc=1
 	validate_pull || rc=1
 	echo
 	echo "=== summary ==="
@@ -1673,7 +1648,7 @@ all)
 	exit $rc
 	;;
 *)
-	echo "Usage: $0 <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all>" >&2
+	echo "Usage: $0 <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all>" >&2
 	exit 1
 	;;
 esac

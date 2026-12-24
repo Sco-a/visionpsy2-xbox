@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -50,7 +51,7 @@ inline std::string api_timings_json(const ApiTimings& t) {
         if (!std::isfinite(v) || v < 0)
             v = 0;
         char buf[64];
-        const auto res = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed, 3);
+        const auto res = std::to_chars(buf, std::end(buf), v, std::chars_format::fixed, 3);
         if (res.ec != std::errc{})
             return std::string("0.000");
         return std::string(buf, res.ptr);
@@ -82,10 +83,8 @@ struct ApiCapabilities {
     bool tools = false;             // tool proposals on /v1/chat/completions
     bool tools_stream = false;      // the same, with "stream": true
     bool embeddings = false;        // /api/embed, /api/embeddings, /v1/embeddings
-    bool images = false;            // /v1/images/generations (diffusion)
     bool vision = false;            // image_url parts on /v1/chat/completions (mtmd)
     bool pull = false;              // /api/pull
-    bool preferences = false;       // /v1/preferences
     bool reasoning_content = false; // message.reasoning_content on chat replies
     bool reasoning_tokens = false;  // usage.completion_tokens_details.reasoning_tokens
     bool cached_tokens = false;     // usage.prompt_tokens_details.cached_tokens
@@ -97,8 +96,7 @@ struct ApiCapabilities {
     bool catalog = false;           // /api/catalog
 };
 
-// The capabilities of the compiled build: GGUF paths need XLLAMA_USE_LLAMA,
-// images need the ORT diffusion pipeline (XLLAMA_USE_ORT).
+// The capabilities of the compiled build: GGUF paths need XLLAMA_USE_LLAMA.
 ApiCapabilities build_api_capabilities();
 
 // The llama.cpp commit this build compiles (common/build-info.h); empty
@@ -109,8 +107,8 @@ std::string build_llama_cpp();
 
 // {"status":"ok","service":"xllama","version":…,"api":…,"capabilities":{…},
 //  "sampling":[…],"runtime":{"llama_cpp":…,"patches":[…]}}. The first two
-// fields are the original body and stay first. "images" is diffusion image
-// generation; "vision" is image input on chat (mtmd). "sampling" lists the
+// fields are the original body and stay first. "vision" is image input on
+// chat (mtmd). "sampling" lists the
 // chat fields of api_sampling.h (#609). "runtime" (#611) names the llama.cpp
 // pin and the patches applied to it (llama_patches.h); it is left out when
 // |llama_cpp| is empty (a build without llama.cpp).
@@ -142,9 +140,8 @@ struct ModelInfo {
 // "repetition_penalty":…,"source":{<field>:"default"|"model"}}.
 std::string models_list_json(const std::vector<ModelInfo>& models, std::int64_t created);
 
-// GET /api/catalog lists a bundled catalogue entry unless its id is withdrawn
-// (withdrawn_models.h) or it is a diffusion asset, which the image dialog owns
-// and /api/pull never fetches.
+// GET /api/catalog lists a bundled catalogue entry unless it is a diffusion
+// asset, which the image dialog owns and /api/pull never fetches.
 bool catalog_lists_entry(const std::string& id, const std::string& kind);
 
 // One entry of the package's trusted catalogue. /v1/models stays "servable"

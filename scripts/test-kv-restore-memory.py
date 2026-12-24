@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2024 Gianluca Mazza
 # SPDX-License-Identifier: MIT
-"""Exercise hybrid state restore with the existing LFM2 shape writer or a supplied model."""
+"""Exercise hybrid state restore with the existing shape writer or a supplied model."""
 
 import argparse
 from pathlib import Path

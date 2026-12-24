@@ -1,6 +1,8 @@
 # xllama core library
 
-The xllama core is a C++ library for running large language models and diffusion models on Xbox Series S consoles, Linux, and Windows. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester. It provides a unified C++ interface for inference and preference capture across backends.
+The xllama core is a C++ library for running large language models on Xbox Series S/X consoles, Linux, and Windows. The project measures on Series S; the Series X runs come from an independent tester. It provides a unified C++ interface for inference and embeddings through llama.cpp.
+
+> **Historical note:** an ONNX Runtime / DirectML lane existed upstream but was removed from this fork. The shipping build is llama.cpp only; see `docs/architecture.md` and `docs/uwp-constraints.md`.
 
 ## Architecture
 
@@ -8,16 +10,16 @@ The xllama core is a C++ library for running large language models and diffusion
 ┌─────────────────────────────────────────────────────┐
 │                    xllama core                       │
 │                                                      │
-│  SessionHub ── Session ── Backend (ORT / llama.cpp)  │
+│  SessionHub ── Session ── Backend (llama.cpp)        │
 │       │              │                               │
-│       │          RoutingPolicy                      │
+│       │          RoutingPolicy helpers               │
 │       │              │                               │
 │       │          KvStore / PromptFit                │
 │       │                                              │
-│  ┌────┴────┬────────────────┐                       │
-│  │Inference│   Pref.        │                       │
-│  │  Params │   Capture      │                       │
-│  └────┬────┴────────────────┘                       │
+│  ┌────┴────┐                                        │
+│  │Inference│                                        │
+│  │  Params │                                        │
+│  └────┬────┘                                        │
 │       │                                             │
 │  InferenceResult                                    │
 └─────────────────────────────────────────────────────┘
@@ -25,10 +27,9 @@ The xllama core is a C++ library for running large language models and diffusion
 
 Public headers define contracts and inline helpers. Session, inference and
 embedding implementations are compiled into `xllama` (a static archive), which
-links the configured backends:
+links the llama.cpp backend:
 
-- **ORT GenAI** — ONNX Runtime + Generative AI extension (Windows/UWP, DirectML/CPU)
-- **llama.cpp** — GGUF/CPU (Linux, and UWP CPU fallback)
+- **llama.cpp** — GGUF (Linux, and UWP D3D12/CPU)
 
 ## Quick Start
 
@@ -42,13 +43,13 @@ int main() {
     xllama::SessionHub hub;
 
     xllama::SessionParams sp;
-    sp.model_path = "models/lfm25-350m";
+    sp.model_path = "models/visionpsy2-490m";
     sp.n_ctx = 2048;
     sp.n_threads = 0;
 
     std::string err;
     std::lock_guard<std::mutex> lock(hub.mtx);
-    auto* session = hub.ensure_locked("lfm25-350m", sp, &err);
+    auto* session = hub.ensure_locked("visionpsy2-490m", sp, &err);
     if (!session) return 1;
 
     xllama::GenerateParams gp;
@@ -103,28 +104,28 @@ ctest --test-dir build/linux-test --output-on-failure
 
 Key test files:
 
-- `tests/test_routing_policy.cpp` — routing policy, token estimation, KV reuse gates
+- `tests/test_routing_policy.cpp` — prompt-budget helpers, token estimation, role checks
 - `tests/test_sampling.cpp` — sampling config agreement between surfaces
-- `tests/test_speculative.cpp` — prompt-lookup speculative decoding
+- `tests/test_session.cpp` — session lifecycle and catalogue resolution
 
 ## Model Support
 
-### Supported Backends
+### Supported Backend
 
-| Backend   | Format | Platforms                    |
-| --------- | ------ | ---------------------------- |
-| ORT GenAI | ONNX   | Windows/UWP (CPU + DirectML) |
-| llama.cpp | GGUF   | Linux, Windows/UWP (CPU)     |
+This fork builds llama.cpp only, shipping on D3D12 in the UWP app and on the
+CPU for Linux host builds.
+
+| Backend   | Format | Platforms                      |
+| --------- | ------ | ------------------------------ |
+| llama.cpp | GGUF   | Linux, Windows/UWP (D3D12/CPU) |
 
 ### Supported Models
 
-| Tier     | Model                    | Format | Notes                |
-| -------- | ------------------------ | ------ | -------------------- |
-| Floor    | lfm25-350m               | GGUF   | Minimum viable model |
-| Default  | smollm2-360m-cpu-int4    | GGUF   | Shipping default     |
-| Quality  | qwen35-0.8b              | GGUF   | Best quality         |
-| Coding   | coding-specific          | GGUF   | Code-specialized     |
-| ORT-only | smollm2-360m-dml-fp16-v2 | ONNX   | GPU routing (DML)    |
+`models.tsv` catalogues a single product model:
+
+| Model           | Format | Notes                                                |
+| --------------- | ------ | ---------------------------------------------------- |
+| visionpsy2-490m | GGUF   | VisionPsy2 490M Q4_K_M + Q8_0 mmproj, D3D12, default |
 
 ## License
 

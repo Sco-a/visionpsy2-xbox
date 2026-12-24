@@ -15,7 +15,7 @@
 #               backends see the identical input string.
 #
 # Env: XBOX_IP/USER/PASS (Device Portal), MODEL (LocalState model name, default
-# from the golden sidecar or smollm2-360m-cpu-int4).
+# from the golden sidecar or visionpsy2-490m).
 #
 # NOTE: the ORT model uses its own tokenizer (ONNX) while the golden came from the
 # GGUF tokenizer. compare-logits.py fails closed when the vocabulary sizes differ
@@ -46,7 +46,7 @@ GOLDEN="${1:-${REPO_ROOT}/tests/golden/logits-smol-short.bin}"
 # MODEL is the on-device catalogue name (NOT the golden's reference file path); set
 # it to the ORT model whose weights correspond to the golden's GGUF.
 PROMPT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["prompt"])' "${GOLDEN}.json")
-MODEL="${MODEL:-smollm2-360m-cpu-int4}"
+MODEL="${MODEL:-visionpsy2-490m}"
 
 BASE_URL="https://${XBOX_IP}:11443"
 # shellcheck disable=SC1091
@@ -102,12 +102,12 @@ echo "  model  : $MODEL"
 echo "  prompt : ${PROMPT:0:60}"
 
 # Seed config + trigger the headless dump. Clear stale flags/markers first so a
-# leftover bench/diffuse flag can't preempt logits.flag, and the poll can't read
+# leftover bench flag can't preempt logits.flag, and the poll can't read
 # a previous run's marker.
 printf '%s' "$PROMPT" >"${TMPDIR_LOCAL}/prompt.txt"
 printf '%s' "$MODEL" >"${TMPDIR_LOCAL}/model.txt"
 printf 'go' >"${TMPDIR_LOCAL}/logits.flag"
-for f in bench.flag diffuse.flag api.flag logits.done logits.bin logits.bin.json; do
+for f in bench.flag api.flag logits.done logits.bin logits.bin.json; do
 	delete_file "$f"
 done
 upload_file "${TMPDIR_LOCAL}/prompt.txt"
@@ -145,7 +145,7 @@ echo "=== compare ==="
 # Cross-quant thresholds: the golden is Q4_K_M GGUF while the device model is a
 # different quantization (int4/fp16 ONNX), so exact numerics differ by design.
 # The decisive gates are rank-based: top-1 must match and top-10 overlap ≥ 0.8.
-# Calibrated on-device: a healthy conversion (smollm2 cpu-int4) scores
+# Calibrated on-device: a healthy conversion (the legacy CPU control) scores
 # NMSE ~0.094 / max-abs ~6.3 / top10 0.9; a broken one (dml-fp16 predicting
 # " the") scores NMSE ~0.98 / max-abs ~17 / top10 0.3.
 if python3 "$COMPARE" "$GOLDEN" "${TMPDIR_LOCAL}/logits.bin" \
