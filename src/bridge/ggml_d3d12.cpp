@@ -1726,9 +1726,9 @@ struct Gpu {
     int gdn_v4_mode(std::uint32_t hv, std::uint32_t nseq, std::uint32_t t) const {
         if (t <= 1u || gdn_v4 <= 0)
             return 0;
-        if (gdn_v4 == 2 && gdn_prefill_v4_split_ready && 2ull * hv * nseq <= 64ull)
-            return 2;
-        return gdn_prefill_v4_ready ? 1 : 0;
+        if (gdn_v4 == 2)
+            return (gdn_prefill_v4_split_ready && 2ull * hv * nseq <= 64ull) ? 2 : 0;
+        return gdn_v4 == 1 && gdn_prefill_v4_ready ? 1 : 0;
     }
     bool flash_attn = false, fa_ready = false;
     bool fa_d128 = true; // d3d12-fa-d128.txt = 0 disables the 3B d=128 FA
@@ -2612,7 +2612,7 @@ bool init_gpu(Gpu& g) {
     // requires gdn_prefill_v2_ready; "0" keeps decode on the CPU).
     g.gdn_decode = !knob_opt_out("d3d12-gdn-decode.txt");
     g.gdn_split = d3d12_flag_enabled(read_local_text("d3d12-gdn-split.txt"));
-    g.gdn_v4 = read_local_int_in("d3d12-gdn-v4.txt", 0, 0, 2);
+    g.gdn_v4 = read_local_int_in("d3d12-gdn-v4.txt", 2, 0, 2);
     {
         // 0..3 accepted (bit1 = skip-solve measurement); anything else
         // (absent, garbage, out of range) keeps the normal mask 1.
@@ -2637,7 +2637,7 @@ bool init_gpu(Gpu& g) {
                       ? !knob_opt_out("d3d12-gemm-pipe.txt")
                       : d3d12_flag_enabled(read_local_text("d3d12-gemm-pipe.txt"));
     g.gemm_f32x_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-f32x-v2.txt"));
-    g.gemm_vec = read_local_int_in("d3d12-gemm-vec.txt", 0, 0, 4);
+    g.gemm_vec = read_local_int_in("d3d12-gemm-vec.txt", 2, 0, 4);
     if (g.gemm_vec != 2 && g.gemm_vec != 4)
         g.gemm_vec = 0;
     g.gemm_tile4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile4x8.txt"));
@@ -2838,7 +2838,7 @@ bool init_gpu(Gpu& g) {
     const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
     g.q4k_f32x = !q4k_f32x_knob.empty() ? d3d12_flag_enabled(q4k_f32x_knob)
                                         : d3d12_default_q4k_f32x(g.f32x, g.shader_model);
-    g.repack_q6k = d3d12_flag_enabled(read_local_text("d3d12-repack-q6k.txt"));
+    g.repack_q6k = !knob_opt_out("d3d12-repack-q6k.txt");
         #ifdef XLLAMA_D3D12_HAS_F32X
     if (g.f32x) {
         const void* fx_blobs[3] = {kGgmlD3d12GemmQ4_0F32xDxil, kGgmlD3d12MmvQ4_0F32xT64Dxil,

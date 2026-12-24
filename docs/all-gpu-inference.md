@@ -47,7 +47,8 @@ The two paths share the D3D12 device but not the model graph.
 | `d3d12-f32x.txt=1`               | raw-F32 activation GEMM/MMV for Q4_0/Q8_0/F16; on the One S it also enables the Q4_K F32X default                                                                       |
 | `d3d12-q4k-f32x.txt=1`           | force Q4_K on F32X (`0` forces q8_K); default: on for SM <= 5.1 (One S), off for Series S/X                                                                             |
 | `d3d12-gemm-pipe.txt=0`          | opt-out on SM 5.1 for the software-pipelined 64x64 Q4_K/Q6_K GEMM; other SMs opt-in; a missing blob falls back to the shipping GEMM                                     |
-| `d3d12-gemm-vec.txt`             | `2` or `4` selects the opt-in row-major `float2`/`float4` LDS Q8_0/Q4_K/Q6_K 64-column GEMM; other or absent values keep the shipping GEMM                              |
+| `d3d12-gemm-vec.txt`             | `2` (default) selects the row-major `float2` LDS Q8_0/Q4_K/Q6_K 64-column GEMM; `4` selects the opt-in `float4` variant; `0` keeps the shipping GEMM                    |
+| `d3d12-repack-q6k.txt=0`         | opt-out: upload Q6_K blocks padded 210->212 B and use direct aligned dword loads in the 64-column vec2 GEMM; default on (token_embd is not repacked)                    |
 | `d3d12-fa-tower-v2.txt=1`        | opt-in tower flash-attention v2 (QT=48, `float4` LDS rows); falls back to tower48/tower when its blob is absent                                                         |
 | `d3d12-fa-tower-v3.txt=1`        | opt-in tower flash-attention v3 (one thread per query row for softmax, four barriers per KV step); takes precedence over v2 when both are set                           |
 | `d3d12-gemm-tile4x8.txt=1`       | opt-in 64x128 4x8 Q8_0 GEMM variant for `ncols % 128 == 0`; falls back to the vec2/fast GEMM otherwise                                                                  |
@@ -56,6 +57,7 @@ The two paths share the D3D12 device but not the model graph.
 | `d3d12-shortconv-v2.txt=0`       | opt-out: token-window shortconv v2 (`TOKENS_PER_THREAD=4`, aligned with the fused chain); default on                                                                    |
 | `d3d12-shortconv-silu.txt=0`     | opt-out: fold `conv_output_silu` into shortconv v2 (requires v2); default on                                                                                            |
 | `d3d12-gdn-split.txt=1`          | opt-in: GDN prefill v3, two workgroups per head over split value columns                                                                                                |
+| `d3d12-gdn-v4.txt`               | GDN prefill selection: `2` (default) splits v4 over value-column halves (T > 1, 2*Hv*B <= 64); `1` non-split v4; `0` v2; absent split PSO or conditions fall back to v2 |
 | `d3d12-upscale-v2.txt=0`         | opt-out: LDS-tiled coalesced bilinear upscale v2 (pos_embd 48x48->32x32); default on                                                                                    |
 | `d3d12-fa-tower64.txt=1`         | opt-in: tower flash-attention QT=32 x KVSTEP=64, K/V packed F16 in LDS, K prefetch                                                                                      |
 | `d3d12-gemm-f32x-v2.txt=1`       | opt-in: Q4_K/Q6_K F32X v2 with transposed `float4` LDS (`2` `ds_read_b128` per k)                                                                                       |
