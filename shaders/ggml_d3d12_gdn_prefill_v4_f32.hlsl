@@ -12,9 +12,10 @@
 //     the dense 64x64 matrix. Every phase fits in 4224 floats of groupshared
 //     memory (17,664 B including the gate arrays), allowing three workgroups
 //     per CU on the 64 KiB LDS.
-//   - Solve (I + A) U = B runs per column without per-row barriers: each of 32
-//     threads owns one column of a 32-column pass, keeps U in LDS (64x33) and
-//     applies the same segmented subtraction order as v2.
+//   - Solve (I + A) U = B runs in 8-row blocks over 32-column passes: all 256
+//     threads compute the contribution of earlier blocks (one output per
+//     thread), then 32 threads finish the 8-row triangular diagonal block.
+//     Two barriers per 8 rows replace the per-row reduction of v2.
 //   - Output intra and Mnew use 2x4 and 4x4 register tiles; Mnew scales U by
 //     the beta/gate coefficient during the LDS fill and loads/stores State as
 //     float4 through byte addresses.
@@ -45,7 +46,8 @@
 //   B+MQ:   K [32][33] at 0, Q [32][33] at 1056, M0 transposed [32 a][65 j]
 //           at 2112 (ends 4192).
 //   Gram A: APACK [2016] at 0, T1 [32][33] at 2080, T2 [32][33] at 3136.
-//   Solve:  APACK [2016] at 0, UT [64][33] at 2080 (ends 4192).
+//   Solve:  APACK [2016] at 0, UT [64][32] at 2080 (ends 4128),
+//           C block [8][32] at 4128 (ends 4384).
 //   Gram KQ: KQ packed lower [2080] at 0, T1 at 2080, T2 at 3136.
 //   Output: KQ packed lower at 0, U tile [32][65] at 2080 (ends 4160).
 //   Mnew:   U tile [32][65] at 0, K tile [32][65] at 2080 (ends 4160).
@@ -56,6 +58,8 @@
 #define OFF_T1 2080u
 #define OFF_T2 3136u
 #define OFF_UT 2080u
+#define OFF_C 4128u
+#define GDN_UT_STRIDE 32u
 #define OFF_KQ 0u
 #define OFF_UTILE 2080u
 #define OFF_MNEW_U 0u
@@ -89,7 +93,7 @@ RWByteAddressBuffer Dst : register(u0);
 RWByteAddressBuffer State : register(u1);
 RWByteAddressBuffer U : register(u2);
 
-groupshared float smem[4224];
+groupshared float smem[4416];
 groupshared float gcs[64];
 groupshared float gexp[64];
 groupshared float betaL[64];
@@ -312,28 +316,39 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
         GroupMemoryBarrierWithGroupSync();
 
-        // ---- Solve (I + A) U = B, one column per thread (32 columns/pass). ----
+        // ---- Solve (I + A) U = B in 8-row blocks over 32-column passes. ----
         if (!(ksnap & 2u)) {
-            if (tid < 32u) {
-                const uint col = tid;
-                for (uint j0 = jB; j0 < jE; j0 += 32u) {
-                    for (uint i = 0; i < clen; ++i) {
-                        const uint off = (ubase + i * S + j0 + col) * 4u;
-                        float u = asfloat(U.Load(off));
-                        const uint aBase = i * (i - 1u) / 2u;
-                        for (uint step = 0; step < 8u; ++step) {
-                            const uint seg = (step + 1u) & 7u;
-                            const uint rb = seg * 8u;
-                            const uint re = min(rb + 8u, i);
-                            float part = 0.0f;
-                            for (uint r = rb; r < re; ++r)
-                                part += smem[OFF_APACK + aBase + r] *
-                                        smem[OFF_UT + r * GDN_TILE_STRIDE + col];
-                            u -= part;
-                        }
-                        smem[OFF_UT + i * GDN_TILE_STRIDE + col] = u;
-                        U.Store(off, asuint(u));
+            for (uint j0 = jB; j0 < jE; j0 += 32u) {
+                for (uint i0 = 0; i0 < clen; i0 += 8u) {
+                    const uint row8 = tid >> 5; // 0..7, one warp per block row
+                    const uint col = tid & 31u;
+                    const uint ii = i0 + row8;
+                    float cval = 0.0f;
+                    if (ii < clen) {
+                        const uint aBase = ii * (ii - 1u) / 2u;
+                        for (uint r = 0; r < i0; ++r)
+                            cval += smem[OFF_APACK + aBase + r] *
+                                    smem[OFF_UT + r * GDN_UT_STRIDE + col];
                     }
+                    smem[OFF_C + row8 * GDN_UT_STRIDE + col] = cval;
+                    GroupMemoryBarrierWithGroupSync();
+                    if (tid < 32u) {
+                        for (uint rr = 0; rr < 8u; ++rr) {
+                            const uint i = i0 + rr;
+                            if (i < clen) {
+                                const uint off = (ubase + i * S + j0 + col) * 4u;
+                                float u = asfloat(U.Load(off)) -
+                                          smem[OFF_C + rr * GDN_UT_STRIDE + col];
+                                const uint aBase = i * (i - 1u) / 2u;
+                                for (uint r = i0; r < i; ++r)
+                                    u -= smem[OFF_APACK + aBase + r] *
+                                         smem[OFF_UT + r * GDN_UT_STRIDE + col];
+                                smem[OFF_UT + i * GDN_UT_STRIDE + col] = u;
+                                U.Store(off, asuint(u));
+                            }
+                        }
+                    }
+                    GroupMemoryBarrierWithGroupSync();
                 }
             }
             GroupMemoryBarrierWithGroupSync();
