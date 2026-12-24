@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -50,7 +51,7 @@ inline std::string api_timings_json(const ApiTimings& t) {
         if (!std::isfinite(v) || v < 0)
             v = 0;
         char buf[64];
-        const auto res = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed, 3);
+        const auto res = std::to_chars(buf, std::end(buf), v, std::chars_format::fixed, 3);
         if (res.ec != std::errc{})
             return std::string("0.000");
         return std::string(buf, res.ptr);

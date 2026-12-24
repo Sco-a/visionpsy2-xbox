@@ -7,6 +7,7 @@
 #include "xllama/llama_patches.h"
 
 #include <charconv>
+#include <iterator>
 
 #ifdef XLLAMA_USE_LLAMA
     #include "build-info.h"
@@ -23,7 +24,7 @@ std::string quoted(const std::string& s) {
 // The shortest text that reads back as |f|: 0.9f is written 0.9.
 std::string number(float f) {
     char buf[32];
-    const auto res = std::to_chars(buf, buf + sizeof(buf), f);
+    const auto res = std::to_chars(buf, std::end(buf), f);
     return std::string(buf, res.ptr);
 }
 

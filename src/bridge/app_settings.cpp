@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -157,7 +158,7 @@ class Reader {
 // 0.925f is written as 0.925, not 0.925000011920929.
 double shortest(float f) {
     char buf[32];
-    const auto res = std::to_chars(buf, buf + sizeof(buf), f);
+    const auto res = std::to_chars(buf, std::end(buf), f);
     *res.ptr = '\0';
     return std::strtod(buf, nullptr);
 }
