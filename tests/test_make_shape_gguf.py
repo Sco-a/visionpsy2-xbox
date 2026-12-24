@@ -14,19 +14,19 @@ _spec = importlib.util.spec_from_file_location(
 msg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(msg)
 
-LFM25_ATTN = [2, 5, 8, 10, 12, 14]
+REF_ATTN = [2, 5, 8, 10, 12, 14]
 
 
 class ShapeEstimateTests(unittest.TestCase):
-    def test_clones_match_released_lfm25_parameter_counts(self):
+    def test_clones_match_released_reference_parameter_counts(self):
         # Element counts read from the released Q4_K_M GGUFs (GGUFReader, all tensors).
         cases = [
             (
                 msg.Shape("230m", 14, 1024, 2560, attn_layers=[2, 4, 6, 8, 10, 12]),
                 229_693_184,
             ),
-            (msg.Shape("350m", 16, 1024, 4608, attn_layers=LFM25_ATTN), 354_483_968),
-            (msg.Shape("1.2b", 16, 2048, 8192, attn_layers=LFM25_ATTN), 1_170_340_608),
+            (msg.Shape("350m", 16, 1024, 4608, attn_layers=REF_ATTN), 354_483_968),
+            (msg.Shape("1.2b", 16, 2048, 8192, attn_layers=REF_ATTN), 1_170_340_608),
         ]
         for shape, expected in cases:
             with self.subTest(shape=shape.id):
@@ -34,14 +34,14 @@ class ShapeEstimateTests(unittest.TestCase):
                     msg.estimate(shape)["params_M"], expected / 1e6, places=6
                 )
 
-    def test_kv_per_token_matches_measured_lfm25(self):
-        # 12 KiB/token is the measured LFM2.5-350M KV snapshot rate (#170b).
-        s = msg.Shape("350m", 16, 1024, 4608, attn_layers=LFM25_ATTN)
+    def test_kv_per_token_matches_measured_reference(self):
+        # 12 KiB/token is the measured KV snapshot rate for the 350m reference shape (#170b).
+        s = msg.Shape("350m", 16, 1024, 4608, attn_layers=REF_ATTN)
         self.assertEqual(msg.estimate(s)["kv_KiB_per_tok"], 12.0)
 
     def test_smaller_vocab_only_shrinks_the_embedding(self):
-        big = msg.Shape("a", 16, 2048, 8192, attn_layers=LFM25_ATTN)
-        small = msg.Shape("b", 16, 2048, 8192, n_vocab=16384, attn_layers=LFM25_ATTN)
+        big = msg.Shape("a", 16, 2048, 8192, attn_layers=REF_ATTN)
+        small = msg.Shape("b", 16, 2048, 8192, n_vocab=16384, attn_layers=REF_ATTN)
         self.assertEqual(msg.estimate(big)["body_M"], msg.estimate(small)["body_M"])
         self.assertLess(
             msg.estimate(small)["read_MB_per_tok"], msg.estimate(big)["read_MB_per_tok"]

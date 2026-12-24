@@ -7,64 +7,20 @@
 
 using namespace xllama;
 
-TEST_CASE("ministral template and native reasoning") {
-    const std::string model = "ministral-3-3b-reasoning-2512-q4km";
-    const auto fmt = chat_format_for(model);
-    CHECK(fmt.kind == ChatFormatKind::Mistral);
-    CHECK(fmt.stop_sequences.size() == 1);
-    CHECK(fmt.stop_sequences[0] == "</s>");
-
-    const std::string prompt =
-        fmt.render_prompt(kMistralReasoningSystem, {{"Qual é a capital do Brasil?", ""}}, "E 2+2?");
-    CHECK(prompt.find("[SYSTEM_PROMPT]") != std::string::npos);
-    CHECK(prompt.find("[/SYSTEM_PROMPT]") != std::string::npos);
-    CHECK(prompt.find("[INST]Qual é a capital do Brasil?[/INST]") != std::string::npos);
-    CHECK(prompt.find("[INST]E 2+2?[/INST]") != std::string::npos);
-    CHECK(prompt.rfind("[/INST]") == prompt.size() - 7);
-
-    // The square THINK block is reasoning, not content.
-    const std::string reply =
-        std::string("[THINK]") + "dois mais dois e quatro" + "[/THINK]" + "A resposta e 4.";
-    const auto split = fmt.split_output(reply);
-    CHECK(split.reasoning == "dois mais dois e quatro");
-    CHECK(split.content == "A resposta e 4.");
-
-    CHECK(default_system_for(model, false) == kMistralReasoningSystem);
-    CHECK(default_system_for("smolvlm-256m", false) == kDefaultSystemPrompt);
-    CHECK(default_system_for(model, true) == kMistralReasoningSystem);
-    CHECK(default_system_for("ministral-3-3b-instruct-2512-q4km", false) == kDefaultSystemPrompt);
-}
-
-TEST_CASE("ministral instruct template has no thinking block") {
-    const std::string model = "ministral-3-3b-instruct-2512-q4km";
-    CHECK_FALSE(model_is_thinking(model));
-    CHECK(default_system_for(model, false) == kDefaultSystemPrompt);
-    const ChatFormat fmt = chat_format_for(model, false);
-    CHECK(fmt.kind == ChatFormatKind::Mistral);
-    CHECK(fmt.preserved_tokens.empty());
-    CHECK(fmt.gen_suffix.empty());
-    CHECK_FALSE(fmt.strip_thinking_content);
-    CHECK(fmt.reasoning_prefill().empty());
-    const std::string prompt = fmt.render_prompt(kDefaultSystemPrompt, {}, "Oi");
-    CHECK(prompt.find("[SYSTEM_PROMPT]") != std::string::npos);
-    CHECK(prompt.rfind("[/INST]") == prompt.size() - 7);
-    CHECK(prompt.find("[THINK]") == std::string::npos);
-}
-
 TEST_CASE("qwen detection") {
     CHECK(model_is_qwen("qwen35-0.8b"));
     CHECK(model_is_qwen("Qwen3.5-0.8B-Q4_K_M.gguf"));
-    CHECK(model_is_qwen("qwen25-coder-1.5b"));
-    CHECK_FALSE(model_is_qwen("lfm25-350m"));
-    CHECK_FALSE(model_is_qwen("smollm2-360m-cpu-int4"));
+    CHECK(model_is_qwen("qwen3-1.7b"));
+    CHECK_FALSE(model_is_qwen("llama32-3b"));
+    CHECK_FALSE(model_is_qwen("gemma3-270m"));
 }
 
-TEST_CASE("qwen3 detection excludes Qwen2.5-Coder") {
+TEST_CASE("qwen3 detection excludes non-Qwen3 ids") {
     CHECK(model_is_qwen3("qwen35-0.8b"));
     CHECK(model_is_qwen3("Qwen3.5-0.8B-Q4_K_M.gguf"));
-    CHECK_FALSE(model_is_qwen3("qwen25-coder-1.5b"));
-    CHECK_FALSE(model_is_qwen3("Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf"));
-    CHECK_FALSE(model_is_qwen3("lfm25-350m"));
+    CHECK_FALSE(model_is_qwen3("llama32-3b"));
+    CHECK_FALSE(model_is_qwen3("gemma3-270m"));
+    CHECK_FALSE(model_is_qwen3("some-model"));
 }
 
 TEST_CASE("VisionPsy2-490M uses the Qwen3.5 hybrid detection") {
@@ -77,6 +33,12 @@ TEST_CASE("VisionPsy2-490M uses the Qwen3.5 hybrid detection") {
     CHECK(model_is_qwen35("visionpsy2-490m"));
     CHECK(model_is_qwen35("VisionPsy2-490M-q4_k_m-imat.gguf"));
     CHECK_FALSE(model_is_thinking("visionpsy2-490m"));
+    const ChatFormat off = chat_format_for("visionpsy2-490m");
+    CHECK(off.kind == ChatFormatKind::ChatML);
+    CHECK_FALSE(off.gen_suffix.empty());
+    const ChatFormat on = chat_format_for("visionpsy2-490m", true);
+    CHECK(on.reasoning_opened);
+    CHECK(on.reasoning_prefill() == "<think>");
 }
 
 TEST_CASE("qwen no-think generation suffix") {
@@ -84,14 +46,15 @@ TEST_CASE("qwen no-think generation suffix") {
     CHECK_FALSE(suffix.empty());
     CHECK(suffix.find("qwen35") == std::string::npos);
     CHECK(suffix.find('\n') != std::string::npos);
-    CHECK(qwen_no_think_gen_suffix("lfm25-350m").empty());
-    // Qwen2.5-Coder is plain ChatML — no empty <think> prefill.
-    CHECK(qwen_no_think_gen_suffix("qwen25-coder-1.5b").empty());
-    CHECK(qwen_no_think_gen_suffix("Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf").empty());
+    CHECK(qwen_no_think_gen_suffix("llama32-3b").empty());
+    // Qwen3.5 and VisionPsy2 get the empty <think> no-think prefill.
+    CHECK(qwen_no_think_gen_suffix("visionpsy2-490m") ==
+          std::string("<think>") + "\n\n" + "</think>" + "\n\n");
+    CHECK(qwen_no_think_gen_suffix("some-model").empty());
 }
 
-TEST_CASE("coding models use ChatML without think suffix") {
-    const auto fmt = chat_format_for("qwen25-coder-1.5b");
+TEST_CASE("ChatML fallback gets no think suffix") {
+    const auto fmt = chat_format_for("some-model");
     CHECK(fmt.kind == ChatFormatKind::ChatML);
     CHECK(fmt.gen_suffix.empty());
     CHECK(fmt.stop_sequences.size() == 1);
@@ -106,25 +69,13 @@ TEST_CASE("strip empty thinking tags") {
 }
 
 TEST_CASE("thinking model detection and postprocess") {
-    CHECK(model_is_thinking("lfm25-1.2b-thinking"));
-    CHECK(model_is_thinking("LFM2.5-1.2B-Thinking-Q4_K_M.gguf"));
-    CHECK(model_is_thinking("ministral-3-3b-reasoning-2512-q4km"));
-    CHECK(model_is_mistral("Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"));
-    CHECK(model_is_mistral("mistralai/Ministral-3-3B-Reasoning-2512-GGUF"));
-    CHECK_FALSE(model_is_mistral("lfm25-vl-1.6b"));
-    CHECK_FALSE(model_is_thinking("lfm25-1.2b-instruct"));
+    CHECK(model_is_thinking("model-x-thinking"));
+    CHECK(model_is_thinking("Model-X-Thinking-Q4_K_M.gguf"));
+    CHECK_FALSE(model_is_thinking("model-x-instruct"));
     CHECK_FALSE(model_is_thinking("qwen35-0.8b"));
-    // LFM2.5-8B-A1B reasons on every turn but does not say "thinking" anywhere
-    // in its name; its template emits <think> unconditionally. Detecting it by
-    // family is what keeps raw CoT out of the UI and KV snapshots off a model
-    // whose stripped history can never prefix-match its CoT-bearing cache.
-    CHECK(model_is_thinking("lfm25-8b-a1b"));
-    CHECK(model_is_thinking("LFM2.5-8B-A1B-UD-IQ3_S.gguf"));
-    // The sibling dense models must stay non-thinking.
-    CHECK_FALSE(model_is_thinking("lfm25-350m"));
-    CHECK_FALSE(model_is_thinking("lfm2-2.6b"));
+    CHECK_FALSE(model_is_thinking("visionpsy2-490m"));
 
-    const auto fmt = chat_format_for("lfm25-1.2b-thinking");
+    const auto fmt = chat_format_for("model-x-thinking");
     CHECK(fmt.kind == ChatFormatKind::ChatML);
     CHECK(fmt.gen_suffix.empty()); // no Qwen3 no-think prefill
     CHECK(fmt.strip_thinking_content);
@@ -134,7 +85,7 @@ TEST_CASE("thinking model detection and postprocess") {
     // Truncated mid-thought: no answer left.
     CHECK(fmt.postprocess_output(std::string("<think>") + " still going").empty());
     // Non-thinking ChatML still only strips empty think blocks.
-    const auto plain = chat_format_for("lfm25-350m");
+    const auto plain = chat_format_for("some-model");
     CHECK_FALSE(plain.strip_thinking_content);
     CHECK(plain.postprocess_output(raw).find("<think>") != std::string::npos);
 }
@@ -200,9 +151,9 @@ TEST_CASE("apply_stop_sequences: suffix match trims and reports") {
 TEST_CASE("gemma detection") {
     CHECK(model_is_gemma("gemma3-270m"));
     CHECK(model_is_gemma("Gemma-4-E2B-it-Q4_K_M.gguf"));
-    CHECK_FALSE(model_is_gemma("smollm2-360m-cpu-int4"));
+    CHECK_FALSE(model_is_gemma("visionpsy2-490m"));
     CHECK_FALSE(model_is_gemma("qwen35-0.8b"));
-    CHECK_FALSE(model_is_gemma("lfm25-350m"));
+    CHECK_FALSE(model_is_gemma("some-model"));
 }
 
 TEST_CASE("gemma 4 detection") {
@@ -212,22 +163,22 @@ TEST_CASE("gemma 4 detection") {
     CHECK(model_is_gemma("gemma4-e2b")); // still a Gemma id for callers that only ask that
     CHECK_FALSE(model_is_gemma4("gemma3-270m"));
     CHECK_FALSE(model_is_gemma4("gemma-3-1b-it-Q4_K_M.gguf"));
-    CHECK_FALSE(model_is_gemma4("/models/gemma-4/lfm25-350m.gguf")); // basename only
+    CHECK_FALSE(model_is_gemma4("/models/gemma-4/some-model.gguf")); // basename only
 }
 
 TEST_CASE("llama detection") {
     CHECK(model_is_llama("llama32-3b"));
     CHECK(model_is_llama("Llama-3.2-3B-Instruct-Q3_K_S.gguf"));
-    CHECK_FALSE(model_is_llama("smollm2-360m-cpu-int4"));
-    CHECK_FALSE(model_is_llama("lfm25-350m"));
+    CHECK_FALSE(model_is_llama("visionpsy2-490m"));
+    CHECK_FALSE(model_is_llama("some-model"));
     CHECK_FALSE(model_is_llama("gemma3-270m"));
 }
 
 TEST_CASE("phi detection") {
     CHECK(model_is_phi("phi35-mini"));
     CHECK(model_is_phi("Phi-3.5-mini-instruct-Q3_K_S.gguf"));
-    CHECK_FALSE(model_is_phi("smollm2-360m-cpu-int4"));
-    CHECK_FALSE(model_is_phi("lfm25-350m"));
+    CHECK_FALSE(model_is_phi("visionpsy2-490m"));
+    CHECK_FALSE(model_is_phi("some-model"));
     CHECK_FALSE(model_is_phi("llama32-3b"));
     CHECK_FALSE(model_is_phi("gemma3-270m"));
 }
@@ -237,11 +188,11 @@ TEST_CASE("granite detection") {
     CHECK(model_is_granite("granite-4.0-h-tiny-Q3_K_S.gguf"));
     CHECK(model_is_granite("granite-4.2-3b")); // #521 reuses this renderer
     CHECK(model_is_granite("/models/cache/granite-4.0-h-tiny-Q3_K_S.gguf"));
-    CHECK_FALSE(model_is_granite("lfm25-350m"));
+    CHECK_FALSE(model_is_granite("visionpsy2-490m"));
     CHECK_FALSE(model_is_granite("llama32-3b"));
     CHECK_FALSE(model_is_granite("phi4-mini"));
     // Basename only: a cache dir named granite must not select the template.
-    CHECK_FALSE(model_is_granite("/models/granite-cache/lfm25-350m.gguf"));
+    CHECK_FALSE(model_is_granite("/models/granite-cache/some-model.gguf"));
 }
 
 TEST_CASE("granite wins over a llama substring in the same basename") {
@@ -255,30 +206,27 @@ TEST_CASE("granite wins over a llama substring in the same basename") {
 TEST_CASE("model detection ignores directory names (full-path ids)") {
     // The CLI passes a FULL path; directory names must not select a template.
     // A cache dir literally named "xllama-gguf" contains "llama" and used to
-    // force the Llama-3 template onto LFM2.5 (which then echoed <|eot_id|> as
-    // text instead of answering).
-    CHECK_FALSE(model_is_llama("/home/user/.cache/xllama-gguf/LFM2.5-350M-Q4_K_M.gguf"));
-    CHECK(chat_format_for("/home/user/.cache/xllama-gguf/LFM2.5-350M-Q4_K_M.gguf").kind ==
+    // force the Llama-3 template onto a non-Llama model (which then echoed
+    // <|eot_id|> as text instead of answering).
+    CHECK_FALSE(model_is_llama("/home/user/.cache/xllama-gguf/VisionPsy2-490M-Q4_K_M.gguf"));
+    CHECK(chat_format_for("/home/user/.cache/xllama-gguf/VisionPsy2-490M-Q4_K_M.gguf").kind ==
           ChatFormatKind::ChatML);
-    CHECK(model_is_llama("/models/lfm-dir/Llama-3.2-3B-Instruct-Q3_K_S.gguf"));
-    CHECK_FALSE(model_is_phi("C:\\phi-cache\\LFM2.5-350M-Q4_K_M.gguf"));
+    CHECK(model_is_llama("/models/some-dir/Llama-3.2-3B-Instruct-Q3_K_S.gguf"));
+    CHECK_FALSE(model_is_phi("C:\\phi-cache\\VisionPsy2-490M-Q4_K_M.gguf"));
     CHECK(model_is_phi("C:\\models\\Phi-3.5-mini-instruct-Q3_K_S.gguf"));
-    CHECK_FALSE(model_is_gemma("/srv/gemma-store/lfm25-350m.gguf"));
-    CHECK_FALSE(model_is_smollm3("models/smollm3-cache/lfm25-350m.gguf"));
-    CHECK(chat_format_for("models/smollm3-cache/lfm25-350m.gguf").kind == ChatFormatKind::ChatML);
-    CHECK_FALSE(model_is_granite("/srv/granite-store/lfm25-350m.gguf"));
+    CHECK_FALSE(model_is_gemma("/srv/gemma-store/some-model.gguf"));
+    CHECK_FALSE(model_is_smollm3("models/smollm3-cache/some-model.gguf"));
+    CHECK(chat_format_for("models/smollm3-cache/some-model.gguf").kind == ChatFormatKind::ChatML);
+    CHECK_FALSE(model_is_granite("/srv/granite-store/some-model.gguf"));
     CHECK(model_is_granite("/srv/cache/granite-4.0-h-tiny-Q3_K_S.gguf"));
-    CHECK(chat_format_for("models/olmoe-cache/lfm25-350m.gguf").kind == ChatFormatKind::ChatML);
+    CHECK(chat_format_for("models/olmoe-cache/some-model.gguf").kind == ChatFormatKind::ChatML);
     CHECK(chat_format_for("models/OLMoE-1B-7B-0125-Instruct-Q3_K_S.gguf").kind ==
           ChatFormatKind::Olmoe);
 }
 
 TEST_CASE("chat format selection") {
-    CHECK(chat_format_for("smollm2-360m-cpu-int4").kind == ChatFormatKind::ChatML);
-    CHECK(chat_format_for("lfm25-350m").kind == ChatFormatKind::ChatML);
-    CHECK(chat_format_for("qwen25-coder-1.5b").kind == ChatFormatKind::ChatML);
-    CHECK(chat_format_for("lfm25-1.2b-instruct").kind == ChatFormatKind::ChatML);
-    CHECK(chat_format_for("lfm2-2.6b").kind == ChatFormatKind::ChatML);
+    CHECK(chat_format_for("visionpsy2-490m").kind == ChatFormatKind::ChatML);
+    CHECK(chat_format_for("some-other-model").kind == ChatFormatKind::ChatML);
     CHECK(chat_format_for("gemma3-270m").kind == ChatFormatKind::Gemma);
     CHECK(chat_format_for("gemma3-1b").kind == ChatFormatKind::Gemma);
     CHECK(chat_format_for("llama32-3b").kind == ChatFormatKind::Llama3);
@@ -291,7 +239,7 @@ TEST_CASE("chat format selection") {
     CHECK(qwen.kind == ChatFormatKind::ChatML);
     CHECK_FALSE(qwen.gen_suffix.empty()); // Qwen no-think prefill
 
-    CHECK(chat_format_for("smollm2-360m-cpu-int4").gen_suffix.empty());
+    CHECK_FALSE(chat_format_for("visionpsy2-490m").gen_suffix.empty());
     CHECK(chat_format_for("llama32-3b").gen_suffix.empty());
     CHECK(chat_format_for("phi35-mini").gen_suffix.empty());
     CHECK(chat_format_for("granite40-h-tiny").gen_suffix.empty());
@@ -322,8 +270,8 @@ TEST_CASE("minicpm5 needs both renderer halves, and nothing else gets them") {
 
     // No other catalogue id acquires a template BOS — Gemma and Llama-3 GGUF add
     // it in the tokenizer, so emitting it here would double it.
-    for (const char* id : {"smollm2-360m-cpu-int4", "lfm25-350m", "qwen35-0.8b", "gemma3-270m",
-                           "llama32-3b", "phi35-mini", "qwen25-coder-1.5b", "granite40-h-tiny"}) {
+    for (const char* id : {"visionpsy2-490m", "qwen35-0.8b", "gemma3-270m", "llama32-3b",
+                           "phi35-mini", "granite40-h-tiny"}) {
         CHECK(chat_format_for(id).bos.empty());
     }
     CHECK_FALSE(model_is_minicpm5("minicpm3-4b")); // MiniCPM3 is a different family
@@ -344,7 +292,7 @@ TEST_CASE("model_is_thinking is the one reasoning decision plain chat applies (#
         CHECK_FALSE(f.strip_thinking_content);
     }
     for (const char* id : {"qwen3-4b-thinking", "Qwen3-4B-Thinking-2507-Q4_K_M.gguf",
-                           "minicpm5-1b-thinking", "lfm25-1.2b-thinking", "lfm25-8b-a1b"}) {
+                           "minicpm5-1b-thinking", "model-x-thinking"}) {
         CAPTURE(id);
         CHECK(model_is_thinking(id));
         const ChatFormat f = chat_format_for(id);
@@ -359,7 +307,7 @@ TEST_CASE("model_is_thinking is the one reasoning decision plain chat applies (#
 }
 
 TEST_CASE("chat format stop sequences") {
-    CHECK(chat_format_for("smollm2-360m-cpu-int4").stop_sequences ==
+    CHECK(chat_format_for("visionpsy2-490m").stop_sequences ==
           std::vector<std::string>{"<|im_end|>"});
     CHECK(chat_format_for("gemma3-270m").stop_sequences ==
           std::vector<std::string>{"<end_of_turn>"});
@@ -370,7 +318,7 @@ TEST_CASE("chat format stop sequences") {
 }
 
 TEST_CASE("chatml render is byte-exact with the legacy hand-built prompt") {
-    const ChatFormat f = chat_format_for("smollm2-360m-cpu-int4");
+    const ChatFormat f = chat_format_for("some-model");
     const std::string sys = "You are helpful.";
     const std::vector<ChatTurn> hist = {{"hi", "hello there"}};
     const std::string final_user = "how are you?";
@@ -459,7 +407,7 @@ TEST_CASE("gemma 3 keeps its template when gemma 4 is selected by id") {
 }
 
 TEST_CASE("render_delta for chatml, gemma, llama3, phi3 and prev_ended_with_stop") {
-    const ChatFormat cm = chat_format_for("smollm2-360m-cpu-int4");
+    const ChatFormat cm = chat_format_for("some-model");
     CHECK(cm.render_delta("q", /*stop=*/true) ==
           "\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n");
     CHECK(cm.render_delta("q", /*stop=*/false) ==
@@ -555,7 +503,7 @@ static void check_kv_reuse_invariant(const ChatFormat& f) {
 }
 
 TEST_CASE("kv-reuse invariant holds for chatml, gemma, llama3, phi3, and granite") {
-    check_kv_reuse_invariant(chat_format_for("smollm2-360m-cpu-int4"));
+    check_kv_reuse_invariant(chat_format_for("some-model"));
     check_kv_reuse_invariant(chat_format_for("gemma3-270m"));
     check_kv_reuse_invariant(chat_format_for("gemma4-e2b"));
     check_kv_reuse_invariant(chat_format_for("llama32-3b"));
@@ -569,7 +517,7 @@ TEST_CASE("render_system_prefix is the exact head of render_prompt (#169)") {
     // DedicatedTurn formats: the prefix must be byte-identical to what
     // render_prompt emits before the first user turn — a context shift pins
     // exactly its token count.
-    for (const char* id : {"smollm2-360m-cpu-int4", "llama32-3b", "phi35-mini", "gemma4-e2b",
+    for (const char* id : {"visionpsy2-490m", "llama32-3b", "phi35-mini", "gemma4-e2b",
                            "granite40-h-tiny", "olmoe-1b-7b", "smollm3-3b"}) {
         const ChatFormat f = chat_format_for(id);
         const std::string prefix = f.render_system_prefix(sys);
@@ -685,16 +633,15 @@ TEST_CASE("smollm3 detection and existing chat formats") {
         CHECK(model_is_smollm3(id));
         CHECK(chat_format_for(id).kind == ChatFormatKind::SmolLM3);
     }
-    CHECK_FALSE(model_is_smollm3("smollm2"));
-    CHECK_FALSE(model_is_smollm3("smollm2-360m-cpu-int4"));
-    const ChatFormat old = chat_format_for("smollm2-360m-cpu-int4");
-    CHECK(old.kind == ChatFormatKind::ChatML);
-    CHECK(old.gen_suffix.empty());
-    CHECK_FALSE(old.strip_thinking_content);
+    CHECK_FALSE(model_is_smollm3("smol-lm2"));
+    CHECK_FALSE(model_is_smollm3("some-model"));
+    const ChatFormat plain = chat_format_for("some-model");
+    CHECK(plain.kind == ChatFormatKind::ChatML);
+    CHECK(plain.gen_suffix.empty());
+    CHECK_FALSE(plain.strip_thinking_content);
     CHECK(chat_format_for("llama32-3b").kind == ChatFormatKind::Llama3);
     CHECK(chat_format_for("phi35-mini").kind == ChatFormatKind::Phi3);
     CHECK(chat_format_for("granite40-h-tiny").kind == ChatFormatKind::Granite);
-    CHECK(chat_format_for("qwen25-coder-1.5b").kind == ChatFormatKind::ChatML);
 }
 
 TEST_CASE("smolvlm detection and chat template") {
@@ -703,7 +650,7 @@ TEST_CASE("smolvlm detection and chat template") {
         CHECK(model_is_smolvlm(id));
         CHECK(chat_format_for(id).kind == ChatFormatKind::SmolVLM);
     }
-    CHECK_FALSE(model_is_smolvlm("smollm2-360m-cpu-int4"));
+    CHECK_FALSE(model_is_smolvlm("visionpsy2-490m"));
     CHECK_FALSE(model_is_smolvlm("SmolLM3-3B-Q4_K_M.gguf"));
     // Golden follows the GGUF's own Jinja template: BOS, no system turn, the
     // user label gets a space only for text-first content, and generation
@@ -733,7 +680,7 @@ TEST_CASE("olmoe detection and chat template") {
         CHECK(model_is_olmoe(id));
     }
     for (const char* id :
-         {"olmo-2-1124-7b", "olmo2", "olmo", "lfm25-350m", "models/olmoe-cache/lfm25-350m.gguf"}) {
+         {"olmo-2-1124-7b", "olmo2", "olmo", "some-model", "models/olmoe-cache/some-model.gguf"}) {
         CHECK_FALSE(model_is_olmoe(id));
     }
     const ChatFormat f = chat_format_for("OLMoE-1B-7B-0125-Instruct-Q3_K_S.gguf");

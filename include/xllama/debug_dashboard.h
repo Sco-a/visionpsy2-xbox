@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace xllama {
@@ -63,7 +64,6 @@ struct DebugDashboardInputs {
     std::string resident_model_id;
     std::optional<int> n_ctx;
     std::optional<int> n_gpu_layers;
-    std::optional<std::string> lora_path;
     bool preloading = false;
 
     bool lan_status_available = false;
@@ -78,7 +78,6 @@ struct DebugDashboardInputs {
     std::optional<int> live_tokens;
 
     bool gui_generating = false;
-    bool gui_diffusing = false;
 
     // No queue exists on current main; leave unset so the snapshot says so.
     std::optional<uint64_t> queue_depth;
@@ -89,7 +88,6 @@ struct DebugDashboardSnapshot {
     DebugMetric<bool> session_loaded;
     DebugMetric<int> n_ctx;
     DebugMetric<int> n_gpu_layers;
-    DebugMetric<std::string> lora_path;
     DebugMetric<bool> preloading;
 
     DebugMetric<DebugLanState> lan_state;
@@ -133,7 +131,7 @@ inline DebugAdmissionState admission_state(const DebugDashboardInputs& in) {
     if (in.preloading)
         return DebugAdmissionState::Preloading;
     const bool api_busy = in.activity_available && in.activity.in_flight.has_value();
-    if (api_busy || in.gui_generating || in.gui_diffusing)
+    if (api_busy || in.gui_generating)
         return DebugAdmissionState::Busy;
     return DebugAdmissionState::Idle;
 }
@@ -179,7 +177,6 @@ inline DebugDashboardSnapshot compose_debug_dashboard(const DebugDashboardInputs
                 s.n_ctx = {true, *in.n_ctx};
             if (in.n_gpu_layers)
                 s.n_gpu_layers = {true, *in.n_gpu_layers};
-            s.lora_path = {true, in.lora_path.value_or(std::string{})};
         } else {
             s.resident_model = {true, std::string{}};
         }
@@ -277,7 +274,6 @@ inline std::string format_debug_dashboard(const DebugDashboardSnapshot& s) {
     out << "  loaded: " << format_debug_bool(s.session_loaded) << "\n";
     out << "  n_ctx: " << format_debug_count(s.n_ctx) << "\n";
     out << "  n_gpu_layers: " << format_debug_count(s.n_gpu_layers) << "\n";
-    out << "  lora: " << format_debug_text(s.lora_path, "none") << "\n";
     out << "  preloading: " << format_debug_bool(s.preloading) << "\n";
     out << "LAN\n";
     out << "  state: "

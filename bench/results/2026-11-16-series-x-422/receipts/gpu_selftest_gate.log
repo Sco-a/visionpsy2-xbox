@@ -1,3 +1,0 @@
-Usage: ./scripts/validate-console.sh <routing|settings|gguf|longchat|kvsnap|coderpaste|thinkcut|thinkdone|genroom|taesd|store|all|cleanup>
-  cleanup — retry verified removal of chats listed in XLLAMA_CHAT_JOURNAL
-            (the retained chat-cleanup.pending from a failed gate)

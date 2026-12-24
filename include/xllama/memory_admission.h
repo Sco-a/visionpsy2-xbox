@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <type_traits>
 
 namespace xllama {
 
@@ -66,8 +67,8 @@ inline bool is_memory_refusal(const std::string& error) {
 
 // Headroom for allocations the dry run does not see (tokenizer, sampler,
 // decode scratch, allocator overhead). On the Series S the estimate alone
-// already covered the working-set growth of five catalogue loads, GPU and
-// lfm25-8b-a1b included (bench/results/2026-11-25-context-architecture).
+// already covered the working-set growth of the catalogue loads measured on
+// device.
 // Every load logs the estimate and the working set in use beside the
 // "ws after model load / after context" lines, so this can be re-measured.
 inline constexpr std::size_t kSessionMemoryMarginMb = 192;

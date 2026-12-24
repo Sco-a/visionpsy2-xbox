@@ -81,7 +81,7 @@ jobs:
           (
             pip3 install --user 'clang-format==22.1.5'
             echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
-            pip3 install 'numpy==2.3.5' 'pyyaml==6.0.2' 'httpx2==2.18.1' 'openai==3.66.0'
+            pip3 install 'numpy==2.3.5' 'httpx2==2.18.1' 'openai==3.66.0'
           ) > /tmp/pip-install.log 2>&1 & pip_pid=$!
           # Pinned for the same reason as clang-format: prettier changes
           # Markdown output between minors, and an unpinned formatter turns an
@@ -146,21 +146,16 @@ jobs:
             local name="$1"; shift
             python3 -m unittest "$@" > "/tmp/test-${name}.log" 2>&1
           }
-          # P5 owns the pithos files; C7 only wires them into CI.
           run_group parity \
             tests/test_cpu_smoke.py tests/test_compare_logits.py \
-            tests/test_verify_moe_parity.py tests/test_compare_tensors.py \
-            tests/test_control_parity.py tests/test_check_matmul_reference.py \
-            tests/test_paired_bench_summary.py tests/test_make_moe_fixture.py \
-            tests/test_adr0010_maincoder_declaration.py & g_parity=$!
+            tests/test_compare_tensors.py tests/test_control_parity.py \
+            tests/test_check_matmul_reference.py tests/test_paired_bench_summary.py & g_parity=$!
           run_group research \
-            tests/test_benchmark_sidecar.py tests/test_research_package.py \
-            tests/test_xab_contract.py tests/test_release_metadata.py \
-            tests/test_release_bundle.py tests/test_make_shape_gguf.py \
-            tests/test_bench_run_status.py tests/test_wdp_curl_auth.py \
-            tests/test_package_identity.py tests/test_validate_benchmark.py \
-            tests/test_console_run_log.py tests/test_console_temp_chats.py \
-            tests/test_console_settings_restore.py tests/test_console_taesd_result.py \
+            tests/test_benchmark_sidecar.py tests/test_xab_contract.py \
+            tests/test_make_shape_gguf.py tests/test_bench_run_status.py \
+            tests/test_wdp_curl_auth.py tests/test_package_identity.py \
+            tests/test_validate_benchmark.py tests/test_console_run_log.py \
+            tests/test_console_temp_chats.py tests/test_console_settings_restore.py \
             tests/test_api_framing_status.py tests/test_measure_api_ttfb.py \
             tests/test_catalog_licenses.py tests/test_package_notices.py \
             tests/test_redact_recorded_path.py tests/test_phase16_coding.py \
@@ -168,7 +163,6 @@ jobs:
             tests/test_eval_standard_generative.py \
             tests/test_benchmark_summary_standard.py tests/test_models_tsv.py & g_research=$!
           run_group apps \
-            tests/pithos_state.py tests/pithos_bench.py tests/pithos_parity.py \
             tests/sdk_chat_journey.py tests/test_d3d12_layer_log.py \
             tests/test_d3d12_selftest.py \
             tests/test_distributed_inference_model.py \
@@ -193,9 +187,6 @@ jobs:
       - name: Verify generated benchmark summaries
         run: python3 scripts/generate-benchmark-summary.py --check
 
-      - name: Verify research package provenance
-        run: python3 scripts/build-research-package.py --check
-
       - name: Validate benchmark CSV schemas
         run: |
           shopt -s nullglob globstar
@@ -217,7 +208,7 @@ jobs:
           restore-keys: |
             ccache-linux-${{ runner.os }}-
 
-      - name: Verify tooling, metadata, provenance and coherence
+      - name: Verify tooling, benchmark sidecars and coherence
         run: |
           shopt -s nullglob
           for file in bench/results/*.sidecar.json; do
@@ -227,14 +218,10 @@ jobs:
             scripts/sign-model-manifest.py scripts/validate-benchmark.py \
             scripts/validate-benchmark-sidecar.py scripts/write-benchmark-sidecar.py \
             scripts/benchmark_sidecar.py \
-            scripts/build-research-package.py scripts/build-release-bundle.py \
-            scripts/check-release-metadata.py scripts/release-research.py \
-            scripts/sync-release-metadata.py scripts/zenodo-deposit.py \
             scripts/bench_run_status.py scripts/redact_recorded_path.py \
-            scripts/console_taesd_result.py scripts/parse_d3d12_layer_log.py \
+            scripts/parse_d3d12_layer_log.py \
             scripts/eval-host-standard.py scripts/eval-standard-generative.py scripts/eval_datasets.py
           bash -n scripts/run-xab.sh
-          python3 scripts/check-release-metadata.py
           python3 scripts/check-uwp-sources.py
           python3 scripts/check-coherence.py
 

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("selftest", ROOT / "scripts/verify-d3d12-selftest.py")
 gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
-RECEIPTS = ROOT / "bench/results/2026-11-24-v181-series-s-release/receipts"
+RECEIPTS = ROOT / "tests/fixtures/selftest"
 BIAS_LOG = "[xllama] d3d12be: bias ADD cold_scratch=1\n[xllama] d3d12be: add_f32 n=129 ok=1 err=-\n"
 ROPE_LOG = "[xllama] d3d12be: rope cold_scratch=1\n"
 
@@ -47,11 +47,11 @@ class SelftestGate(unittest.TestCase):
                 with self.subTest(profile=profile, deleted=row), self.assertRaisesRegex(ValueError, "missing cases"):
                     verify(rows[:i] + rows[i+1:], **args)
 
-    def test_ministral_extra_cases_are_accepted_but_optional(self):
+    def test_extra_q4k_cases_are_accepted_but_optional(self):
         rows = receipt("off")
         template = next(r for r in rows if r["type"] == "q4_k")
         extras = []
-        for typ, n, k, ncols in sorted(gate.MINISTRAL):
+        for typ, n, k, ncols in sorted(gate.Q4K_EXTRA):
             extras.append(dict(template, type=typ, n=str(n), k=str(k), ncols=str(ncols),
                                rel_err="1e-7", gpu_ms="0.15",
                                packed_gbs="150" if ncols == 1 else "1.35",
@@ -136,7 +136,7 @@ class SelftestGate(unittest.TestCase):
     def test_bcast_and_upscale_rows_are_accepted(self):
         rows = receipt("off")
         template = next(r for r in rows if r["type"] == "q4_0")
-        for typ, n, k, ncols in sorted(gate.EXTRA - gate.MINISTRAL):
+        for typ, n, k, ncols in sorted(gate.EXTRA - gate.Q4K_EXTRA):
             extra = dict(template, type=typ, n=str(n), k=str(k), ncols=str(ncols),
                          rel_err="0", packed_gbs="0", ok="1", d3d12_ran="1", error="-")
             self.assertEqual(verify(rows + [extra]), len(rows) + 1)

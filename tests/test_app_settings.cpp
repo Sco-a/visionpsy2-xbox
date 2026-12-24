@@ -21,11 +21,9 @@ TEST_CASE("app settings: a file written by the previous serializer reads back th
     // Byte-for-byte the shape SaveSettings produced before this model existed.
     const std::string legacy = "{\n"
                                "  \"system_prompt\": \"Be brief.\\nAnswer in \\\"English\\\".\",\n"
-                               "  \"model\": \"lfm25-350m\",\n"
+                               "  \"model\": \"legacy-model\",\n"
                                "  \"kv_reuse\": false,\n"
                                "  \"debug_dashboard\": true,\n"
-                               "  \"routing\": 2,\n"
-                               "  \"gpu_model\": \"smollm2-360m-dml-fp16-v2\",\n"
                                "  \"sampling\": {\n"
                                "    \"temperature\": 0.70,\n"
                                "    \"top_p\": 0.95,\n"
@@ -39,10 +37,9 @@ TEST_CASE("app settings: a file written by the previous serializer reads back th
     CHECK(r.rejected.empty());
     const AppSettings& s = r.settings;
     CHECK(s.system_prompt == "Be brief.\nAnswer in \"English\".");
-    CHECK(s.model == "lfm25-350m");
+    CHECK(s.model == "legacy-model");
     CHECK_FALSE(s.kv_reuse);
     CHECK(s.debug_dashboard);
-    CHECK(s.routing == 2);
     // Values other than the old writer's defaults were the user's choice.
     CHECK(*s.sampling.temperature == doctest::Approx(0.70f));
     CHECK(*s.sampling.top_p == doctest::Approx(0.95f));
@@ -89,11 +86,9 @@ TEST_CASE("app settings: the writer stores only the user's sampling values") {
 TEST_CASE("app settings: round trip keeps every field, floats included") {
     AppSettings s;
     s.system_prompt = "Prompt with \"quotes\", a \\ backslash, a tab\t, and unicode: café 漢字 🚀";
-    s.model = "qwen25-coder-1.5b";
+    s.model = "visionpsy2-490m";
     s.kv_reuse = false;
     s.debug_dashboard = true;
-    s.routing = 1;
-    s.gpu_model = "other-gpu-model";
     s.sampling.temperature = 0.925f; // the old %.2f writer saved this as 0.93
     s.sampling.top_p = 0.333f;
     s.sampling.top_k = 7;
@@ -119,7 +114,8 @@ TEST_CASE("app settings: missing keys keep the defaults") {
 }
 
 TEST_CASE("app settings: malformed JSON gives the defaults and an error, never throws") {
-    for (const char* bad : {"", "not json", "{\"routing\": 2,", "[1,2,3]", "\"text\"", "null"}) {
+    for (const char* bad :
+         {"", "not json", "{\"kv_reuse\": true,", "[1,2,3]", "\"text\"", "null"}) {
         const auto r = parse_app_settings(bad);
         CHECK_FALSE(r.error.empty());
         CHECK(r.settings == AppSettings{});
@@ -128,7 +124,6 @@ TEST_CASE("app settings: malformed JSON gives the defaults and an error, never t
 
 TEST_CASE("app settings: a wrong type or out-of-range value rejects only that field") {
     const auto r = parse_app_settings(R"({
-        "routing": 7,
         "kv_reuse": "yes",
         "model": 42,
         "system_prompt": "kept",
@@ -137,7 +132,6 @@ TEST_CASE("app settings: a wrong type or out-of-range value rejects only that fi
     })");
     CHECK(r.error.empty());
     const AppSettings d;
-    CHECK(r.settings.routing == d.routing);
     CHECK(r.settings.kv_reuse == d.kv_reuse);
     CHECK(r.settings.model == d.model);
     CHECK(r.settings.system_prompt == "kept");
@@ -146,8 +140,8 @@ TEST_CASE("app settings: a wrong type or out-of-range value rejects only that fi
     CHECK_FALSE(r.settings.sampling.top_k);
     CHECK(r.settings.n_predict == d.n_predict);
     CHECK_FALSE(r.settings.sampling.repetition_penalty);
-    for (const char* key : {"routing", "kv_reuse", "model", "sampling.temperature",
-                            "sampling.top_k", "sampling.n_predict", "sampling.repetition_penalty"})
+    for (const char* key : {"kv_reuse", "model", "sampling.temperature", "sampling.top_k",
+                            "sampling.n_predict", "sampling.repetition_penalty"})
         CHECK_MESSAGE(rejected(r, key), key);
     CHECK_FALSE(rejected(r, "sampling.top_p"));
 }
@@ -163,20 +157,20 @@ TEST_CASE("app settings: unknown keys are ignored at any depth") {
     // The old token scanner stopped at the first space of an unknown value and
     // then read fragments of it as keys.
     const auto r = parse_app_settings(R"({
-        "future_note": "a value with spaces, commas, and \"routing\": 1 inside",
-        "future_obj": {"routing": 1, "nested": [1, {"top_k": 3}]},
-        "routing": 2
+        "future_note": "a value with spaces, commas, and \"mode\": 1 inside",
+        "future_obj": {"mode": 1, "nested": [1, {"top_k": 3}]},
+        "kv_reuse": false
     })");
     CHECK(r.error.empty());
     CHECK(r.rejected.empty());
-    CHECK(r.settings.routing == 2);
+    CHECK_FALSE(r.settings.kv_reuse);
     CHECK_FALSE(r.settings.sampling.top_k);
 }
 
 TEST_CASE("app settings: integral floats and fractional ints") {
-    const auto r = parse_app_settings(R"({"routing": 1.0, "sampling": {"temperature": 1,
+    const auto r = parse_app_settings(R"({"n_predict": 512.0, "sampling": {"temperature": 1,
                                           "top_k": 40.5}})");
-    CHECK(r.settings.routing == 1); // a whole number written as 1.0 is accepted
+    CHECK(r.settings.n_predict == 512); // a whole number written as 512.0 is accepted
     CHECK(*r.settings.sampling.temperature == doctest::Approx(1.0f));
     CHECK_FALSE(r.settings.sampling.top_k); // 40.5 is not an integer
     CHECK(rejected(r, "sampling.top_k"));

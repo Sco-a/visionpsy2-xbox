@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Record hung/timeout bench runs and decide whether a campaign may exit 0.
 
-The 2026-10-11 LFM2-2.6B re-measure timed out on run 4; bench-xbox-ort.sh
+The 2026-10-11 re-measure timed out on run 4; bench-xbox-ort.sh
 skipped it and exited 0 after writing 2 of 3 measurement rows. This module is
 the one place the harness formats a failed row and decides campaign success,
 so a missing or hung run cannot look like a clean OK.

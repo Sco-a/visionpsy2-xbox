@@ -100,7 +100,7 @@ Host-only regression tests (no console or credentials):
 
 ```bash
 python3 -m unittest tests/test_console_run_log.py tests/test_console_temp_chats.py \
-  tests/test_console_settings_restore.py tests/test_console_taesd_result.py
+  tests/test_console_settings_restore.py
 ```
 
 ## Official automated suite
@@ -112,23 +112,21 @@ python3 -m unittest tests/test_console_run_log.py tests/test_console_temp_chats.
 The suite drives the live UI through autopilot and fails unless all current
 hardware gates pass:
 
-- **routing** — auto A/B with the parity-validated `-v2` DML asset: the long
-  (>1550 tok) turn routes to GPU, short turns to CPU (#91 lifted for that asset);
-- **settings** — the `set_routing` / `set_sampling` / `set_kv_reuse` /
-  `set_taesd` / `set_system_prompt` autopilot ops are dispatched and every
-  resulting value is asserted against the persisted `settings.json`. The
-  baseline is seeded with the opposite of each target, so an op that silently
-  does nothing fails rather than inheriting a value that already matched (needs
-  `smollm2-360m-cpu-int4` in LocalState; `set_taesd` / `set_system_prompt` need
-  an app build >= 1.4.0.632, the rest >= 1.4.0.606). Its test values do not
+- **settings** — the `set_sampling` / `set_kv_reuse` / `set_system_prompt`
+  autopilot ops are dispatched and every resulting value is asserted against the
+  persisted `settings.json`. The baseline is seeded with the opposite of each
+  target, so an op that silently does nothing fails rather than inheriting a
+  value that already matched (needs `visionpsy2-490m` in LocalState; seed it
+  with `./scripts/provision-models.sh visionpsy2-490m`). Its test values do not
   outlive the run: see [The console is left as found](#the-console-is-left-as-found);
-- **GGUF chat** — the default LFM model loads through llama.cpp and generates,
-  **and the conversation is read back from `chats/index.json` with a non-empty
-  title**. That second half was added after the gate passed for months over a
-  real defect: `NewChat()` assigns the id, so the branch that also derived the
-  title could never run, and every saved conversation had `"title":""` (14 of 14
-  on the console). The turn generated correctly and the log said so — what was
-  wrong was the record on disk, which no gate had ever looked at;
+- **GGUF chat** — the default model (visionpsy2-490m) loads through llama.cpp
+  and generates, **and the conversation is read back from `chats/index.json`
+  with a non-empty title**. That second half was added after the gate passed for
+  months over a real defect: `NewChat()` assigns the id, so the branch that also
+  derived the title could never run, and every saved conversation had
+  `"title":""` (14 of 14 on the console). The turn generated correctly and the
+  log said so — what was wrong was the record on disk, which no gate had ever
+  looked at;
 - **longchat** (#169) — a chat whose history exceeds the trimmer ceiling is
   injected, then run with KV reuse. Trimmed rounds must stay in the reuse regime
   (prefill = the delta, not the ~1800 tokens of the whole history), and when the
@@ -146,29 +144,10 @@ hardware gates pass:
   fails this one. Seed replies are one-token greedy replies to keep the saved
   prefix append-only. This measures the supported optimization, not hybrid tail
   rewind: completed/re-rendered replies can diverge inside the saved tail, where
-  LFM must safely full-prefill. `validate-kv-fallback.py` forces that divergence
-  and compares its output and token count with a cold session. The injected history is deliberately kept **under** the trimmer
-  budget, so a trim cannot muddy the signal with #169's shift;
-- **coderpaste** (#193) — a long paste on a coding session (`n_ctx` 4096), in two
-  regimes and two runs, on `qwen25-coder-0.5b`. **A**: past the 2048 logical
-  batch but inside `n_ctx` → the prefill must chunk and answer normally.
-  **B**: past `n_ctx` → the app must refuse with `prompt too long` and stay
-  alive. What this pins is an abort, not an error: `llama_decode` asserts
-  `n_tokens <= n_batch` with `GGML_ABORT` in Release too, so the old failure
-  killed the process. A dead app never writes `autopilot-done.txt`, so the
-  missing marker is itself the assertion;
-- **thinkdone** (#223) — a short prompt on `lfm25-1.2b-thinking` at **n_predict
-  1024** (catalogue default) completes with a non-empty answer after strip —
-  the happy path that `thinkcut` deliberately does not cover.
-- **thinkcut** (#193) — a thinking model (`lfm25-1.2b-thinking`) that spends its
-  whole budget reasoning postprocesses to an empty answer, and the turn used to
-  vanish: nothing saved, the streamed chain of thought orphaned on screen, status
-  `Done`. The gate asserts both halves — `postprocess left no answer` in the log,
-  **and** the conversation on disk still ending in an assistant turn carrying the
-  explicit `reasoning only` stand-in. If the reasoning block is never truncated
-  the gate fails on purpose: either `n_predict` is too generous or the model
-  emits no `<think>` at all, which would make the whole strip a no-op. Investigate
-  it; do not relax it;
+  a hybrid model must safely full-prefill. `validate-kv-fallback.py` forces that
+  divergence and compares its output and token count with a cold session. The
+  injected history is deliberately kept **under** the trimmer budget, so a trim
+  cannot muddy the signal with #169's shift;
 - **genroom** (#193) — a full context must still leave room for the whole reply.
   The trimmer ceiling used to reserve a flat 250 tokens while the UI default
   `n_predict` is 512, and the generation loop clamps `n_predict` to what the
@@ -179,27 +158,10 @@ n_ctx` — rather than the answer's length, which keeps the verdict independent
   vacuous pass: the `prompt budget:` line must be present (or the exact fit never
   ran) and something must actually have been dropped (or the payload never filled
   the context);
-- **TAESD** — image generation completes through DirectML with the fast VAE.
-  This gate swaps `vae_decoder/model.onnx` from a local cache rather than
-  flipping the in-app toggle: the toggle makes the console download the asset
-  from the models-v1 release, which would make the gate slower and dependent on
-  console-side network. The toggle's own writer is covered by the `settings`
-  gate instead. `wait_idle` (default 120 s, `XLLAMA_TAESD_READY_TIMEOUT_S`,
-  250 ms poll, three consecutive idle reads of the UI/preload atomics) parks
-  until session preload is done, so `generate_image` is not rejected busy at
-  launch. A `diffuse-result.csv` row must identify the taesd job
-  (`sd-turbo-fp16`, steps 1, seed 42) and contain a finite nonnegative VAE
-  duration. Its `date` must be at or after the recorded UTC start, or a valid
-  pre-run snapshot must exist and the file must have changed; a stale last
-  row is a FAIL, never an `ok` number. `ok` is printed only
-  when the autopilot marker is `ok`. `max_sampled_private_ws_mb` is the max of
-  PrivateWorkingSet sampled every `XLLAMA_TAESD_WS_SAMPLE_S` seconds (default
-  5), matched by package family from the installed PFN (or
-  `XLLAMA_PACKAGE_FAMILY`); it is not a peak;
 - **API** — separate LAN gate (`scripts/validate-api.sh`):
-  `spike|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|prefs|compat|all` (chat, context budget,
-  client-side tool proposals per [ADR 0004](adr/0004-tool-proposals.md),
-  embeddings, pull, #118 preference probe). `admission` waits
+  `spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all`
+  (chat, context budget, client-side tool proposals per
+  [ADR 0004](adr/0004-tool-proposals.md), embeddings, pull). `admission` waits
   for the first SSE data chunk of a long streamed reply, then requires 503 on
   a concurrent chat. `disconnect` measures cancellation of a closed stream and
   `compat` checks the native Ollama routes; `all` runs neither. Not wired into
@@ -207,7 +169,7 @@ n_ctx` — rather than the answer's length, which keeps the verdict independent
 
 ### The console is left as found
 
-The gates seed `settings.json` (`routing`, `settings`) and their `set_model`,
+The gates seed `settings.json` (`settings`) and their `set_model`,
 `set_sampling` and other `set_*` autopilot ops save test values, and every
 gate ends with `quit`. So for any gate or `all`, `validate-console.sh` first
 records whether xllama is running, then stops it and saves the user's
@@ -244,14 +206,9 @@ and the first console run of this feature corrected the original claim:
   frames can land after the app is gone — observed, both showing Dev Home. **A
   Dev Home frame is not a UI fault**; for this class the log is the evidence.
 
-Frames are taken at every poll, except during `taesd` — the one gate that
-asserts a duration (VAE decode under 1000 ms), and a screenshot is GPU work on
-the same SoC. That is a list, not a sampling rate, because sampling less often
-everywhere would only make the collision rarer while halving the evidence for
-the nine gates that time nothing. `taesd` still gets its end-of-run frame, and
-loses nothing it needed: its image-generation failure takes the autopilot
-`error:` path where that frame is the right one, and its `vae_ms` failure is a
-number already in the log that no screenshot improves.
+Frames are taken at every poll. That is a list, not a sampling rate, because
+sampling less often everywhere would only make the collision rarer while
+halving the evidence for the gates that time nothing.
 
 `XLLAMA_GATE_SHOTS=0` disables capture entirely; `XLLAMA_GATE_SHOTS_DIR` chooses
 where the frames land.
@@ -259,17 +216,12 @@ where the frames land.
 Run an individual gate while debugging:
 
 ```bash
-./scripts/validate-console.sh routing
 ./scripts/validate-console.sh settings
 ./scripts/validate-console.sh gguf
 ./scripts/validate-console.sh longchat
 ./scripts/validate-console.sh kvsnap
-./scripts/validate-console.sh coderpaste
-./scripts/validate-console.sh thinkcut
-./scripts/validate-console.sh thinkdone
 ./scripts/validate-console.sh genroom
-./scripts/validate-console.sh taesd
-./scripts/validate-api.sh all          # spike + discovery + chat + stream + admission + embed + budget + tools + framing + prefs + pull
+./scripts/validate-api.sh all          # spike + health + auth + backend + discovery + chat + stream + admission + embed + budget + tools + framing + pull + compat
 ./scripts/validate-api.sh disconnect   # closed stream releases the session (not in all)
 ./scripts/validate-api.sh compat       # native Ollama routes, num_ctx, keep_alive (not in all)
 ```
@@ -308,13 +260,14 @@ Procedure and restore: `docs/release-readiness.md` §10.
 ./scripts/validate-console.sh store
 ```
 
-Asserts (1) first-run catalogue download of `lfm25-350m` or an already-provisioned
-line after `install-latest-build.sh --store`, (2) GGUF chat saved with a title,
-(3) `set_api` is rejected with `LAN API not available in Store SKU`.
+Asserts (1) first-run catalogue download of `visionpsy2-490m` or an
+already-provisioned line after `install-latest-build.sh --store`, (2) GGUF chat
+saved with a title, (3) `set_api` is rejected with `LAN API not available in
+Store SKU`.
 
 ## Benchmark evidence
 
-Use `bench-xbox-ort.sh (upstream)` and the fixed prompts described in
+Use `scripts/bench-xbox-gguf.sh` and the fixed prompts described in
 [`bench/README.md`](../bench/README.md). A comparison row must come from one
 atomic CSV record; never combine the best prefill, decode and RAM values from
 different runs.
@@ -323,13 +276,12 @@ different runs.
 `models\<name>\genai_config.json` on the device and restores it on exit, but a
 crashed or pre-restore-era sweep can leave the swap in place (observed twice: a
 t8 residue, and a t4 residue found 2026-07-25). The shipped
-`smollm2-360m-cpu-int4` asset sets `intra_op_num_threads` to 6 since
-2026-07-25 ([benchmarks.md](benchmarks.md)); any other value, or a missing key,
-is drift. Before any measurement session:
+`visionpsy2-490m` asset sets `intra_op_num_threads` to 6; any other value, or a
+missing key, is drift. Before any measurement session:
 
 ```bash
 ./scripts/deploy.sh fetch-file "$(./scripts/deploy.sh pfn)" genai_config.json \
-    /tmp/cfg.json 'models\smollm2-360m-cpu-int4'
+    /tmp/cfg.json 'models\visionpsy2-490m'
 grep -q '"intra_op_num_threads": 6' /tmp/cfg.json || echo "DRIFT: restore the pristine config first"
 ```
 
@@ -347,74 +299,6 @@ python3 scripts/generate-benchmark-summary.py --check
 Record raw CSV/JSONL output under `bench/results/`, update the appropriate
 research verdict or changelog entry, and let the generated summary own the
 comparison table.
-
-## Campaign T3 — new GGUF catalogue candidate
-
-A candidate enters the manifest with status `catalogue` after host T1, then a
-Series S session decides it. Use the CI MSVC unified package (`xllama-appx`) and
-`xbox-env`. Do not treat host tok/s as a Series S result. Fix the PASS bar in
-[model-matrix.md](model-matrix.md) before the run.
-
-```bash
-source ~/.config/xllama/xbox-env
-./scripts/install-latest-build.sh --provision   # clean LocalState, no stale GGUFs
-./scripts/provision-models.sh <candidate> <peer>
-export XLLAMA_EXPECTED_PFN="$(./scripts/deploy.sh pfn)"
-for m in <candidate> <peer>; do
-  ./bench-xbox-ort.sh (upstream) "$m" --hardware xbox-series-s --runs 4 --out bench/results/<date>-catalogue-gates.csv
-done
-# H9 goes through the LAN API: bench mode never binds the port.
-./scripts/validate-api.sh spike
-./scripts/eval-xbox-models.sh --models <candidate>,<peer> \
-  --out bench/results/<date>-catalogue-gates-h9.jsonl
-```
-
-- `eval-xbox-models.sh` truncates `--out` before writing, so never point it at
-  the canonical H9 file (`quality.source` in `bench/benchmark-summary.json`,
-  currently `2026-09-30-h9-rescore.jsonl`). Only that file feeds the published
-  H9 column. Append a
-  shipped candidate's rows to it and add the score to `check-coherence.py`.
-- Record the package next to the CSV as a JSON sidecar with `run_id`,
-  `head_sha`, `sha256` and `expected_pfn` (see
-  `bench/results/2026-09-30-catalogue-gates.json`).
-- PASS moves the row to §A1 and adds a `bench/benchmark-summary.json` row.
-  FAIL becomes `reject — measured` in §F and removes the manifest entry.
-- Candidates that use a reasoning template also fail on any visible
-  `<think>` / `</think>` in H9 output.
-
-Closed 2026-09-30: `phi4-mini` PASS (#268); MiniCPM5-1B (#267) and
-Gemma-3-1B (#269) rejected — measured.
-
-## SSD MoE CPU acceptance on Series S (#481)
-
-Run this gate on the integrated Windows Reader after [#479](https://github.com/gianlucamazza/xllama/issues/479) is accepted and the native worker and checkpoint parity gates in [#480](https://github.com/gianlucamazza/xllama/issues/480) pass for the model under test. Record a missing candidate as `BLOCKED` and the unexecuted console trials as `NOT_RUN`.
-
-1. Obtain exclusive, authorized Device Portal access within the operator's usage budget. Use the candidate's CI MSVC unified package. Record the source commit, actual checkout (including a PR test merge), llama.cpp pin, workflow run, inner MSIX SHA-256, manifest version and existing installed identity. Use `sha256sum "$msix"` and `python3 scripts/package_identity.py identity "$msix"` on the downloaded MSIX. Install it in place, preserve LocalState, and set `XLLAMA_EXPECTED_PFN` to the verified installed package full name.
-2. Record Series S device/OS evidence, foreground state, App/Game designation and app-reported memory quota. Bind checkpoint digest and length to the open Reader handle. Record the prompt, template, context, CPU kernel, workers, cache and staging budgets, admission breakdown and reserve. Keep credentials outside receipts.
-3. Verify that ordinary startup leaves streaming disabled. Use the candidate PR's activation for each declared CPU profile. Keep a new run-scoped log for each attempt, including its model termination, trace completeness, logical Reader bytes and sampled working set. Preserve persistent one-shot claims. When a claim prevents a trial, record `BLOCKED` for that trial.
-4. Exercise normal completion, stop during an outstanding read, and a controlled read error after dispatch. For an overlapped Reader, record the terminal status and transferred byte count for each pending request, including a completion racing cancellation. Keep the buffer, event, `OVERLAPPED` and handle alive through completion. An incomplete expert slice must never reach a worker. See Microsoft's [ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile) and [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex) contracts.
-5. Use the candidate's controlled quota-pressure fixture during a pending read. Record the admission or stop decision, pending bytes and reserve. With a disposable checkpoint fixture, verify that the application denies writer acquisition while the Reader owns the file. A controlled path-replacement attempt must either be refused by Windows or leave the open handle serving the original bytes. Keep the operator's models intact.
-6. For cancellation, pressure and read failure, retain evidence of worker drain before slot reuse, resource closure before release of the process compute permit, and subsequent writer reacquisition. Check that refusal or failure propagates to the application without falling back to a full resident load. Preserve failed attempts and partial traces.
-
-Record the CPU verdict for that package and checkpoint in [#481](https://github.com/gianlucamazza/xllama/issues/481). The earlier [8B fork runs](research/evidence/2026-11-16-moe-8b-console/README.md#result) reached EOS with `stop_reason: error` and a partial trace. GPU execution has its own acceptance gate.
-
-## Quant ripin regression (same catalogue id)
-
-Changing the GGUF behind an existing id (for example the LFM2.5 QAD Q4_0 ripin,
-#270) needs a no-regression run against the recorded rows in
-[model-matrix.md](model-matrix.md) §A1. Fix the bar first. #270 used H9 ≥ the
-old score, median decode ≥ 0.9×, and `peak_ws_mb` ≤ +10%. A FAIL reverts that
-id's pin.
-
-`provision-models.sh --force` uploads the new file but leaves the old one in
-place, and the app loads the first `.gguf` in directory order. Start from a
-clean install (as above), or delete the old file with
-`./scripts/deploy.sh delete-file <pfn> <old>.gguf 'models\<id>'`. Every bench
-row must report the new `quant`, and the default prompt (`n_prompt_tok` 298)
-keeps runs comparable.
-
-Closed 2026-09-30: all three LFM2.5 ids PASS on QAD Q4_0. `lfm25-230m` passed
-only after the #243 scorer fix, which moved its Q4_K_M baseline from 2/8 to 1/8.
 
 ## Troubleshooting
 
@@ -453,20 +337,10 @@ For a release package, also record:
   The driver replays the receipt through `scripts/verify-d3d12-selftest.py`,
   which requires every case of the default profile exactly once (#673); replay
   a stored receipt with `python3 scripts/verify-d3d12-selftest.py RECEIPT.csv`.
-  Profiles and options:
-  [gguf-gpu-decode.md](gguf-gpu-decode.md#d2--implementation-decided-against-the-pinned-llamacpp).
+  Profiles and options live in `scripts/verify-d3d12-selftest.py`; the probe
+  list is in [bench/README.md](../bench/README.md).
 - The package's build provenance: `gh attestation verify` on the exact MSIX, as
   in [install-release.md](install-release.md#4-verify-sha-256).
-
-## Recorded 2026-09-28 validation
-
-The [source/package-bound record](../bench/results/2026-09-28-console-api-validation.json)
-separates the controlled candidate console/LAN campaign from the exact main
-shipping-package smoke. Full console gates ran against production-identical
-candidate sources; the main package additionally passed health/chat/pull, both
-embedding contract suites and maximum BGE input. It records failed/inconclusive
-trials and avoids assigning cumulative process high-water marks to one model.
-Automated doc/coherence checks do not replace those runtime observations.
 
 ## Controlled model-writer and KV fallback probes
 
@@ -477,8 +351,7 @@ and restores every tracked original byte before restarting the normal app.
 
 ```bash
 python scripts/validate-model-writer.py --out /private/writer-proof \
-  --model-backup /private/LFM2.5-350M-QAD-Q4_0.gguf \
-  --embedding-backup /private/bge-m3-Q8_0.gguf
+  --model-backup /private/VisionPsy2-490M-q4_k_m-imat.gguf
 python scripts/validate-kv-fallback.py --out /private/kv-proof
 ```
 
@@ -495,66 +368,3 @@ fallback's complete prompt count and greedy output to match a fresh cold session
 It also sends native and OpenAI embedding requests while the GUI is generating
 and requires their respective 503 error envelopes. A missing overlap fails the
 probe; do not reinterpret a sequential 200 response as a busy-path validation.
-
-## Independent Series X acceptance (#374)
-
-The owner accepted Series X as supported on 2026-11-15, on the strength of an
-independent tester's runs of package 1.7.0.1495
-([positioning.md](positioning.md#series-x)). Those runs carry an
-operator-declared device label and no device receipt, so they are not
-project measurements. This protocol is what turns a Series X run into
-measured evidence; it has not been completed. Resource-only measurements from
-a fork do not satisfy it.
-
-1. Select an immutable upstream candidate SHA and its CI **MSVC unified**
-   `xllama-appx`. Record CI run, package SHA-256, package full name and revision,
-   submodule pin and a Device Portal OS/device-info receipt. Record the device
-   family separately from any operator-declared benchmark profile. Redact
-   credentials, serial numbers and network addresses; omit tester names unless
-   credit was requested.
-2. Follow [install-release.md](install-release.md) for Developer Mode setup and
-   the prerequisites above. Back up required LocalState data before any uninstall.
-   Set `XLLAMA_EXPECTED_PFN` to the verified installed package; never use a
-   floating "latest" package for an acceptance receipt.
-3. Run the existing console and API suites against that fixed package, capturing
-   stdout/stderr and exit codes independently:
-
-   ```bash
-   source ~/.config/xllama/xbox-env
-   ./scripts/validate-console.sh all
-   ./scripts/validate-api.sh all
-   ```
-
-   Test default chat, model switching, CPU and supported GPU routing,
-   load/reload, generated output, cancellation and GUI/API compute overlap.
-   A failed or unavailable gate is FAIL/BLOCKED, never a successful partial suite.
-
-4. Record model-file hashes, fixed prompt hashes, context/sampling settings,
-   individual cold-load and warm repeats, prefill, decode, measured TTFT,
-   memory scope and any crashes/hangs. Use the methodology in `bench/README.md`.
-   The current Series S-only XAB profile and hard-coded historical host labels
-   must not silently label Series X results: require the hardware-identity
-   follow-up [#402](https://github.com/gianlucamazza/xllama/issues/402) before
-   using XAB text capture on Series X. Preserve old CSVs and labels with an
-   explicit caveat; do not relabel historical rows.
-5. Submit a new campaign directory with raw results, logs, source/package/model/
-   prompt hashes, observed device identity, invocation/exit records and a manifest
-   of file SHA-256s. Run applicable CSV and sidecar admission checks and the
-   generated claim checks. A valid schema alone does not prove a run occurred.
-6. Review under #374: compare against existing gates on the same device and
-   package, investigate failures and record limitations. Only then update the
-   canonical model/hardware status and public wording. Do not pool Series X,
-   Series S, Linux or WARP results.
-
-No console is configured in the execution environment for the 2026-11-07
-program. This protocol is ready for review; its live steps have not been run.
-
-## Diffusion peak-memory receipt
-
-For new packages exposing `process_peak_ws_mb` in `diffuse-result.csv`, retain
-the fresh result and run-scoped launch log together with the exact package hash.
-A positive value is the Windows process-lifetime peak working set, including
-launch preload, measured after image encoding. Start a new process for each
-trial; do not subtract a baseline or label the result as GPU memory. Zero or
-a missing column does not prove a peak-memory gate. The TAESD sampler remains
-separate evidence of sampled current private working set.

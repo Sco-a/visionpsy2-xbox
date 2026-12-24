@@ -5,9 +5,9 @@
 #include "xllama/api_sampling.h"
 #include "xllama/json_utils.h"
 #include "xllama/llama_patches.h"
-#include "xllama/withdrawn_models.h"
 
 #include <charconv>
+#include <iterator>
 
 #ifdef XLLAMA_USE_LLAMA
     #include "build-info.h"
@@ -24,7 +24,7 @@ std::string quoted(const std::string& s) {
 // The shortest text that reads back as |f|: 0.9f is written 0.9.
 std::string number(float f) {
     char buf[32];
-    const auto res = std::to_chars(buf, buf + sizeof(buf), f);
+    const auto res = std::to_chars(buf, std::end(buf), f);
     return std::string(buf, res.ptr);
 }
 
@@ -57,7 +57,7 @@ ApiCapabilities build_api_capabilities() {
     caps.vision = true;
 #endif
     caps.pull = true;
-    caps.preferences = true;
+
     caps.reasoning_content = true; // #564: JSON, SSE and tool replies
     caps.reasoning_tokens = true;  // #585: the same replies' usage
     caps.cached_tokens = true;     // #595: prompt tokens the KV prefix reuse skipped
@@ -83,10 +83,9 @@ std::string health_json(const std::string& version, const ApiCapabilities& caps,
     out += "\"tools\":" + std::string(boolean(caps.tools));
     out += ",\"tools_stream\":" + std::string(boolean(caps.tools_stream));
     out += ",\"embeddings\":" + std::string(boolean(caps.embeddings));
-    out += ",\"images\":" + std::string(boolean(caps.images));
     out += ",\"vision\":" + std::string(boolean(caps.vision));
     out += ",\"pull\":" + std::string(boolean(caps.pull));
-    out += ",\"preferences\":" + std::string(boolean(caps.preferences));
+
     out += ",\"reasoning_content\":" + std::string(boolean(caps.reasoning_content));
     out += ",\"reasoning_tokens\":" + std::string(boolean(caps.reasoning_tokens));
     out += ",\"cached_tokens\":" + std::string(boolean(caps.cached_tokens));
@@ -145,7 +144,7 @@ std::string models_list_json(const std::vector<ModelInfo>& models, std::int64_t 
 }
 
 bool catalog_lists_entry(const std::string& id, const std::string& kind) {
-    return !id.empty() && kind != "diffusion" && !model_id_is_withdrawn(id);
+    return !id.empty() && kind != "diffusion";
 }
 
 std::string catalog_json(const std::vector<CatalogEntryInfo>& entries) {

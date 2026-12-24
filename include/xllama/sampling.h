@@ -56,7 +56,7 @@ struct SamplingConfig {
     // Argmax is also what temperature 0 means, and the full chain must NOT run
     // in that case: the repetition penalty reweighs prompt tokens BEFORE the
     // temp stage's argmax and can flip the top token (observed on device —
-    // LFM2.5 answered "User\n\n<|end|>" at temperature 0 through the endpoint
+    // a model answered "User\n\n<|end|>" at temperature 0 through the endpoint
     // while pure argmax on the same prompt answered "Hello!").
     bool is_greedy() const {
         return greedy || temperature <= 0.0f;

@@ -83,7 +83,7 @@ class PackageNoticeTests(unittest.TestCase):
                 self.assertIn("MIT License", text)
                 self.assertIn("Permission is hereby granted", text)
 
-    def test_pithos_mit_attribution_covers_code_not_weights(self) -> None:
+    def test_pithos_mit_attribution_covers_design_not_weights(self) -> None:
         text = (ROOT / "NOTICE").read_text(encoding="utf-8")
         self.assertIn("Copyright (c) 2026 benmaster82", text)
         self.assertIn("39f9b6f", text)
@@ -95,9 +95,6 @@ class PackageNoticeTests(unittest.TestCase):
         self.assertIn("Garlic is GPL-3.0", text)
         self.assertIn("xbAI has **no license**", text)
         self.assertIn("Pithos model weights are NOT MIT", text)
-        # P1/P2 really ported the D3D12 path and kernels under the MIT notice.
-        self.assertIn("Ported from Pithos under this MIT notice (P1/P2)", text)
-        self.assertIn("src/bridge/pithos/", text)
 
 
 class VcxprojSourceInventoryTests(unittest.TestCase):

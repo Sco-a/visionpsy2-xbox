@@ -274,24 +274,7 @@ inline bool only_sidecars_missing(const std::vector<PresentFile>& present,
     return sidecar_gap;
 }
 
-// GPU (and any !set_app_ready tree) is not done when names alone match.
-// A LocalState folder with every catalogue filename but no `.complete` still
-// needs a write: hash Ok weights, fetch gaps, then publish the marker. That
-// is how a tree recovers after begin() dropped the marker, an Unverified
-// hash, or a WDP upload (#370 B4).
-inline bool gpu_needs_provision(bool names_present, bool marker) {
-    return !names_present || !marker;
-}
-
-// Routing-time gate: size-only weight pins AND the LocalState `.complete`
-// marker. A size-only listing cannot see a same-size hash mismatch; the
-// marker is published only after DownloadAsync hashed every pin, so it
-// refuses Unverified / mid-write / mixed trees (#370 B1).
-inline bool gpu_tree_ready_for_routing(bool weight_pins_ok, bool complete_marker) {
-    return weight_pins_ok && complete_marker;
-}
-
-// EnsureModelNamedAsync Check 1 and the sidecar fast path. A background GPU
+// EnsureModelNamedAsync Check 1 and the sidecar fast path. A background
 // provision (!set_app_ready) with no marker must skip both and run
 // DownloadAsync(entry->files) so hashes run and complete() can fire.
 inline bool skip_provision_early_exits(bool set_app_ready, bool marker) {

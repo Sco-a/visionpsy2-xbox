@@ -33,8 +33,6 @@
     #include "xllama/api_sampling.h"
     #include "xllama/chat_prompt.h"
     #include "xllama/compute_admission.h"
-    #include "xllama/diffusion/request.h"
-    #include "xllama/diffusion/residency.h"
     #include "xllama/http_framing.h"
     #include "xllama/local_knob.h"
     #include "xllama/model_provision.h"
@@ -1675,16 +1673,10 @@ std::string handle_tool_proposal_locked(JsonObject const& root, ::xllama::ToolRe
     gp.prompt = std::move(fit.rendered.prompt);
     gp.stop_sequences = std::move(fit.rendered.stop_sequences);
     gp.preserved_tokens = std::move(fit.rendered.preserved_tokens);
-    // The template's reasoning tags are special tokens too (Mistral's
+    // The template's reasoning tags are special tokens too (a square-tag
     // [THINK] / [/THINK]); keep them beside the tool markers so the parser
     // sees the reasoning block.
     const ::xllama::ChatFormat tfmt = ::xllama::chat_format_for(model, thinking);
-    // The Ministral Jinja has no enable_thinking variable, so a request that
-    // turns reasoning off pre-fills the closed block itself. The template's
-    // generation prompt ends at [/INST]: appending the closed pair is the
-    // same switch plain chat uses (chat_prompt.cpp).
-    if (!thinking && tfmt.kind == ::xllama::ChatFormatKind::Mistral)
-        gp.prompt += "[THINK][/THINK]\n\n";
     gp.preserved_tokens.insert(gp.preserved_tokens.end(), tfmt.preserved_tokens.begin(),
                                tfmt.preserved_tokens.end());
     gp.reasoning_budget = reasoning_budget;
@@ -1896,11 +1888,6 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
                                      " oldest message(s) to fit vision n_ctx " +
                                      std::to_string(vision_ctx) + "\n");
             vreq.prompt = std::move(fit.rendered.prompt);
-            // The Ministral Jinja has no enable_thinking variable; a request
-            // that turns reasoning off pre-fills the closed block, as the text
-            // tool path does.
-            if (!thinking && vfmt.kind == ::xllama::ChatFormatKind::Mistral)
-                vreq.prompt += "[THINK][/THINK]\n\n";
             // The template's special tokens and tool grammar, exactly as the
             // text proposal passes them: [THINK]/[/THINK] reach the splitter
             // and [TOOL_CALLS]/[ARGS] reach the parser instead of vanishing.
@@ -2156,7 +2143,7 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
     ::xllama::GenerateParams gp;
     gp.stop_sequences = fmt.stop_sequences;
     gp.reuse_kv = false; // OpenAI chat is stateless: messages[] carry full history
-    // Reasoning delimiters the template emits as special tokens (Mistral's
+    // Reasoning delimiters the template emits as special tokens (a square-tag
     // [THINK] / [/THINK]); without them the decode loop drops the tags and the
     // reply cannot be split.
     gp.preserved_tokens = fmt.preserved_tokens;
@@ -2848,10 +2835,6 @@ std::string handle_embedding_locked(const std::string& body, const char*& status
     return winrt::to_string(out.Stringify());
 }
 
-// ---------------------------------------------------------------------------
-// #118 — preferences / images
-// ---------------------------------------------------------------------------
-
 std::string base64_encode(const std::string& in) {
     static const char kTbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -2882,31 +2865,6 @@ std::string base64_encode(const std::string& in) {
         }
     }
     return out;
-}
-
-// POST /v1/images/generations — image generation is not part of this fork
-// (no diffusion backend, no image model in the catalogue): validate the
-// shape, then fail 501 without writing knobs or releasing the resident model.
-std::string handle_images_locked(const std::string& body, const char*& status) {
-    JsonObject root{nullptr};
-    if (!JsonObject::TryParse(winrt::to_hstring(body), root) || root == nullptr) {
-        status = "400 Bad Request";
-        return error_json("invalid JSON body");
-    }
-    if (winrt::to_string(root.GetNamedString(L"prompt", L"")).empty()) {
-        status = "400 Bad Request";
-        return error_json("missing 'prompt'");
-    }
-    status = "501 Not Implemented";
-    return error_json("image generation is not available in this build");
-}
-
-// POST /v1/preferences — preference capture is not part of this fork
-// (removed with the legacy preference/training lane): fail 501.
-std::string handle_preferences(const std::string& body, const char*& status) {
-    (void)body;
-    status = "501 Not Implemented";
-    return error_json("preference capture is not available in this build");
 }
 
 bool same_pull_manifest_entry(const ::xllama::ManifestEntry& a, const ::xllama::ManifestEntry& b) {
@@ -2958,8 +2916,8 @@ bool pull_entry_loads_as_bundled(const ::xllama::ManifestEntry& bundled,
 }
 
 // GET /api/catalog (#658): the package's trusted catalogue, the list /api/pull
-// downloads from, without withdrawn ids or diffusion assets
-// (catalog_lists_entry). /v1/models stays "servable"; this is "downloadable".
+// downloads from, without diffusion assets (catalog_lists_entry).
+// /v1/models stays "servable"; this is "downloadable".
 // Fields come from the bundled entry with the rules /v1/models uses (n_ctx,
 // sampling, reasoning, embedding); "installed" is membership in /v1/models and
 // "pullable" is the pull admission above.
@@ -3556,55 +3514,6 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
                     "embeddings", "malformed embedding request", "internal error");
                 status = failure.status;
                 json = embedding_error_json(embedding_api, failure.message);
-            }
-            // Record before writing: a client that disconnects makes
-            // write_response throw, and the request was still served.
-            record_outcome(ticket, status, json);
-            write_response(socket, status, json);
-            return;
-        }
-
-        // #118: preference capture (removed with legacy lane).
-        if (req.method == "POST" && req.path == "/v1/preferences") {
-            const char* status = "501 Not Implemented";
-            std::string json = handle_preferences(req.body, status);
-            write_response(socket, status, json);
-            return;
-        }
-
-        // #118: image generation — shares compute admission and the hub slot.
-        if (req.method == "POST" && req.path == "/v1/images/generations") {
-            auto compute_permit = acquire_compute_job_or_busy();
-            if (!compute_permit) {
-                activity().busy();
-                write_response(socket, ::xllama::kApiBusyStatus, error_json("busy"));
-                return;
-            }
-            std::unique_lock<std::mutex> lk = acquire_hub_or_busy();
-            if (!lk.owns_lock()) {
-                activity().busy();
-                write_response(socket, ::xllama::kApiBusyStatus, error_json("busy"));
-                return;
-            }
-            bool active = false;
-            {
-                std::lock_guard<std::mutex> state_lock(g_state_mtx);
-                active = g_status.state == ServerState::Running && generation == g_generation;
-            }
-            if (!active) {
-                write_response(socket, "503 Service Unavailable", error_json("server stopped"));
-                return;
-            }
-            auto ticket = activity().begin("images");
-            const char* status = "200 OK";
-            std::string json;
-            try {
-                json = handle_images_locked(req.body, status);
-            } catch (...) {
-                const ::xllama::ApiFailureReply failure = reply_for_current_exception(
-                    "images", "malformed request body", "image generation failed");
-                status = failure.status;
-                json = error_json(failure.message);
             }
             // Record before writing: a client that disconnects makes
             // write_response throw, and the request was still served.

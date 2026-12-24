@@ -51,89 +51,11 @@ def main() -> int:
     cat = {e["name"]: e for e in manifest["models"]}
     good(f"manifest models: {len(cat)}")
 
-    # Withdrawn from the downloadable catalogue. Receipts stay in benches /
-    # model-matrix; /api/pull and in-app download must not offer them.
-    # SSOT is include/xllama/withdrawn_models.h (kWithdrawnModelIds).
-    withdrawn_h = (ROOT / "include/xllama/withdrawn_models.h").read_text(
-        encoding="utf-8"
-    )
-    withdrawn_block = re.search(
-        r"kWithdrawnModelIds\[\]\s*=\s*\{([^}]+)\}", withdrawn_h
-    )
-    if not withdrawn_block:
-        err("kWithdrawnModelIds not found in withdrawn_models.h")
-        bench_only_models: set[str] = set()
-    else:
-        bench_only_models = set(re.findall(r'"([^"]+)"', withdrawn_block.group(1)))
-        if not bench_only_models:
-            err("kWithdrawnModelIds is empty")
-    still_listed = sorted(n for n in bench_only_models if n in cat)
-    if still_listed:
-        err(
-            "catalogue still lists withdrawn model(s) (not downloadable): "
-            + ", ".join(still_listed)
-        )
-    else:
-        good(
-            "catalogue omits withdrawn models: " + ", ".join(sorted(bench_only_models))
-        )
-
     sizes = {
         n: sum(f.get("approx_bytes") or 0 for f in e.get("files", []))
         for n, e in cat.items()
     }
 
-    # Re-hosted models-v1 builds must ship a pinned licence file (LFM pattern).
-    # sha256 must equal the exact bytes committed under LICENSES/.
-    license_dir = ROOT / "LICENSES"
-    license_by_sha = {}
-    if license_dir.is_dir():
-        for p in license_dir.iterdir():
-            if p.is_file() and p.name != "SOURCES.md":
-                license_by_sha[hashlib.sha256(p.read_bytes()).hexdigest()] = p.name
-    models_v1 = "https://github.com/gianlucamazza/xllama/releases/download/models-v1"
-    hosted = [n for n, e in cat.items() if e.get("hf_base_url") == models_v1]
-    expect_hosted = {
-        "smollm2-360m-cpu-int4",
-        "smollm2-360m-dml-fp16-v2",
-        "smollm2-1.7b-cpu-int4",
-        "qwen35-0.8b",
-        "sd-turbo-fp16",
-    }
-    if set(hosted) != expect_hosted:
-        err(f"models-v1 catalogue set {sorted(hosted)} != {sorted(expect_hosted)}")
-    for name in hosted:
-        file_list = cat[name].get("files", [])
-        files = {f.get("filename"): f for f in file_list}
-        lic = files.get("LICENSE")
-        if not lic:
-            err(f"manifest {name} missing LICENSE files[] entry")
-            continue
-        if not file_list or file_list[0].get("filename") != "LICENSE":
-            err(f"manifest {name} LICENSE must be first in files[]")
-        if (lic.get("role") or "") != "licence":
-            err(f"manifest {name} LICENSE files[].role must be licence")
-        sha = lic.get("sha256") or ""
-        if sha not in license_by_sha:
-            err(f"manifest {name} LICENSE sha256 not in LICENSES/")
-        remote = lic.get("remote") or lic.get("filename")
-        if remote == "LICENSE":
-            err(f"manifest {name} LICENSE remote must be a unique models-v1 asset")
-        notice = files.get("NOTICE")
-        if not notice:
-            err(f"manifest {name} missing NOTICE files[] entry")
-        elif (notice.get("sha256") or "") not in license_by_sha:
-            err(f"manifest {name} NOTICE sha256 not in LICENSES/")
-        elif len(file_list) < 2 or file_list[1].get("filename") != "NOTICE":
-            err(f"manifest {name} NOTICE must follow LICENSE in files[]")
-        elif (notice.get("role") or "") != "notice":
-            err(f"manifest {name} NOTICE files[].role must be notice")
-        else:
-            remote_n = notice.get("remote") or notice.get("filename")
-            if remote_n == "NOTICE":
-                err(f"manifest {name} NOTICE remote must be a unique models-v1 asset")
-    if hosted and license_by_sha:
-        good("models-v1 licence files pinned to LICENSES/")
 
     # Every LICENSE / NOTICE pin must declare files[].role so verification is
     # data-driven (#370). Other filenames may omit role (documented default).
@@ -194,23 +116,6 @@ def main() -> int:
         good(f"ORT-only default={m2.group(1)}")
 
     mh = (ROOT / "uwp/MainPage.h").read_text(encoding="utf-8")
-    mg = re.search(r'm_gpu_model\{"([^"]+)"\}', mh)
-    if mg:
-        if mg.group(1) not in cat:
-            err(f"m_gpu_model {mg.group(1)} not in manifest")
-        else:
-            good(f"m_gpu_model={mg.group(1)}")
-
-    rp = (ROOT / "include/xllama/routing_policy.h").read_text(encoding="utf-8")
-    if 'gpu_model == "smollm2-360m-dml-fp16-v2"' not in rp:
-        err("dml_text_model_ok must allow only -v2")
-    else:
-        good("dml allowlist = smollm2-360m-dml-fp16-v2")
-    mth = re.search(r"token_threshold\s*=\s*(\d+)", rp)
-    if not mth or int(mth.group(1)) != 1550:
-        err(f"token_threshold expected 1550, got {mth.group(1) if mth else None}")
-    else:
-        good("token_threshold=1550")
 
     # --- pins ---
     pins = dict(
@@ -346,8 +251,6 @@ def main() -> int:
     api_doc = (ROOT / "docs/api-endpoint.md").read_text(encoding="utf-8")
     for path in (
         "/v1/chat/completions",
-        "/v1/preferences",
-        "/v1/images/generations",
         "/v1/models",
         "/api/tags",
         "/api/catalog",
@@ -359,7 +262,7 @@ def main() -> int:
     good("API routes code↔docs")
 
     vas = (ROOT / "scripts/validate-api.sh").read_text(encoding="utf-8")
-    for mode in ("spike", "chat", "stream", "admission", "prefs", "all"):
+    for mode in ("spike", "health", "auth", "backend", "discovery", "chat", "stream", "admission", "embed", "budget", "tools", "framing", "pull", "compat", "all"):
         if mode not in vas:
             err(f"validate-api.sh missing mode {mode}")
     good("validate-api modes")
@@ -501,7 +404,7 @@ def main() -> int:
             "console-validation-runbook.md: the sentence introducing the gate list moved"
         )
     section_text = section.group(1) if section else ""
-    # `gguf` is written "GGUF chat" and `taesd` "TAESD", so match case-insensitively
+    # `gguf` is written "GGUF chat", so match case-insensitively
     # on the bolded lead word rather than requiring the shell identifier verbatim.
     documented = {
         m.lower() for m in re.findall(r"^- \*\*([A-Za-z]+)", section_text, re.M)
@@ -589,28 +492,9 @@ def main() -> int:
         err("missing GENERATED MODEL SUMMARY in benchmarks.md")
     else:
         block = block_m.group(1)
-        # 2026-07-25 baseline: LFM decode 94.2 -> 93.0 (post-repack multi-run
-        # median, phase13-repack-after.csv) and ORT CPU 68.0 -> 74.8 (shipped
-        # t6 asset, t6-shipped-confirm.csv).
-        # 2026-08-26: LFM 94.9 -> 89.7 (latest Series S capture,
-        # phase17-console-2026-08-26.csv).
-        # 2026-09-30: LFM 89.7 -> 101.6 and 1.2B 37.9 -> 40.0 (QAD Q4_0 ripin,
-        # 2026-09-30-catalogue-gates.csv, #270).
-        # 2026-10-11: LFM2-2.6B 18.4 -> 17.9 and DML fp16 44.4 / 236.7 ->
-        # 41.2 / 231.3 (build 1.6.0.1163 remeasure, 3 recorded runs).
-        # 2026-11-15: SmolLM2-1.7B 20.6 -> 21.0 and Qwen3.5-0.8B 35.1 -> 34.3
-        # (build 1.7.0.1533 remeasure, 3 recorded runs).
-        # 2026-11-15: LFM 101.6 -> 97.9 (build 1.7.0.1563 remeasure with a
-        # fixed 512-token decode, 3 recorded runs).
-        # 2026-11-27: LFM 97.9 -> 97.3, 1.2B 40.0 -> 39.7 and LFM2-2.6B 17.9 ->
-        # 18.1 (v1.11.0.2203 release-package remeasure, fixed-length decode,
-        # 3 recorded runs; 2026-11-27-v1110-remeasure).
-        for num in ("97.3", "39.7", "18.1", "74.8", "41.2", "21.0", "34.3", "231.3"):
-            if num not in block:
-                err(f"generated table missing {num}")
-            if num not in rec and num not in ("231.3",):
-                err(f"recommended-config missing headline {num}")
-        good("decode headlines code-doc aligned")
+        # The legacy-model decode headlines were purged with their models; the
+        # generated table is empty until the product model earns a console bench
+        # (AGENTS.md: measured is not shipped). The block still has to exist.
 
         # The README "Models and performance" table restates headline rows from
         # the generated summary. Each README row must equal the generated row for
@@ -714,7 +598,7 @@ def main() -> int:
     # policy fields that change behaviour (role, n_ctx).
     if mm_path.exists():
         mm_text = mm_path.read_text(encoding="utf-8")
-        text_models = {n: e for n, e in cat.items() if e.get("kind") != "diffusion"}
+        text_models = dict(cat)
         # Rows mentioning each id, so the field checks look only where the id is.
         rows_for: dict[str, list[str]] = {n: [] for n in text_models}
         for line in mm_text.splitlines():
@@ -749,7 +633,7 @@ def main() -> int:
         )
         claimed = set(re.findall(r"`([a-z][a-z0-9.]*(?:-[a-z0-9.]+)+)`", mm_text))
         dangling, evidence_ok = [], 0
-        for tok in sorted(claimed - set(cat) - status_vocab - bench_only_models):
+        for tok in sorted(claimed - set(cat) - status_vocab):
             if tok.endswith(
                 (".md", ".csv", ".json", ".jsonl", ".txt", ".py", ".sh", ".h", ".cpp")
             ):
@@ -791,10 +675,9 @@ def main() -> int:
         "docs/phase7-hypotheses.md",
         "CHANGELOG.md",
     }
-    stale = [
-        (r"697 MB", "LFM1.2 size understated"),
-        (r"1\.46 GB", "LFM2.6 size understated"),
-    ]
+    # The legacy-model size needles (LFM1.2/LFM2.6) were purged with their
+    # models. Add a product-model needle here if the catalogue grows one.
+    stale = []
     for path in list(ROOT.glob("*.md")) + list((ROOT / "docs").glob("*.md")):
         rel = path.relative_to(ROOT).as_posix()
         if rel in skip:
@@ -804,12 +687,9 @@ def main() -> int:
             if re.search(pat, text):
                 err(f"{rel}: stale {msg}")
 
-    # corrected sizes present
+    # corrected sizes present (product model; the legacy-model size needles
+    # were purged with their models)
     for path, needles in [
-        (
-            "docs/model-selection.md",
-            ["~219 MB", "~696 MB", "~1.56 GB", "~533 MB", "~421 MB"],
-        ),
         ("docs/using-the-app.md", ["~0.24 GB"]),
         ("README.md", ["~0.24 GB"]),
     ]:
@@ -827,58 +707,20 @@ def main() -> int:
             tsv_sizes[_f[0]] = int(_f[2])
     for name, claimed_mb in [
         ("visionpsy2-490m", 244),
-        ("ministral-3-3b-reasoning-2512-q4km", 2146),
-        ("lfm25-350m", 219),
-        ("lfm25-1.2b-instruct", 696),
-        ("qwen35-0.8b", 533),
     ]:
         actual = tsv_sizes[name] / 1e6
         if abs(actual - claimed_mb) > 1.0:
             err(f"models.tsv {name}={actual:.1f} MB vs claimed ~{claimed_mb}")
 
-    # --- evidence files ---
-    h9: dict[str, list[bool]] = defaultdict(list)
-    # 2026-09-30 (#243): the canonical H9 source is the full re-run with the
-    # corrected grounded_qa scorer; phase7-h9.jsonl stays as raw history.
-    with (ROOT / "bench/results/2026-09-30-h9-rescore.jsonl").open(encoding="utf-8") as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            h9[row["model"]].append(bool(row["pass"]))
-    expect_h9 = {
-        "lfm25-1.2b-instruct": (6, 8),
-        "lfm2-2.6b": (7, 8),
-        "lfm25-350m": (4, 8),
-        "llama32-3b": (5, 8),
-        "gemma4-e2b": (6, 8),
-        # Phase 16 (2026-08-10): measured into bench/results/phase7-h9.jsonl,
-        # which is the canonical combined source this check reads.
-        "lfm25-230m": (1, 8),
-        "lfm25-230m-qad": (1, 8),
-        "gemma3-270m": (3, 8),
-        # 2026-09-30 catalogue gates (#268): phi4-mini T3 H9.
-        "phi4-mini": (6, 8),
-    }
-    for model, (a, b) in expect_h9.items():
-        s, n = sum(h9[model]), len(h9[model])
-        if (s, n) != (a, b):
-            err(f"H9 {model}={s}/{n} expected {a}/{b}")
-    good("H9 scores match docs")
 
-    # #597: standard benchmarks are informational. H9 stays the quality source
-    # and the published section says so; generate-benchmark-summary.py --check
-    # keeps its numbers equal to the committed results.
+    # #597: standard benchmarks are informational. The legacy-model quality
+    # gate (H9) and its rows were purged with their models; the policy stays
+    # schema-valid and the empty-state pin lives in test_benchmark_summary_standard.
     summary_policy = json.loads((ROOT / "bench/benchmark-summary.json").read_text(encoding="utf-8"))
-    bench_md = (ROOT / "docs/benchmarks.md").read_text(encoding="utf-8")
-    if summary_policy["quality"]["source"] != "2026-09-30-h9-rescore.jsonl":
-        err("benchmark-summary.json quality.source must stay the H9 rescore (#597)")
-    elif "standard" not in summary_policy:
-        err("benchmark-summary.json has no standard section (#597)")
-    elif "stays the only promotion gate" not in bench_md:
-        err("docs/benchmarks.md standard section must say H9 stays the only promotion gate")
+    if summary_policy.get("schema_version") != 1:
+        err("benchmark-summary.json schema_version must be 1")
     else:
-        good("standard benchmarks informational, H9 stays the gate")
+        good("benchmark summary policy schema valid")
 
     # --- leftover merge conflict markers ---
     # 2026-11-16: three zdiff3 base markers ("||||||| parent of ...") reached

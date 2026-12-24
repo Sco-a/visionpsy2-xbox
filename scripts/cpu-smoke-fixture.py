@@ -15,14 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "llama.cpp" / "gguf-py"))
 from gguf import GGUFWriter
 
-SHA256 = "ea5812a29a3260b9d489fadb272e1dddedadaf291d5fcf839b944ee440311881"
+SHA256 = "c62307c85771b33838f32aa3efb3452e7f195c32b5ff82e925ed003cb6b6a4fa"
 TOKENS = ["<unk>", "<s>", "</s>", *"abcdefghijklmnop"]
 
 
 def write_model(path):
     writer = GGUFWriter(path, "llama")
     writer.add_name("xllama CPU smoke (synthetic weights)")
-    writer.add_context_length(128)
+    writer.add_context_length(256)
     writer.add_embedding_length(32)
     writer.add_block_count(1)
     writer.add_feed_forward_length(64)

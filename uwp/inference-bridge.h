@@ -68,12 +68,6 @@ int hybrid_prefix_snapshots_knob();
 // resolve_gguf_n_threads (session_spec.h). Absent, 0, or invalid keeps auto.
 int gguf_n_threads_knob();
 
-// Operator opt-in for prompt-lookup speculative decoding in interactive GGUF
-// sessions: LocalState\prompt_lookup.txt = 1. The draft depth is
-// kGgufSpecDraftK (8), which fits the n8 F32X verify tile, so a verify costs
-// one weight read. Absent or 0 keeps it off.
-int prompt_lookup_knob();
-
 // Operator opt-in for the q8_0 KV cache (LocalState\kv_q8.txt = 1). The
 // context falls back to the default F16 cache if the backend refuses it.
 int kv_q8_knob();
@@ -91,11 +85,6 @@ void run_ramceil();
 // no) and DeviceNotAvailable (no headset plugged in) are different answers, and
 // only the first is a verdict on WS-F. See docs/uwp-constraints.md.
 void run_mic_probe();
-
-// Diffusion pipeline (SD-Turbo on plain ORT DirectML). Triggered by
-// LocalFolder\diffuse.flag (headless) or diffuse-inproc.flag (in-process
-// experiment) — see diffuse.cpp for the model contract.
-std::size_t run_diffuse();
 
 // Logit-parity dump: greedy 1-token forward pass on the ORT backend, writing the
 // last prefill-token logits to LocalState\logits.bin (+ .json sidecar, + a

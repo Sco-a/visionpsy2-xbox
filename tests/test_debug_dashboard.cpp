@@ -43,7 +43,6 @@ TEST_CASE("debug dashboard marks unread sources unavailable") {
     CHECK_FALSE(snap.session_loaded.available);
     CHECK_FALSE(snap.n_ctx.available);
     CHECK_FALSE(snap.n_gpu_layers.available);
-    CHECK_FALSE(snap.lora_path.available);
     CHECK(snap.preloading.available);
     CHECK_FALSE(snap.preloading.value);
     CHECK_FALSE(snap.lan_state.available);
@@ -64,23 +63,20 @@ TEST_CASE("debug dashboard reports a resident hub snapshot") {
     DebugDashboardInputs in;
     in.hub_snapshot_available = true;
     in.session_loaded = true;
-    in.resident_model_id = "lfm25-350m";
+    in.resident_model_id = "visionpsy2-490m";
     in.n_ctx = 2048;
     in.n_gpu_layers = 12;
-    in.lora_path = "adapters/tone.gguf";
     in.preloading = false;
 
     const auto snap = compose_debug_dashboard(in);
     REQUIRE(snap.resident_model.available);
-    CHECK(snap.resident_model.value == "lfm25-350m");
+    CHECK(snap.resident_model.value == "visionpsy2-490m");
     REQUIRE(snap.session_loaded.available);
     CHECK(snap.session_loaded.value);
     REQUIRE(snap.n_ctx.available);
     CHECK(snap.n_ctx.value == 2048);
     REQUIRE(snap.n_gpu_layers.available);
     CHECK(snap.n_gpu_layers.value == 12);
-    REQUIRE(snap.lora_path.available);
-    CHECK(snap.lora_path.value == "adapters/tone.gguf");
 }
 
 TEST_CASE("debug dashboard reports an empty hub as no resident model") {
@@ -211,10 +207,6 @@ TEST_CASE("debug dashboard admission uses existing busy signals only") {
     DebugDashboardInputs gui;
     gui.gui_generating = true;
     CHECK(compose_debug_dashboard(gui).admission.value == DebugAdmissionState::Busy);
-
-    DebugDashboardInputs diffuse;
-    diffuse.gui_diffusing = true;
-    CHECK(compose_debug_dashboard(diffuse).admission.value == DebugAdmissionState::Busy);
 
     ApiActivity activity;
     auto ticket = activity.begin("chat");

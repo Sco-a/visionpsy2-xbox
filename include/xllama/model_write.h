@@ -8,6 +8,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <type_traits>
 #include <utility>
 
 namespace xllama {

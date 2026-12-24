@@ -22,11 +22,10 @@ SPEC.loader.exec_module(MODULE)
 
 CONSOLE_Q = (
     r"Q:\Users\SomeUser\AppData\Local\Packages\Publisher.App_suffix"
-    r"\LocalState\models\smollm2-360m\model.gguf"
+    r"\LocalState\models\visionpsy2-490m\model.gguf"
 )
 CONSOLE_Q_ESC = CONSOLE_Q.replace("\\", "\\\\")
-EXPECTED_MERGED = "<console-app-data>/models/smollm2-360m/model.gguf"
-F01_UBSAN = ROOT / "docs/audit/excellence/evidence/f01-ubsan-ctest.log"
+EXPECTED_MERGED = "<console-app-data>/models/visionpsy2-490m/model.gguf"
 
 
 class RedactPathTests(unittest.TestCase):
@@ -70,8 +69,8 @@ class RedactPathTests(unittest.TestCase):
 
     def test_relative_and_empty_unchanged(self):
         self.assertEqual(
-            MODULE.redact_recorded_path("models/smollm2-360m/model.gguf"),
-            "models/smollm2-360m/model.gguf",
+            MODULE.redact_recorded_path("models/visionpsy2-490m/model.gguf"),
+            "models/visionpsy2-490m/model.gguf",
         )
         self.assertEqual(MODULE.redact_recorded_path(""), "")
 
@@ -147,13 +146,6 @@ class RedactPathTests(unittest.TestCase):
             data = json.loads(p.read_text(encoding="utf-8"))
             self.assertEqual(data["merged_gguf"], EXPECTED_MERGED)
             self.assertEqual(data["peak_ws_mb"], 1195)
-
-    def test_f01_ubsan_log_has_no_host_home_user(self):
-        text = F01_UBSAN.read_text(encoding="utf-8")
-        self.assertNotRegex(text, r"/home/[A-Za-z]")
-        self.assertNotRegex(text, r"/Users/[A-Za-z]")
-        self.assertIn("<home>/Workspace/tooling/xllama-f01/tests/test_decode_loop.cpp:20:", text)
-        self.assertIn("XLLAMA_TEST_MODEL not set — skipping ignore_eog", text)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-USER_SETTINGS = '{"schema": 2, "model": "lfm25-350m", "sampling": {"n_predict": 512}}\n'
+USER_SETTINGS = '{"schema": 2, "model": "visionpsy2-490m", "sampling": {"n_predict": 512}}\n'
 
 
 def function(name):

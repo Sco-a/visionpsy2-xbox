@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
 namespace xllama {
@@ -26,7 +27,7 @@ enum class ContextShiftMode {
 // context exists. |n_swa| is llama_model_n_swa; a sliding window makes the
 // resident range not [0, kv_len) and the shift arithmetic would lie.
 //
-// Hybrid / recurrent caches (LFM2, granitehybrid/Mamba2) also return true here
+// Hybrid / recurrent caches also return true here
 // when their attention half can shift, so long chats stay in the shift regime
 // instead of failing fast (#173). However, context_shift_mode selects Rebuild
 // for them: llama_memory_recurrent::seq_rm does not erase history absorbed into

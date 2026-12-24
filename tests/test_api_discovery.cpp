@@ -13,7 +13,6 @@ using nlohmann::json;
 TEST_CASE("health_json keeps the original fields first and adds version, api, capabilities") {
     xllama::ApiCapabilities caps;
     caps.tools = true;
-    caps.images = false;
     caps.vision = true;
     const std::string body = xllama::health_json("1.8.1.1805", caps, "d812350");
     CHECK(body.rfind("{\"status\":\"ok\",\"service\":\"xllama\",", 0) == 0);
@@ -21,7 +20,6 @@ TEST_CASE("health_json keeps the original fields first and adds version, api, ca
     CHECK(j["version"] == "1.8.1.1805");
     CHECK(j["api"] == xllama::kApiContractVersion);
     CHECK(j["capabilities"]["tools"] == true);
-    CHECK(j["capabilities"]["images"] == false);
     CHECK(j["capabilities"]["vision"] == true);
     CHECK(j["capabilities"]["reasoning_content"] == false);
     CHECK(j["capabilities"]["reasoning_tokens"] == false);
@@ -32,7 +30,7 @@ TEST_CASE("health_json keeps the original fields first and adds version, api, ca
     CHECK(j["capabilities"]["chat_context"] == false);
     CHECK(j["capabilities"]["reasoning_control"] == false);
     CHECK(j["capabilities"]["catalog"] == false);
-    CHECK(j["capabilities"].size() == 16);
+    CHECK(j["capabilities"].size() == 14);
     // The accepted sampling fields, from the same table the request is checked against.
     CHECK(j["sampling"] ==
           json::array({"temperature", "top_p", "top_k", "repetition_penalty", "seed"}));
@@ -62,9 +60,6 @@ TEST_CASE("build_api_capabilities follows the compiled backends") {
     CHECK(caps.tools);
     CHECK(caps.embeddings);
 #endif
-#ifndef XLLAMA_USE_ORT
-    CHECK_FALSE(caps.images);
-#endif
 #ifndef XLLAMA_USE_MTMD
     CHECK_FALSE(caps.vision);
 #endif
@@ -82,19 +77,16 @@ TEST_CASE("build_api_capabilities follows the compiled backends") {
     CHECK(caps.catalog);
 }
 
-TEST_CASE("catalog_lists_entry leaves out withdrawn ids and diffusion assets") {
-    CHECK(xllama::catalog_lists_entry("lfm25-350m", "gguf"));
-    CHECK(xllama::catalog_lists_entry("smollm2-360m-cpu-int4", "ort-genai"));
-    CHECK(xllama::catalog_lists_entry("embed-bge-m3", "gguf"));
-    CHECK_FALSE(xllama::catalog_lists_entry("qwen25-coder-3b", "gguf"));
-    CHECK_FALSE(xllama::catalog_lists_entry("sd-turbo", "diffusion"));
+TEST_CASE("catalog_lists_entry leaves out diffusion assets and empty ids") {
+    CHECK(xllama::catalog_lists_entry("visionpsy2-490m", "gguf"));
+    CHECK_FALSE(xllama::catalog_lists_entry("anything", "diffusion"));
     CHECK_FALSE(xllama::catalog_lists_entry("", "gguf"));
 }
 
 TEST_CASE("catalog_json lists downloadable entries with size, install and pull state") {
     xllama::CatalogEntryInfo chat;
-    chat.id = "lfm25-1.2b-thinking";
-    chat.display = "LFM2.5 1.2B Thinking";
+    chat.id = "model-x-thinking";
+    chat.display = "Model X Thinking";
     chat.kind = "gguf";
     chat.n_ctx = 4096;
     chat.size_bytes = 5000000000ULL; // past 32 bits: a whole number, not a float
@@ -107,8 +99,8 @@ TEST_CASE("catalog_json lists downloadable entries with size, install and pull s
     chat.has_sampling = true;
     chat.sampling = xllama::resolve_sampling(card);
     xllama::CatalogEntryInfo embed;
-    embed.id = "embed-bge-m3";
-    embed.display = "BGE-M3";
+    embed.id = "embed-test";
+    embed.display = "Test Embed";
     embed.kind = "gguf";
     embed.role = "embedding";
     embed.n_ctx = 8192;
@@ -118,8 +110,8 @@ TEST_CASE("catalog_json lists downloadable entries with size, install and pull s
     CHECK(j["object"] == "list");
     REQUIRE(j["data"].size() == 2);
     const json& a = j["data"][0];
-    CHECK(a["id"] == "lfm25-1.2b-thinking");
-    CHECK(a["display"] == "LFM2.5 1.2B Thinking");
+    CHECK(a["id"] == "model-x-thinking");
+    CHECK(a["display"] == "Model X Thinking");
     CHECK(a["kind"] == "gguf");
     CHECK(a["role"] == "");
     CHECK(a["n_ctx"] == 4096);
@@ -148,8 +140,8 @@ TEST_CASE("catalog_json lists downloadable entries with size, install and pull s
 
 TEST_CASE("models_list_json is an OpenAI list with xllama's per-model fields") {
     xllama::ModelInfo chat;
-    chat.id = "lfm25-1.2b-instruct";
-    chat.display = "LFM2.5 1.2B \"Instruct\"";
+    chat.id = "model-x-instruct";
+    chat.display = "Model X \"Instruct\"";
     chat.kind = "gguf";
     chat.n_ctx = 4096;
     chat.active = true;
@@ -167,12 +159,12 @@ TEST_CASE("models_list_json is an OpenAI list with xllama's per-model fields") {
     CHECK(j["object"] == "list");
     REQUIRE(j["data"].size() == 2);
     const json& a = j["data"][0];
-    CHECK(a["id"] == "lfm25-1.2b-instruct");
+    CHECK(a["id"] == "model-x-instruct");
     CHECK(a["object"] == "model");
     CHECK(a["created"] == 1700000000);
     CHECK(a["owned_by"] == "xllama");
     CHECK(a["active"] == true);
-    CHECK(a["display"] == "LFM2.5 1.2B \"Instruct\"");
+    CHECK(a["display"] == "Model X \"Instruct\"");
     CHECK(a["kind"] == "gguf");
     CHECK(a["role"] == "");
     CHECK(a["n_ctx"] == 4096);
@@ -208,7 +200,7 @@ TEST_CASE("models_list_json is an OpenAI list with xllama's per-model fields") {
 // value is the policy's, never a list kept here.
 TEST_CASE("models_list_json reports capabilities.reasoning_control from the policy") {
     std::vector<xllama::ModelInfo> models;
-    for (const char* id : {"qwen3-4b", "lfm25-8b-a1b", "lfm25-350m"}) {
+    for (const char* id : {"qwen3-4b", "model-x-thinking", "visionpsy2-490m"}) {
         xllama::ModelInfo m;
         m.id = id;
         m.kind = "gguf";
@@ -224,6 +216,6 @@ TEST_CASE("models_list_json reports capabilities.reasoning_control from the poli
     CHECK(caps(1)["reasoning"] == true);
     CHECK(caps(1)["reasoning_control"] == false);
     CHECK(caps(2)["reasoning"] == false);
-    CHECK(caps(2)["reasoning_control"] == false);
+    CHECK(caps(2)["reasoning_control"] == true);
     CHECK(caps(0).size() == 6);
 }

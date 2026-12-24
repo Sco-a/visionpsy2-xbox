@@ -12,7 +12,6 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/compare-logits.py"
-EVIDENCE = ROOT / "docs/audit/excellence/execution-2026-11-08"
 
 
 class CompareLogitsTests(unittest.TestCase):
@@ -101,16 +100,6 @@ class CompareLogitsTests(unittest.TestCase):
                             ("--top-k-min", "-0.1")):
             with self.subTest(flag=flag, value=value):
                 self.assertEqual(self.run_gate(flag, value).returncode, 2)
-
-    def test_retained_console_results_keep_frozen_verdicts(self):
-        for model, arm, expected in (("coder", "A", 1), ("lfm", "A", 0),
-                                     ("lfm", "B", 0)):
-            with self.subTest(model=model, arm=arm):
-                result = self.run_gate(
-                    a=EVIDENCE / f"prefill-logits-{model}-CPU.bin",
-                    b=EVIDENCE / f"prefill-logits-{model}-{arm}.bin",
-                )
-                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

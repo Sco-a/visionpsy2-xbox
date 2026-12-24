@@ -55,24 +55,18 @@ bool MainPageController::ApParseScript(const std::string& json_utf8, std::vector
         // matched.
         a.label = std::wstring(obj.GetNamedString(L"label", L"").c_str());
         // Single payload slot: text (send) / id (load_chat) / name (set_model,
-        // show_pane) / prompt (generate_image).
-        for (auto key : {L"text", L"id", L"name", L"prompt"}) {
+        // show_pane).
+        for (auto key : {L"text", L"id", L"name"}) {
             if (obj.HasKey(key)) {
                 a.arg = std::wstring(obj.GetNamedString(key, L"").c_str());
                 break;
             }
         }
-        // Same contract as the Image dialog and the LAN API; clamped before any
-        // double->int conversion (xllama/diffusion/request.h).
-        a.steps = ::xllama::diffusion::interactive_steps(
-            obj.GetNamedNumber(L"steps", ::xllama::diffusion::kDefaultSteps));
-        a.seed = ::xllama::diffusion::request_seed(
-            obj.GetNamedNumber(L"seed", ::xllama::diffusion::kDefaultSeed));
         a.has_enabled = obj.HasKey(L"enabled");
         a.has_text = obj.HasKey(L"text");
         a.enabled = obj.GetNamedBoolean(L"enabled", false);
         a.port = (int)obj.GetNamedNumber(L"port", 11434);
-        a.routing = (int)obj.GetNamedNumber(L"routing", -1);
+
         a.temperature = obj.GetNamedNumber(L"temperature", -1);
         a.top_p = obj.GetNamedNumber(L"top_p", -1);
         a.top_k = (int)obj.GetNamedNumber(L"top_k", -1);
@@ -151,12 +145,12 @@ void MainPageController::StartAutopilotIfRequested() {
     std::wstring flag = local_wpath(L"autopilot.flag");
     if (GetFileAttributesW(flag.c_str()) == INVALID_FILE_ATTRIBUTES)
         return;
-    _wremove(flag.c_str()); // consume before run (same as bench/diffuse flags)
+    _wremove(flag.c_str()); // consume before run (same as the bench flag)
     log_output("[autopilot] flag detected\n");
 
     auto self = shared_from_this(); // strong: worker-thread pattern (see StartInference)
     std::thread([self]() {
-        winrt::init_apartment(); // MTA (same as the diffuse worker)
+        winrt::init_apartment(); // MTA
         std::string result = "ok";
         try {
             std::string json = ::xllama::read_local_text("autopilot.json");
@@ -193,10 +187,7 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
     if (!ApWaitAtomic(m_model_ready, true, std::chrono::seconds{600}))
         throw std::runtime_error("model not ready after 600s");
 
-    auto not_running = [&]() {
-        return ApWaitAtomic(m_is_running, false, kGrace) &&
-               ApWaitAtomic(m_diffuse_running, false, kGrace);
-    };
+    auto not_running = [&]() { return ApWaitAtomic(m_is_running, false, kGrace); };
 
     // Park on a named UI state until the host has grabbed it, then carry on.
     //
@@ -326,13 +317,6 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
                 throw std::runtime_error("action " + std::to_string(i) +
                                          " set_api: lifecycle timeout");
     #endif
-        } else if (a.op == "set_routing") {
-            // Same semantics as the Settings panel: per-conversation, applies from
-            // the next new/loaded chat (m_active_model stays sticky meanwhile).
-            ApDispatchSync([this, r = a.routing]() {
-                m_routing = r;
-                SaveSettings();
-            });
         } else if (a.op == "set_sampling") {
             ApDispatchSync([this, &a]() {
                 // The user's layer, as the Settings dialog sets it.
@@ -355,11 +339,6 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
                 m_kv_reuse = on;
                 SaveSettings();
             });
-        } else if (a.op == "set_taesd") {
-            // No diffusion backend in this fork: fail fast instead of
-            // persisting a knob nothing reads.
-            throw std::runtime_error("action " + std::to_string(i) +
-                                     " set_taesd: not available in this build");
         } else if (a.op == "set_system_prompt") {
             ApDispatchSync([this, text = ::xllama::wstring_to_utf8(a.arg)]() {
                 m_system_prompt = text;
@@ -367,8 +346,7 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             });
         } else if (a.op == "wait_idle") {
             // Session preload after launch holds the process-wide compute slot
-            // without setting m_is_running. generate_image still fails busy if
-            // it arrives during that window; this parks until the atomics stay
+            // without setting m_is_running; this parks until the atomics stay
             // idle across three 250 ms polls. Do not try_acquire here: a probe
             // can win the slot and make PreloadSessionAsync skip the load.
             // The busy guard on the next action is unchanged.
@@ -377,7 +355,7 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             constexpr int kIdlePolls = 3;
             int idle_streak = 0;
             auto flags_idle = [this]() {
-                return !m_is_running.load() && !m_diffuse_running.load() &&
+                return !m_is_running.load() &&
                        !::xllama::session_hub().preloading.load(std::memory_order_acquire);
             };
             while (std::chrono::steady_clock::now() < deadline) {
@@ -391,11 +369,6 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             }
             if (idle_streak < kIdlePolls)
                 throw std::runtime_error("action " + std::to_string(i) + " wait_idle: timeout");
-        } else if (a.op == "generate_image") {
-            // No diffusion backend in this fork: fail fast instead of
-            // writing knobs and dispatching into the stub.
-            throw std::runtime_error("action " + std::to_string(i) +
-                                     " generate_image: not available in this build");
         } else if (a.op == "gpu_selftest" || a.op == "dump_logits") {
             if (!not_running())
                 throw std::runtime_error("action " + std::to_string(i) + " " + a.op + ": busy");
@@ -439,20 +412,13 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
             // Completion means execution finished; the host must still check
             // every numerical CSV row / compare the fresh binary distributions.
             log_output("[autopilot] " + a.op + ": ui-process complete\n");
-        } else if (a.op == "rate") {
-            // Preference capture was removed with the legacy preference/training lane.
-            // The "rate" action is no longer available.
-            throw std::runtime_error("action " + std::to_string(i) +
-                                     " rate: preference capture is not available in this build");
         } else if (a.op == "mark") {
             if (!not_running())
                 throw std::runtime_error("action " + std::to_string(i) + " mark: busy");
             rendezvous(::xllama::wstring_to_utf8(a.label), a.timeout);
         } else if (a.op == "show_pane") {
-            // Screenshot a pane that is not the chat view. Settings, History and
-            // the image viewer are all ContentDialogs, so `mark` alone cannot
-            // reach them — generate_image completes and the chat view only says
-            // "Image ready", which is what a frame taken there shows.
+            // Screenshot a pane that is not the chat view. Settings and History
+            // are ContentDialogs, so `mark` alone cannot reach them.
             //
             // Open and close in ONE action, deliberately: a dialog left up would
             // break every gate that runs afterwards, and no separate close op can
@@ -471,14 +437,11 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
                     ShowSettings();
                 else if (pane == "history")
                     ShowHistory();
-                else
-                    ShowImageDialog();
             });
             // Fence on the Opened event, NOT on ApDispatchSync returning.
             // ApDispatchSync unblocks at the coroutine's first suspension point,
-            // and for ShowImageDialog that is a file read (GetFileAsync on the
-            // last generated PNG) which happens BEFORE the dialog is built — so
-            // the host would have photographed the chat view.
+            // which can happen BEFORE the dialog is built — so the host would
+            // have photographed the chat view.
             if (!ApWaitAtomic(m_pane_open, true, std::chrono::seconds{60}))
                 throw std::runtime_error("action " + std::to_string(i) + " show_pane '" + pane +
                                          "': dialog did not open within 60s");

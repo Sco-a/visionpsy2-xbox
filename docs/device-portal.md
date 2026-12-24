@@ -159,7 +159,7 @@ requests after one warm-up):
 | during a decode | 0.027 / 0.032 / 0.160 s | **13.7 Hz** |
 
 The endpoint is an order of magnitude faster than the 1 Hz the demo pipeline
-assumed — that 1 Hz was a `sleep 1` in `capture-demo-video.sh`, never a measured
+assumed — that 1 Hz was a `sleep 1`, never a measured
 ceiling. It is also not slowed by inference: the frame under load is _smaller_
 (53 KB vs 79 KB) because a chat screen compresses better than Dev Home, and the
 capture is served by the system rather than by the app's threads.
@@ -181,14 +181,11 @@ This is the only way to see the app's UI from the host, and it is the answer
 whenever a failure leaves no textual trace. During the DirectML metacommands
 work the app died at launch with no log, no crash dump and no WER report; a
 screenshot showed a "Sign in to start this app (0x8004090a)" dialog waiting for
-a button press (`dml-metacommands-runbook.md`). Nothing else on this list would
+a button press. Nothing else on this list would
 have found that.
 
 Consumers in the repo:
 
-- `scripts/capture-demo-video.sh` polls it to reconstruct a demo video. Note
-  what that implies — there is **no video capture endpoint**; the "video" is a
-  sequence of stills;
 - `scripts/capture-store-screenshots.sh` takes one frame per named UI state for
   release screenshots, synchronised with the app through the `mark` autopilot op
   rather than by sleeping;
@@ -212,7 +209,7 @@ The console can lose its signed-in user across a reboot, and an app that
 requires one then fails to launch in the silent way described above. Send the
 CSRF token as with any other state-changing call — the requirement is verified
 for POST/DELETE and assumed here rather than measured. Signing in also moves the
-package's `LocalState` (`dml-metacommands-runbook.md` has the consequences).
+package's `LocalState`.
 
 ## Lifecycle gotchas (verified on console, 2026-07-07)
 

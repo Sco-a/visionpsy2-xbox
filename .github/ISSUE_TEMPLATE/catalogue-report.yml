@@ -22,7 +22,7 @@ body:
     id: model
     attributes:
       label: Model id (from the model list)
-      placeholder: lfm25-350m, sd-turbo-fp16, …
+      placeholder: visionpsy2-490m, …
     validations:
       required: true
   - type: textarea

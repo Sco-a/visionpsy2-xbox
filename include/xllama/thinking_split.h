@@ -9,11 +9,13 @@
 //
 // Two delimiter families are recognised, as spans (the longest opener first so
 // the square form is never mistaken for the angle form):
-//   angle  "<" "think" ">"   LFM / Qwen / SmolLM3 / Gemma 4
-//   square "[" "THINK" "]"   Mistral / Ministral
+//   angle  "<" "think" ">"   Qwen / SmolLM3 / Gemma 4
+//   square "[" "THINK" "]"   square-tag templates (tags preserved as text)
 // The opener and closer are independent: a reply that starts inside the square
 // block and closes with the square closer is one block, and so on.
 #pragma once
+
+#include <type_traits>
 
 #include <cstddef>
 #include <string>

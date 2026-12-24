@@ -75,23 +75,20 @@ class ModelDownloader {
 // One entry of the model catalogue (models/manifest.json). An empty hf_base_url
 // means the model cannot be auto-downloaded (USB/Device-Portal provisioning only).
 // kind selects the consumer AND the backend: "ort-genai" (default, chat picker,
-// ORT GenAI backend), "diffusion" (image dialog; hidden from the chat picker), or
-// "gguf" (chat picker, llama.cpp backend). The gguf path is CPU-only on Xbox (no
-// EP routing — llama.cpp UWP build is CPU-only) but KV-reuse IS enabled via a
-// persistent llama_context (turn-2 prefill 4.07×, see docs/benchmarks.md).
+// ORT GenAI backend) or "gguf" (chat picker, llama.cpp backend). The gguf path
+// is CPU-only on Xbox (no EP routing — llama.cpp UWP build is CPU-only) but
+// KV-reuse IS enabled via a persistent llama_context (turn-2 prefill 4.07×, see
+// docs/benchmarks.md).
 struct ManifestEntry {
     std::wstring name;
     std::wstring display;
     std::wstring kind{L"ort-genai"};
     std::wstring hf_base_url;
     std::vector<ModelFile> files;
-    // Optional GGUF LoRA relative to the model dir (llama.cpp only). Empty = none.
-    std::wstring lora;
     // Optional vision projector, relative to the model dir. Empty = look for a
     // files[] entry whose role is "mmproj". Kept separate from the LLM filename
     // so mtmd gets an explicit path and the text loader never sees the projector.
     std::wstring mmproj;
-    double lora_scale = 1.0;
     // Optional session context size (0 = kDefaultNCtx). Coding models use 4096.
     // Bounded per backend by catalogue_n_ctx() / bound_gguf_n_ctx() (routing_policy.h).
     int n_ctx = 0;
@@ -115,8 +112,8 @@ struct ManifestEntry {
 // the base; LocalState\manifest.json (uploadable via Device Portal, no
 // reinstall) is merged PER ENTRY on top — same-name entries replace the
 // bundled ones, new names are appended, unmentioned bundled entries stay.
-// Falls back to a built-in single-entry catalogue (the historical hardcoded
-// SmolLM2-360M) if neither parses, so the app never starts with an empty list.
+// Falls back to a built-in single-entry catalogue (the default model row) if
+// neither parses, so the app never starts with an empty list.
 // When include_local_override is false, returns only the catalogue bundled in
 // the installed package. Network-facing model pulls use this to avoid treating
 // a Device Portal override as a publisher-approved download source.

@@ -1,80 +1,59 @@
-# Routing Policy
+# Routing Policy Helpers
 
-## `xllama::RoutingSettings`
+The per-turn execution-provider routing policy was removed with the DML lane.
+This fork ships llama.cpp on D3D12 only. `xllama/routing_policy.h` now owns the
+prompt-budget constants, context-size resolution, catalogue role checks and the
+chars-per-token estimate shared by the UI prompt plan and the KV-reuse overflow
+guess.
 
-Configuration for EP (execution provider) routing.
-
-| Field             | Default | Description                           |
-| ----------------- | ------- | ------------------------------------- |
-| `mode`            | CpuOnly | CpuOnly, GpuOnly, or Auto             |
-| `token_threshold` | 1550    | Token count threshold for GPU routing |
-| `cpu_model`       | ""      | CPU model path                        |
-| `gpu_model`       | ""      | GPU model path                        |
-
-## `xllama::RoutingDecision`
-
-Result of a routing decision.
-
-| Field          | Type        | Description                  |
-| -------------- | ----------- | ---------------------------- |
-| `active_model` | std::string | Selected model path          |
-| `use_gpu`      | bool        | Whether GPU is active        |
-| `token_count`  | int         | Token count at decision time |
-
-## `xllama::RoutingPolicy` (SDK-configurable)
-
-Bundles every routing gate behind `std::function` callbacks. Override any gate without patching the header.
+## Prompt budget and context size
 
 ```cpp
-struct RoutingPolicy {
-    std::function<bool(std::string_view gpu_model)> dml_text_model_ok_fn;
-    std::function<RoutingDecision(const RoutingSettings&, int, bool, bool)> decide_fn;
-    std::function<bool(const std::wstring& kind)> allow_kind_fn;
-    std::function<bool(const std::wstring& kind)> reuse_kv_kind_fn;
-    std::function<bool(std::string_view model)> reuse_kv_model_fn;
+inline constexpr double kEstimatedCharsPerToken = 5.0;
+inline constexpr double kEstimatedCharsPerTokenCoding = 3.5;
+inline constexpr int kMaxPromptTokens = 1800;
+inline constexpr int kReservedGenerationTokens = 250;
+inline constexpr int kMinSessionNCtx = 512;
+inline constexpr int kMaxUnadmittedNCtx = 8192;
 
-    // Convenience wrappers:
-    bool dml_text_model_ok(std::string_view gpu_model) const;
-    RoutingDecision decide(const RoutingSettings& s, int n_tok, bool base_is_gguf,
-                           bool gpu_available) const;
-    bool routing_allowed_for_kind(const std::wstring& kind) const;
-    bool kv_reuse_allowed_for_kind(const std::wstring& kind) const;
-    bool kv_reuse_supported_for_model(std::string_view model) const;
-};
+inline constexpr int resolve_n_ctx(int requested);
+inline constexpr int session_n_ctx(int requested);
+inline constexpr int bound_gguf_n_ctx(int requested, int n_ctx_train);
+inline constexpr int bound_unadmitted_n_ctx(int requested);
+inline constexpr int catalogue_n_ctx(int requested, bool gguf);
+inline constexpr int max_prompt_tokens_for_n_ctx(int n_ctx);
 ```
 
-**Custom routing example:**
+`resolve_n_ctx` maps a catalogue or CLI request (`0` = shipping default,
+below `kMinSessionNCtx` clamped up). `session_n_ctx` leaves an explicit SDK/test
+value intact. `bound_gguf_n_ctx` caps the request at the model's trained
+context; `bound_unadmitted_n_ctx` caps sessions that no memory admission
+checked. `catalogue_n_ctx` applies the catalogue rules before the model file is
+read; after load, `Session::context_length()` is authoritative.
+
+## Catalogue roles and token estimate
 
 ```cpp
-xllama::RoutingPolicy policy;
-policy.dml_text_model_ok_fn = [](std::string_view m) { return true; };
-policy.decide_fn = [](const xllama::RoutingSettings& s, int n, bool gguf, bool gpu) {
-    xllama::RoutingDecision d;
-    d.use_gpu = gpu;
-    d.active_model = gpu ? s.gpu_model : s.cpu_model;
-    return d;
-};
+inline bool role_is_coding(std::string_view role);
+inline bool role_is_embedding(std::string_view role);
+inline double chars_per_token_for_role(std::string_view role);
+
+inline constexpr int estimate_tokens_from_chars(std::size_t chars,
+                                                double chars_per_token);
+inline constexpr int estimate_tokens_from_chars(std::size_t chars);
 ```
 
-**Free-function wrappers** (default behavior, backward compatible):
+`chars_per_token_for_role` returns `kEstimatedCharsPerTokenCoding` for the
+`coding` role and `kEstimatedCharsPerToken` otherwise. `estimate_tokens_from_chars`
+sizes a prompt when no tokenizer is resident yet; it never decides what the
+model receives — `fit_prompt` counts tokens exactly.
+
+## GGUF GPU layer knob
 
 ```cpp
-std::vector<xllama::PresentFile> present; // size-only listing of the GPU dir
-std::vector<xllama::ManifestFilePin> pins; // catalogue files[] for that model
-const bool write_in_progress = false;     // ModelWriteGate::busy()
-const bool complete = true;               // ModelDownloader::IsComplete(dir)
-bool ok = xllama::dml_text_model_ok("smollm2-360m-dml-fp16-v2");
-bool gpu = xllama::gpu_ready_for_routing(
-    xllama::gpu_tree_ready_for_routing(xllama::weight_pins_verified(present, pins), complete),
-    write_in_progress);
-auto decision = xllama::decide_routing(settings, n_tok, base_is_gguf, gpu);
-bool allowed = xllama::routing_allowed_for_kind(L"ort-genai");
-bool reuse = xllama::kv_reuse_supported_for_model("smollm2-360m-cpu-int4");
+inline constexpr int kGgufGpuLayersKnobAbsent = -1;
+inline constexpr int resolve_gguf_gpu_layers(int catalogue_layers, int knob);
 ```
 
-`gpu_available` must be `gpu_ready_for_routing(gpu_tree_ready_for_routing(...), write_in_progress)`.
-`weight_pins_verified` is a size-only listing of weight and data pins
-(`files[].role`; omitted role uses the documented filename default). The
-`.complete` marker attests every pin was hashed at download or promotion. A
-partial tree, a missing marker, or any in-flight model write falls back to the
-CPU model. Licence and notice pins do not make a ready weight tree look stale.
+An operator knob (`LocalState\gguf_gpu_layers.txt`) overrides the catalogue
+default, including `0` to force the CPU.

@@ -7,16 +7,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- **The legacy-model lanes are removed.** This repository is now the VisionPsy2
+  product repo: the downloadable catalogue is the single `visionpsy2-490m` row,
+  and the LFM2 / LFM2.5, Ministral, SmolLM2, Qwen2.5-Coder, Qwen3 / Qwen3.5,
+  Gemma, Llama, Phi, SD-Turbo diffusion, runtime-LoRA, preference-capture,
+  training, speculative-decoding, MoE-streaming and embedding-catalogue lanes
+  are gone from the code, the catalogue, the docs and the bench evidence. The
+  Ministral-focused build of the same codebase lives in its own repository.
+  Engine chassis (session, LAN API, D3D12 backend, llama.cpp, samplers, prompt
+  budget, the Pithos frontend, the vision mmproj path, bench and probes) stays.
+- **The research publication channel is removed.** The citable paper and its
+  claims, the Zenodo/DOI/CITATION metadata, the `release-research` workflow and
+  the release-metadata gates were deleted with the legacy research they
+  published; the repository ships as a product (MSIX), not a research release.
 - **VisionPsy2-490M supports per-request reasoning control.** The product model is recognised as a Qwen3.5 hybrid for chat-template selection and reports `capabilities.reasoning: false` (reasoning off by default) with `capabilities.reasoning_control: true` in `/v1/models`. `reasoning_effort` (`"off"`/`"none"`, `"minimal"`/`"low"`, `"medium"`, `"high"`), `chat_template_kwargs.enable_thinking` and Ollama `think` now enable or disable its `<think>` block per request, with the existing token budgets.
 - **D3D12 GEMM and GDN prefill kernels.** The Q8_0/Q4_K/Q6_K 64-column GEMMs default to the row-major `float2` LDS variants (`d3d12-gemm-vec.txt=2`; `0` opts out, `4` selects the opt-in `float4` variants). Q6_K blocks upload padded to 212 bytes and the 64-column vec2 GEMM reads them with direct aligned dword loads (`d3d12-repack-q6k.txt`; default on, `0` opts out). GDN prefill defaults to the split v4 kernel (`d3d12-gdn-v4.txt=2`; `1` non-split, `0` legacy v2) and falls back to v2 when the v4 PSO is absent or split conditions fail. The tower flash-attention gains `d3d12-fa-tower-v2.txt=1` (QT=48, `float4` LDS rows), plus experimental `d3d12-fa-tower-v3.txt=1` and `d3d12-gemm-tile4x8.txt=1`; a missing or failed PSO blob falls back to the existing kernel. The `RMSNorm+SCALE` chain is fused into the RMSNorm dispatch when the bias is zero, and the Q4_K/Q6_K epilogue supports bias/residual/GELU.
 - **D3D12 vision kernels are default-on.** Shortconv v2 with fused SiLU (`d3d12-shortconv-v2.txt`, `d3d12-shortconv-silu.txt`), coalesced LDS upscale v2 (`d3d12-upscale-v2.txt`), Q8_0 bias/residual/GELU epilogue fusion (`d3d12-gemm-epilogue.txt`) and vision LayerNorm affine fusion (`d3d12-ln-affine.txt`) are on by default with exact `0` opt-out. Q4_K/Q6_K F32X v2 (`d3d12-gemm-f32x-v2.txt`), GDN prefill v3 split columns (`d3d12-gdn-split.txt`), tower flash-attention QT=32 x KVSTEP=64 (`d3d12-fa-tower64.txt`) and vec4 elementwise kernels (`d3d12-elem-vec4.txt`) remain opt-in.
 - **Vision RoPE positions stay in their staging slot.** The staged-position path for vision/MRoPE now advances the staging offset, so later parameters in the same submission cannot overwrite the positions.
 - **Faster CI.** UWP caches prebuilt ggml/llama-common static libs alongside the DXIL shader headers, skips prebuilds on an exact cache hit, and runs the two library prebuilds concurrently; the Linux workflow installs dependencies, lints, and runs independent Python test suites concurrently.
-- **Qwen35 fused shortconv.** The qwen35/qwen35moe builders mark both shortconv reads with `ggml_set_output` (`pin_state_out` on `build_conv_state`), preventing allocator reuse through SSM_CONV. `d3d12-shortconv-fused.txt` is default-on for qwen35/qwen35moe with exact `0` opt-out and opt-in for lfm2/lfm2moe via `d3d12-shortconv-fused.txt=1`.
-- **The Ministral Reasoning default system asks for the angle think block (#1).** `kMistralReasoningSystem` is now the pt-BR instruction that requests a `<think>…</think>` monologue before the final answer, replacing the model card's square-`[THINK]` template text. The splitter still recognises both delimiter families and the square tokens stay preserved (the weights were trained with them), so a square-tagged reply still splits into reasoning and content.
-- **F32X is the default Q4 path on Xbox One S (SM 5.1) (#1).** The default is on when the shader model is 5.1; `d3d12-f32x.txt` still overrides both ways, and SM 6.x keeps q8_K for its dot4 intrinsic.
+- **Qwen35 fused shortconv.** The qwen35/qwen35moe builders mark both shortconv reads with `ggml_set_output` (`pin_state_out` on `build_conv_state`), preventing allocator reuse through SSM_CONV. `d3d12-shortconv-fused.txt` is default-on for qwen35/qwen35moe with exact `0` opt-out and opt-in for other architectures via `d3d12-shortconv-fused.txt=1`.
 - **Pipelined Q4_K/Q6_K GEMM is default-on on Xbox One S.** The software-pipelined 64x64 path applies by default on Shader Model 5.1; exact `0` in `d3d12-gemm-pipe.txt` opts out, other shader models keep the opt-in behavior, and a missing or failed PSO blob falls back to the shipping GEMM.
-- **Chat can reply with existing and newly personalized short-context GGUFs (#762).** The console and LAN API fit the reply to the context declared by the trained model. Existing personalizations work without retraining.
+- **F32X is the default Q4 path on Xbox One S (SM 5.1).** A fresh LocalState had
+  no `d3d12-f32x.txt`, so the Q4_K/Q4_0 matmuls fell back to per-column MMV and
+  prefill measured 14.81 tok/s. The default is now on when the shader model is
+  5.1 (the knob file still overrides both ways; SM 6.x keeps q8_K, which its
+  dot4 intrinsic accelerates). Measured on console with the knob absent: prefill
+  14.81 → 73.40 tok/s, decode 6.30 → 7.71 tok/s.
 
 ## [1.12.1]
 
@@ -85,8 +101,6 @@ User-facing notes: [docs/releases/v1.10.0.md](docs/releases/v1.10.0.md).
 
 ## [1.9.0]
 
-User-facing notes: [docs/releases/v1.9.0.md](docs/releases/v1.9.0.md).
-
 - **A LAN API failure is no longer reported as a malformed request (#591).** Chat, embeddings, preferences and images answered every exception that escaped the handler with `400 malformed request body`, out of memory included, and logged nothing. Only a Json accessor failure (a field of the wrong type, a missing key) is still a 400. Out of memory is `503` `out of memory`, anything else `500`, and every case is logged as `[xllama] api: <route> failed (…)` with the HRESULT or `what()`. The mapping lives in `api_failure.h`. Reported downstream by christopherbearman (`d330574`).
 - **Standard benchmarks on the host (#597).** `scripts/eval-host-standard.py` scores a GGUF on HellaSwag, WinoGrande, ARC and MMLU through `llama-perplexity`, over datasets pinned by revision and SHA256 in `bench/eval/standard-datasets.json`, and appends JSONL rows with accuracy and stderr. `scripts/eval-standard-generative.py` scores frozen 100-item IFEval and GSM8K subsets through any OpenAI-compatible endpoint, so the same subset runs on host `llama-server` and on the console LAN API. The numbers are informational: H9 stays the promotion gate, and the loglikelihood tasks cannot run on the console because the LAN API returns no logprobs.
 - **Long-prompt prefill knobs measured on Series S (#582).** 36 paired A/B runs (`bench/results/2026-11-26-prefill-knobs/`): the shipped configuration (auto flash attention, which this pin resolves to on for the CPU, `n_ubatch` 512, f16 KV) is within 3 % of the fastest arm. Flash attention off costs 31–54 %, q8_0 KV 51–76 % (it saves 44–420 MiB), `n_ubatch` 256 3–5 %; 1024 gains 0.5–2.9 % for 43–73 MiB. Defaults are unchanged. To measure it: `bench-xbox-ort.sh --flash-attn 0|1` (`bench_flash_attn.txt`, host tag `-fa0/-fa1`), `bench-paired-knob.sh --a-arg/--b-arg` and `--retries`, `paired-bench-summary.py --report`, and llama.cpp's flash attention resolution now reaches `xllama.log`.
@@ -142,8 +156,6 @@ User-facing notes: [docs/releases/v1.9.0.md](docs/releases/v1.9.0.md).
 
 ## [1.8.1]
 
-User-facing notes: [docs/releases/v1.8.1.md](docs/releases/v1.8.1.md).
-
 - **Device Portal credentials off argv.** Console scripts pass `XBOX_USER`/`XBOX_PASS` to curl through a 0600 `-K` config file instead of `-u` on the command line.
 
 - **Opt-in GPU ROPE for d3d12 GGUF layers.** With
@@ -154,9 +166,9 @@ User-facing notes: [docs/releases/v1.8.1.md](docs/releases/v1.8.1.md).
   #511 (operator-declared, Series X) matched logits bit for bit for the three
   models and two ubatch sizes tried. Series S self-test at `d599486`
   (correctness and bit-identity only, no speed claim):
-  [`d3d12-selftest-d599486-rope-20261124.csv`](bench/results/d3d12-selftest-d599486-rope-20261124.csv)
+  `d3d12-selftest-d599486-rope-20261124.csv`
   (`--require-rope`, GATE=PASS 34/34, all ten `rope_*` rows bit-identical).
-  Details: [GGUF GPU decode](docs/gguf-gpu-decode.md).
+  Details: GGUF GPU decode.
 
 - **Granite 4.x chat renderer (#525).** `chat_format_for` selects
   `<|start_of_role|>…<|end_of_role|>…<|end_of_text|>` for ids and filenames
@@ -177,7 +189,7 @@ User-facing notes: [docs/releases/v1.8.1.md](docs/releases/v1.8.1.md).
   `bench/results/d3d12-selftest-151804d-20261124.csv`, about 11% below the
   2048×2048 row; not a product speed claim). Catalogue Q4_0 / Q6_K models
   are unchanged. See
-  [GGUF GPU decode](docs/gguf-gpu-decode.md).
+  GGUF GPU decode.
 
 - **Hybrid-cache prefix snapshots.** GGUF sessions already reuse a supported
   KV prefix and fall back to a full prefill when a hybrid cache (LFM2) refuses
@@ -205,13 +217,11 @@ User-facing notes: [docs/releases/v1.8.1.md](docs/releases/v1.8.1.md).
 
 ## [1.8.0]
 
-User-facing notes: [docs/releases/v1.8.0.md](docs/releases/v1.8.0.md).
-
 - **Opt-in GPU bias ADD for d3d12 GGUF layers (#504, contributed by Chorss).** With
   `LocalState\d3d12-bias-add.txt` set to `1`, the F32 bias ADD after a
   projection runs on the d3d12 backend, so it no longer ends the GPU split.
   This affects models with biases, such as Qwen2.5 and Bielik. The default stays off. See
-  [GGUF GPU decode](docs/gguf-gpu-decode.md).
+  GGUF GPU decode.
 
 - **SSE for LAN tool proposals.** Requests with `stream: true` receive the
   parsed assistant output and indexed tool calls as SSE, followed by the
@@ -256,7 +266,7 @@ User-facing notes: [docs/releases/v1.8.0.md](docs/releases/v1.8.0.md).
   schema is unchanged. One Series S run of package 1.7.0.1667
   (`lfm25-350m`, knob on) produced the lines for layers 0–15 and
   `unattributed`, with no timestamp left missing
-  ([evidence](docs/research/evidence/2026-11-18-d3d12-layer/README.md)).
+  (evidence removed with the legacy research).
   On the same package the shared opt-in (dispatch timing and layer lines
   are one file) costs about the same as that per-dispatch knob: prefill
   unchanged and about 4 % of decode on
@@ -264,7 +274,7 @@ User-facing notes: [docs/releases/v1.8.0.md](docs/releases/v1.8.0.md).
   3 % of prefill, and that prefill cell is wider. Peak memory on the GPU
   arms is unchanged. A paired CPU arm shows the host working set rising
   when layers move to the GPU (42 MB, 50 MB and 122 MB). Diagnostic only
-  ([evidence](docs/research/evidence/2026-11-18-d3d12-layer-overhead/README.md)).
+  (evidence removed with the legacy research).
 
 - **Per-dispatch GPU timing (#421).** With `d3d12-dispatch-timing.txt` = `1`
   in LocalState, the d3d12 backend times every dispatch and logs, after each
@@ -373,9 +383,8 @@ User-facing notes: [docs/releases/v1.8.0.md](docs/releases/v1.8.0.md).
 
 ## [1.7.0] - 2026-11-10
 
-User-facing notes: [docs/releases/v1.7.0.md](docs/releases/v1.7.0.md).
 Released as `v1.7.0.0` from CI package 1.7.0.1495, which completed Series S
-acceptance; receipts and limitations are linked from the notes. Host-side
+acceptance; receipts and limitations are preserved in git history. Host-side
 validation tooling merged after the candidate (#423 strict numerical parity
 comparisons, #424 attributable ORT profile reports) and the #425 GPU
 acceleration baseline are in the tag; they do not change package inputs.
@@ -710,7 +719,7 @@ acceleration baseline are in the tag; they do not change package inputs.
   recorded. Wired into sessions by D2b (entry above).
 
 - **GGUF GPU decode design + probe D1** (#228). Design SSOT
-  [`docs/gguf-gpu-decode.md`](docs/gguf-gpu-decode.md): a ggml backend `d3d12`
+  `docs/gguf-gpu-decode.md`: a ggml backend `d3d12`
   owned by xllama (matmul-only first, opt-in), cost model and predeclared D1/D2
   gates. New `gpustep.flag` / `gpustep-inproc.flag` probe (round trip,
   simulated token per model, heap bandwidth, in-XAML run),
@@ -731,7 +740,7 @@ acceleration baseline are in the tag; they do not change package inputs.
 
 - **FloppyLM experiment (docs only).** Extreme-compression Tiny GPT
   (`floppy_4mb` class) is not an xllama engine. SSOT
-  [`docs/floppylm.md`](docs/floppylm.md); checklist in `ROADMAP.md`.
+  `docs/floppylm.md`; checklist in `ROADMAP.md`.
   [PR #301](https://github.com/gianlucamazza/xllama/pull/301) closed without
   merge on 2026-10-01; this repository keeps no FloppyLM engine. No quality
   or speed claim.

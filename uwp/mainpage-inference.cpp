@@ -87,7 +87,7 @@ void MainPageController::SaveKvSnapshotAsync() {
         return;
     // Thinking models: the saved history holds the STRIPPED answer while the KV
     // holds the full <think> stream, so the #170a prefix diff always diverges
-    // inside the first assistant turn on return — and on LFM's hybrid cache a
+    // inside the first assistant turn on return — and on a hybrid cache a
     // tail rewind is refused, collapsing to a full re-prefill. The snapshot
     // would cost tens of MB of writes to buy nothing.
     if (chat_format().strip_thinking_content)
@@ -188,145 +188,12 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     const PromptPlan plan = BuildPromptPlan(user_text);
     std::string full_prompt = plan.prompt;
 
-    // Is the base model a GGUF (llama.cpp backend)? On Xbox llama.cpp is CPU-only
-    // (no ggml GPU backend), so EP routing is meaningless and stays gated off for
-    // GGUF (below). KV-cache reuse, however, IS supported: LlamaSession keeps a
-    // persistent llama_context, so a reuse turn appends only the delta (turn-2
-    // prefill 4.07×). Reuse is gated by kv_reuse_supported_for_model(), not by
-    // this flag.
-    bool base_is_gguf = false;
-    {
-        // Cached: this runs on the UI thread on every turn, and the manifest
-        // JSON only changes on a catalogue mutation (which invalidates).
-        const auto& manifest = CachedManifest();
-        const auto* e = ::xllama::FindManifestEntry(manifest, m_model_filename);
-        base_is_gguf = e && e->kind == L"gguf";
-    }
-
-    // Stage 3: decide EP routing once per conversation (sticky — the KV cache is
-    // per-EP). m_active_model is cleared on new/loaded chat, so this fires on the
-    // first turn and stays fixed after. Default (m_routing==0) keeps the CPU model.
-    if (m_active_model.empty()) {
-        // Filesystem probe (LocalState + InstalledPath stats) — only the sticky
-        // first-turn decision consumes it, so keep it off the per-turn path (#174).
-        // GPU is available only when every weight/data pin classifies Ok on a
-        // size-only listing (`weight_pins_verified`), the LocalState `.complete`
-        // marker exists (hashes ran at download/promotion), and no model write
-        // is in flight. Licence and notice rows do not participate. The loose
-        // "any ONNX/GGUF exists" probe used to route a long turn at a
-        // still-downloading DML tree (#370).
-        const std::wstring gpu_name = ::xllama::utf8_to_wstring(m_gpu_model);
-        auto local_folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
-        const std::wstring local_gpu_dir =
-            std::wstring(local_folder.Path().c_str()) + L"\\models\\" + gpu_name;
-        std::vector<PresentFile> gpu_present;
-        std::vector<ManifestFilePin> gpu_pins;
-        {
-            const auto& manifest = CachedManifest();
-            if (const auto* e = ::xllama::FindManifestEntry(manifest, gpu_name)) {
-                gpu_present.reserve(e->files.size());
-                gpu_pins.reserve(e->files.size());
-                for (const auto& f : e->files) {
-                    uint64_t sz = 0;
-                    std::error_code ec;
-                    const auto p = std::filesystem::path(local_gpu_dir) / f.filename;
-                    if (std::filesystem::is_regular_file(p, ec)) {
-                        const auto n = std::filesystem::file_size(p, ec);
-                        if (!ec)
-                            sz = static_cast<uint64_t>(n);
-                    }
-                    gpu_present.push_back({f.filename, sz, {}});
-                    gpu_pins.push_back(make_file_pin(f.filename, f.approx_bytes,
-                                                     ::xllama::wstring_to_utf8(f.sha256),
-                                                     ::xllama::wstring_to_utf8(f.role)));
-                }
-            }
-        }
-        const bool expected_verified = ::xllama::gpu_tree_ready_for_routing(
-            ::xllama::weight_pins_verified(gpu_present, gpu_pins),
-            ::xllama::ModelDownloader::IsComplete(local_gpu_dir));
-        const bool write_in_progress = ::xllama::ModelDownloader::WriterGate().busy();
-        const auto gpu_state = ::xllama::gpu_route_readiness(expected_verified, write_in_progress);
-        const bool gpu_provisioned =
-            ::xllama::gpu_ready_for_routing(expected_verified, write_in_progress);
-        const bool loose_present =
-            expected_verified ? true : ::xllama::IsModelProvisioned(gpu_name);
-        ::xllama::RoutingSettings rs;
-        rs.mode = static_cast<::xllama::RoutingMode>(m_routing);
-        // This fork ships no DML backend: EP routing cannot apply to a GGUF
-        // base model. A stale settings.json with routing=1 must not block
-        // the turn demanding an ONNX model that will never be used.
-        if (base_is_gguf)
-            rs.mode = ::xllama::RoutingMode::CpuOnly;
-        rs.cpu_model = ::xllama::wstring_to_utf8(m_model_filename);
-        rs.gpu_model = m_gpu_model;
-
-        int n_tok = 0;
-        if (m_routing == 2 && !base_is_gguf) {
-            // Exact count only when the CPU session is already resident (a
-            // name-compare no-op). The previous shape loaded the CPU model
-            // just to tokenize — ON THE UI THREAD — and then could tear it
-            // down for the DML model (+1.2 s, uwp-constraints §5, 2786 ms vs
-            // 1570 ms). With no session resident the role's chars-per-token
-            // estimate sizes it. Either way routing sees at most the context
-            // ceiling, which is what fit_prompt will prefill (#133).
-            // try_lock: if the hub is busy (LAN API mid-turn) fall back to the
-            // estimator rather than blocking the UI thread.
-            auto& hub = ::xllama::session_hub();
-            std::unique_lock<std::mutex> hub_lk(hub.mtx, std::try_to_lock);
-            const int counted = (hub_lk.owns_lock() && hub.session && hub.model == rs.cpu_model)
-                                    ? hub.session->count_tokens(full_prompt)
-                                    : ::xllama::estimate_tokens_from_chars(full_prompt.size(),
-                                                                           plan.chars_per_token);
-            n_tok = ::xllama::routing_prompt_tokens(counted, plan.n_ctx);
-        }
-
-        // #91/#95: for a gpu_model that is not a parity-validated DML text asset,
-        // decide_routing resolves every mode to the CPU model and the GPU model is
-        // intentionally not provisioned — a missing gpu_model must not block the
-        // turn or nag the user. A validated asset that is only partial or mid-write
-        // is not "missing": fall through to CPU via gpu_provisioned == false.
-        const bool warn_gpu_missing =
-            ::xllama::dml_text_model_ok(m_gpu_model) && !loose_present && !write_in_progress;
-        if (gpu_state != ::xllama::GpuRouteReadiness::Ready &&
-            ::xllama::dml_text_model_ok(m_gpu_model) && !warn_gpu_missing &&
-            (m_routing == 1 || (m_routing == 2 && !base_is_gguf && n_tok > rs.token_threshold))) {
-            ::xllama::log_output(::xllama::gpu_route_fallback_log(gpu_state));
-        }
-        if (m_routing == 1 && warn_gpu_missing && !base_is_gguf) {
-            SetStatus(L"GPU model '" + ::xllama::utf8_to_wstring(m_gpu_model) +
-                          L"' is not on this console.\n"
-                          L"Upload it to LocalState\\models\\" +
-                          ::xllama::utf8_to_wstring(m_gpu_model) +
-                          L" via Device Portal or USB (see docs/model-selection.md).",
-                      StatusKind::Error);
-            SetRunning(false);
-            return true;
-        }
-        if (m_routing == 2 && n_tok > rs.token_threshold && warn_gpu_missing) {
-            SetStatus(L"GPU model '" + ::xllama::utf8_to_wstring(m_gpu_model) +
-                          L"' is not on this console — staying on CPU.\n"
-                          L"Upload it to LocalState\\models\\" +
-                          ::xllama::utf8_to_wstring(m_gpu_model) + L" to enable auto-routing.",
-                      StatusKind::Error);
-            SetRunning(false);
-            return true;
-        }
-
-        const auto decision = ::xllama::decide_routing(rs, n_tok, base_is_gguf, gpu_provisioned);
-        m_active_model = ::xllama::utf8_to_wstring(decision.active_model);
-
-        if (m_routing == 1) {
-            ::xllama::log_output("[xllama] routing: gpu-only\n");
-        } else if (m_routing == 2 && !base_is_gguf) {
-            char rbuf[160];
-            snprintf(rbuf, sizeof(rbuf),
-                     "[xllama] routing: auto → %s (%d tok, threshold %d, model=%s)\n",
-                     decision.use_gpu ? "gpu" : "cpu", decision.token_count, rs.token_threshold,
-                     decision.active_model.c_str());
-            ::xllama::log_output(rbuf);
-        }
-    }
+    // The active model for this conversation. This fork ships no DML backend,
+    // so there is no EP routing to decide: the catalogue model runs directly
+    // (GGUF on the D3D12 backend). m_active_model is cleared on new/loaded
+    // chat, so this assignment fires on the first turn and stays fixed after.
+    if (m_active_model.empty())
+        m_active_model = m_model_filename;
 
     // KV-cache reuse decision (continuous decoding). Reuse only when enabled, the
     // persistent generator already holds this conversation (m_kv_valid), and the
@@ -337,10 +204,8 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     // otherwise we (re)prefill the full prompt — which also (re)seeds the persistent generator.
     const std::string routed_model =
         ::xllama::wstring_to_utf8(m_active_model.empty() ? m_model_filename : m_active_model);
-    // KV reuse now works for both backends: ORT-GenAI (persistent generator) and
-    // GGUF/llama.cpp (persistent llama_context in LlamaSession). ep_kv_ok still
-    // excludes the DirectML routing model (continuous decoding unsupported there).
-    const bool ep_kv_ok = ::xllama::kv_reuse_supported_for_model(routed_model);
+    // KV reuse runs on the persistent llama_context (LlamaSession): a reuse
+    // turn appends only the delta instead of re-prefilling.
     // #169: on the llama backend a trimmed round no longer forces a full
     // re-prefill — the session evicts the oldest resident tokens (context
     // shift) when the delta would overflow n_ctx, keeping long chats in the
@@ -349,8 +214,8 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     const bool shift_capable = ::xllama::model_uses_llama_backend(routed_model);
     const bool expect_overflow =
         plan.estimated_tokens > ::xllama::max_prompt_tokens_for_n_ctx(plan.n_ctx);
-    bool do_reuse = m_kv_reuse && m_kv_valid && (!expect_overflow || shift_capable) && ep_kv_ok;
-    bool kv_reuse = m_kv_reuse && ep_kv_ok;
+    bool do_reuse = m_kv_reuse && m_kv_valid && (!expect_overflow || shift_capable);
+    bool kv_reuse = m_kv_reuse;
     std::string delta_prompt = do_reuse ? BuildDeltaPrompt(user_text) : std::string();
 
     // Record user message in history AFTER building prompt (avoids duplicate)
@@ -389,8 +254,8 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     // the UI thread, where the catalogue cache and m_sampling live.
     const ::xllama::ResolvedSampling sampling = ModelSampling(::xllama::utf8_to_wstring(model));
 
-    std::thread([self, full_prompt, delta_prompt, do_reuse, kv_reuse, ep_kv_ok, model, fmt,
-                 sys_prefix, kv_path, dispatcher, plan_turns, user_text, system_prompt, plan_n_ctx,
+    std::thread([self, full_prompt, delta_prompt, do_reuse, kv_reuse, model, fmt, sys_prefix,
+                 kv_path, dispatcher, plan_turns, user_text, system_prompt, plan_n_ctx,
                  reply_setting, sampling, compute_permit, prompt_w]() mutable {
         try {
             if (!compute_permit) {
@@ -497,7 +362,7 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
                 ::xllama::apply_resolved_sampling(sampling, gp);
                 gp.abort_flag = &self->m_abort;
                 gp.stop_sequences = fmt.stop_sequences;
-                // Mistral's [THINK] / [/THINK] are special tokens: keep them in
+                // A square [THINK] / [/THINK] pair can be special tokens: keep them in
                 // the text so postprocess_output can separate reasoning.
                 gp.preserved_tokens = fmt.preserved_tokens;
                 gp.reuse_kv = reuse;
@@ -640,56 +505,55 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
                 ::xllama::log_output(
                     "[xllama] postprocess left no answer (truncated reasoning block)\n");
             }
-            dispatcher.RunAsync(
-                CoreDispatcherPriority::Normal,
-                [self, metrics, res, output_text, was_aborted, ep_kv_ok, thinking_only]() {
-                    const bool complete = res.completed_reply(was_aborted);
-                    self->m_metricsText.Text(metrics);
-                    self->m_last_inference = res;
-                    self->m_live_decode_tok_s.reset();
-                    self->m_live_tokens.reset();
-                    if (self->m_debug_dashboard)
-                        self->RefreshDebugDashboard();
-                    const wchar_t* status_text = L"Error";
-                    StatusKind status_kind = StatusKind::Error;
-                    if (was_aborted) {
-                        status_text = L"Cancelled";
-                        status_kind = StatusKind::Info;
-                    } else if (res.success && thinking_only) {
-                        // Not a failure and not a normal answer: the model spent the
-                        // whole budget reasoning.
-                        status_text = L"Reasoning cut off — raise Max new tokens";
-                        status_kind = StatusKind::Info;
-                    } else if (res.success) {
-                        status_text = L"Done";
-                        status_kind = StatusKind::Success;
-                    }
-                    self->SetStatus(status_text, status_kind);
-                    self->SetRunning(false); // also stops timer + flushes remaining tokens
-                    // KV-reuse bookkeeping: the persistent generator now holds this
-                    // turn only if it completed cleanly. On failure or abort, force a
-                    // fresh generator (full re-prefill) next turn.
-                    if (self->m_kv_reuse && complete && ep_kv_ok) {
-                        self->m_kv_valid = true;
-                        self->m_kv_last_ended_with_stop = res.ended_with_stop;
-                    } else {
-                        self->m_kv_valid = false;
-                    }
-                    // Keep previously streamed text, including incomplete replies.
-                    if (!output_text.empty()) {
-                        xllama::ui::ChatMessage amsg;
-                        amsg.role = xllama::ui::MessageRole::Assistant;
-                        amsg.content = output_text;
-                        amsg.ts_unix = static_cast<int64_t>(std::time(nullptr));
-                        amsg.partial = !complete;
-                        self->m_current.messages.push_back(std::move(amsg));
-                    }
-                    self->SaveCurrentConversation();
-                    if (complete && !output_text.empty())
-                        self->FinalizeStreamedTurn(output_text);
-                    else if (!complete)
-                        self->RenderConversation();
-                });
+            dispatcher.RunAsync(CoreDispatcherPriority::Normal, [self, metrics, res, output_text,
+                                                                 was_aborted, thinking_only]() {
+                const bool complete = res.completed_reply(was_aborted);
+                self->m_metricsText.Text(metrics);
+                self->m_last_inference = res;
+                self->m_live_decode_tok_s.reset();
+                self->m_live_tokens.reset();
+                if (self->m_debug_dashboard)
+                    self->RefreshDebugDashboard();
+                const wchar_t* status_text = L"Error";
+                StatusKind status_kind = StatusKind::Error;
+                if (was_aborted) {
+                    status_text = L"Cancelled";
+                    status_kind = StatusKind::Info;
+                } else if (res.success && thinking_only) {
+                    // Not a failure and not a normal answer: the model spent the
+                    // whole budget reasoning.
+                    status_text = L"Reasoning cut off — raise Max new tokens";
+                    status_kind = StatusKind::Info;
+                } else if (res.success) {
+                    status_text = L"Done";
+                    status_kind = StatusKind::Success;
+                }
+                self->SetStatus(status_text, status_kind);
+                self->SetRunning(false); // also stops timer + flushes remaining tokens
+                // KV-reuse bookkeeping: the persistent generator now holds this
+                // turn only if it completed cleanly. On failure or abort, force a
+                // fresh generator (full re-prefill) next turn.
+                if (self->m_kv_reuse && complete) {
+                    self->m_kv_valid = true;
+                    self->m_kv_last_ended_with_stop = res.ended_with_stop;
+                } else {
+                    self->m_kv_valid = false;
+                }
+                // Keep previously streamed text, including incomplete replies.
+                if (!output_text.empty()) {
+                    xllama::ui::ChatMessage amsg;
+                    amsg.role = xllama::ui::MessageRole::Assistant;
+                    amsg.content = output_text;
+                    amsg.ts_unix = static_cast<int64_t>(std::time(nullptr));
+                    amsg.partial = !complete;
+                    self->m_current.messages.push_back(std::move(amsg));
+                }
+                self->SaveCurrentConversation();
+                if (complete && !output_text.empty())
+                    self->FinalizeStreamedTurn(output_text);
+                else if (!complete)
+                    self->RenderConversation();
+            });
         } catch (const std::exception& ex) {
             ::xllama::log_output(std::string("[xllama] thread terminated: ") + ex.what() + "\n");
             dispatcher.RunAsync(CoreDispatcherPriority::Normal, [self]() {
@@ -723,28 +587,17 @@ void MainPageController::OnRunClick(IInspectable const&, RoutedEventArgs const&)
 }
 
 void MainPageController::OnCancelClick(IInspectable const&, RoutedEventArgs const&) {
-    // Which job this targets is policy, and it lives in cancel_policy.h where
-    // the host tests can reach it — the combination that shipped broken (image
-    // running, generic flag also set) is not reproducible from this file.
-    // m_is_running is the generic flag: SetRunning() is called by both jobs,
-    // so it is passed last and the specific flags decide.
-    switch (::xllama::cancel_target(m_diffuse_running.load(), m_is_running.load())) {
-    case ::xllama::CancelTarget::Image:
-        ::xllama::write_local_text("diffuse-cancel.flag", "cancel");
-        SetStatus(L"Cancelling image...");
-        m_cancelButton.IsEnabled(false);
-        return;
-    case ::xllama::CancelTarget::Text:
+    // Text inference is the only job behind the Cancel button now (the image
+    // generation lane was removed); the abort flag is polled per token.
+    if (m_is_running.load()) {
         m_abort.store(true);
         SetStatus(L"Cancelling...");
         m_cancelButton.IsEnabled(false);
         return;
-    case ::xllama::CancelTarget::None:
-        // Reachable from the B button on an idle chat, never from the Cancel
-        // button (which is disabled unless a job runs). Doing nothing is the
-        // whole point: there is no job to abort.
-        return;
     }
+    // Reachable from the B button on an idle chat, never from the Cancel
+    // button (which is disabled unless a job runs). Doing nothing is the
+    // whole point: there is no job to abort.
 }
 
 } // namespace xllama

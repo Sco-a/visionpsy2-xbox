@@ -145,7 +145,7 @@ TEST_CASE("ggml_d3d12: supports_op rules for MUL_MAT") {
     t.src0_contiguous = false;
     CHECK_FALSE(d3d12_mm_supported(t));
 
-    // Coder-3B tied lm_head: 151936 rows → 37984 groups, inside the limit.
+    // A tied lm_head: 151936 rows → 37984 groups, inside the limit.
     CHECK(d3d12_mm_supported(decode_desc(GGML_TYPE_Q6_K, 151936, 2048)));
     CHECK_FALSE(d3d12_mm_supported(decode_desc(GGML_TYPE_Q6_K, 4 * 65536, 2048)));
 }
@@ -212,12 +212,12 @@ TEST_CASE("ggml_d3d12: dispatch planner") {
 }
 
 TEST_CASE("ggml_d3d12: kernel width follows K (D2a runs 1 and 2)") {
-    CHECK(d3d12_mm_threads(1024) == 64); // lm_head of LFM2.5-350M
+    CHECK(d3d12_mm_threads(1024) == 64); // a narrow lm_head
     CHECK(d3d12_mm_threads(2048) == 64); // most projections
     CHECK(d3d12_mm_threads(3840) == 64);
     CHECK(d3d12_mm_threads(4096) == 128);  // first width with 16 chunks
-    CHECK(d3d12_mm_threads(8192) == 128);  // LFM2.5-1.2B ffn_down
-    CHECK(d3d12_mm_threads(11008) == 128); // Coder-3B ffn_down
+    CHECK(d3d12_mm_threads(8192) == 128);  // a wide ffn_down
+    CHECK(d3d12_mm_threads(11008) == 128); // a wider ffn_down
 }
 
 TEST_CASE("ggml_d3d12: Q4_K F32X default follows the shader model") {
@@ -263,7 +263,7 @@ TEST_CASE("ggml_d3d12: kernel emulation matches the CPU backend (q8 activations)
         {GGML_TYPE_IQ3_XXS, 13, 1024},
         // 9 super-blocks: 1890-byte rows, odd rows start 2-byte aligned.
         {GGML_TYPE_Q6_K, 6, 2304},
-        // Coder-3B ffn_down width: 43 super-blocks, 9030-byte rows.
+        // A wide ffn_down: 43 super-blocks, 9030-byte rows.
         {GGML_TYPE_Q6_K, 3, 11008},
         {GGML_TYPE_Q4_0, 5, 2304},
         {GGML_TYPE_Q5_K, 5, 2304},
@@ -318,29 +318,29 @@ TEST_CASE("ggml_d3d12: GPU-layer request maps to llama params") {
     llama_context_params cp = llama_context_default_params();
     const bool kqv_default = cp.offload_kqv;
     REQUIRE(cp.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO);
-    apply_gguf_gpu_context(0, cp, gguf_gpu_outputs_max(false, false));
+    apply_gguf_gpu_context(0, cp, gguf_gpu_outputs_max(false));
     CHECK(cp.offload_kqv == kqv_default);
     CHECK(cp.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO);
     const uint32_t outputs_default = cp.n_outputs_max;
-    apply_gguf_gpu_context(0, cp, gguf_gpu_outputs_max(false, false));
+    apply_gguf_gpu_context(0, cp, gguf_gpu_outputs_max(false));
     CHECK(cp.n_outputs_max == outputs_default);
-    apply_gguf_gpu_context(28, cp, gguf_gpu_outputs_max(false, false));
+    apply_gguf_gpu_context(28, cp, gguf_gpu_outputs_max(false));
     CHECK_FALSE(cp.offload_kqv);   // KV and attention stay on the CPU
     CHECK(cp.n_outputs_max == 1u); // compute reserve sized for one logits row (#309)
     // Same attention as the CPU-only path, where AUTO resolves to enabled.
     CHECK(cp.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_ENABLED);
     llama_context_params no_fa = llama_context_default_params();
     no_fa.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
-    apply_gguf_gpu_context(28, no_fa, gguf_gpu_outputs_max(false, false));
+    apply_gguf_gpu_context(28, no_fa, gguf_gpu_outputs_max(false));
     CHECK(no_fa.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED); // a caller's choice stands
 
     // llama.cpp asserts when a batch asks for more outputs than n_outputs_max,
-    // so the cap follows what the context will request: a prompt-lookup verify
-    // batch reads 1 + draft rows, an embedding context every token.
-    CHECK(gguf_gpu_outputs_max(false, true) == 1u + kGgufSpecDraftK);
-    CHECK(gguf_gpu_outputs_max(true, false) == 0u);
+    // so the cap follows what the context will request: one row for prefill
+    // and decode, every token for an embedding context.
+    CHECK(gguf_gpu_outputs_max(false) == 1u);
+    CHECK(gguf_gpu_outputs_max(true) == 0u);
     llama_context_params emb = llama_context_default_params();
-    apply_gguf_gpu_context(28, emb, gguf_gpu_outputs_max(true, true));
+    apply_gguf_gpu_context(28, emb, gguf_gpu_outputs_max(true));
     CHECK(emb.n_outputs_max == outputs_default); // left to llama.cpp
 
 #if !defined(_WIN32)
@@ -494,7 +494,7 @@ TEST_CASE("ggml_d3d12: GET_ROWS rules and tied-embedding placement") {
 }
 
 TEST_CASE("ggml_d3d12: bias ADD rules") {
-    // Qcur = ggml_add(Qcur, wq_b) in build_qkv: Qwen2.5-Coder-3B q_proj, decode.
+    // Qcur = ggml_add(Qcur, wq_b) in build_qkv: a q_proj, decode.
     D3d12AddDesc d;
     d.ne00 = 2048;
     d.ne01 = 1;
@@ -588,44 +588,6 @@ TEST_CASE("llama_gpu: token_embd type and tie read from the GGUF header") {
     CHECK_FALSE(gguf_embedding_info("no-such-file.gguf", &t, &has_output));
     std::remove(tied.c_str());
     std::remove(untied.c_str());
-}
-
-// Opt-in: XLLAMA_TEST_MODEL=/path/to/model.gguf. The GPU-path context params
-// must accept a prompt-lookup verify batch (1 + draft logits): with
-// n_outputs_max = 1 llama.cpp aborts in output_reserve. Runs on the CPU — the
-// cap is a llama.cpp context rule, not a d3d12 one.
-TEST_CASE("llama_gpu: GPU-path context accepts a prompt-lookup verify batch (opt-in)") {
-    const char* model_env = std::getenv("XLLAMA_TEST_MODEL");
-    if (!model_env) {
-        MESSAGE("XLLAMA_TEST_MODEL not set — skipping");
-        return;
-    }
-    llama_model* model = llama_model_load_from_file(model_env, llama_model_default_params());
-    REQUIRE(model);
-    llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = 512;
-    apply_gguf_gpu_context(1, cp, gguf_gpu_outputs_max(false, true));
-    llama_context* ctx = llama_init_from_model(model, cp);
-    REQUIRE(ctx);
-    const llama_vocab* vocab = llama_model_get_vocab(model);
-    std::vector<llama_token> toks(16);
-    const int n = llama_tokenize(vocab, "The quick brown fox", 19, toks.data(), 16, true, false);
-    REQUIRE(n > 0);
-    CHECK(llama_decode(ctx, llama_batch_get_one(toks.data(), n)) == 0);
-    const int n_verify = 1 + kSpecDraftKDefault;
-    llama_batch b = llama_batch_init(n_verify, 0, 1);
-    for (int i = 0; i < n_verify; ++i) {
-        b.token[i] = toks[static_cast<std::size_t>(i % n)];
-        b.pos[i] = n + i;
-        b.n_seq_id[i] = 1;
-        b.seq_id[i][0] = 0;
-        b.logits[i] = 1;
-    }
-    b.n_tokens = n_verify;
-    CHECK(llama_decode(ctx, b) == 0);
-    llama_batch_free(b);
-    llama_free(ctx);
-    llama_model_free(model);
 }
 
 TEST_CASE("d3d12: phase counters never report missing GPU time as zero") {
@@ -876,7 +838,7 @@ TEST_CASE("d3d12: a requested dispatch profile accounts for unavailable query re
 }
 
 TEST_CASE("ggml_d3d12: ROPE rules") {
-    // Qwen2.5-Coder-3B q after the bias ADD, decode: [128, 16, 1].
+    // q after the bias ADD, decode: [128, 16, 1].
     D3d12RopeDesc d;
     d.ne0 = 128;
     d.ne1 = 16;
@@ -1096,7 +1058,7 @@ void rope_parity(int mode, int ne0, int heads, int tokens, int n_dims, float fre
 } // namespace
 
 TEST_CASE("ggml_d3d12: ROPE cache + mul/sub matches ggml-cpu rope") {
-    const float kBase = 1000000.0f; // Qwen2.5-Coder
+    const float kBase = 1000000.0f; // an extended-context base
     for (int mode : {kD3d12RopeModeNormal, kD3d12RopeModeNeox}) {
         rope_parity(mode, 128, 16, 1, 128, kBase, 1.0f, 1.0f);    // decode, q
         rope_parity(mode, 128, 2, 1, 128, kBase, 1.0f, 1.0f);     // decode, GQA k
@@ -1106,7 +1068,7 @@ TEST_CASE("ggml_d3d12: ROPE cache + mul/sub matches ggml-cpu rope") {
         rope_parity(mode, 8, 3, 5, 8, 10000.0f, 0.25f, 1.0f);     // freq_scale
         rope_parity(mode, 8, 3, 5, 8, 10000.0f, 1.0f, 1.3f);      // attn_factor
         rope_parity(mode, 2, 1, 3, 2, 10000.0f, 0.5f, 0.9f);      // one pair
-        // Ministral 3 YaRN: ext_factor != 0 adds the ramp and mscale.
+        // YaRN: ext_factor != 0 adds the ramp and mscale.
         rope_parity(mode, 128, 8, 4, 128, 1000000.0f, 0.25f, 1.0f, 1.0f, 32768);
         rope_parity(mode, 128, 8, 4, 128, 10000.0f, 0.5f, 1.0f, 0.5f, 4096, 16.0f, 2.0f);
     }

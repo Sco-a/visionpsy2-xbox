@@ -1,6 +1,6 @@
 # ADR 0015: Preserve router semantics before combining remote experts and SSD
 
-Status: Proposed for maintainer review. [Single-node plan of record](../superpowers/plans/2026-11-24-moe-engineering-program.md) · [OOC-6 tracker](https://github.com/gianlucamazza/xllama/issues/687).
+Status: Proposed for maintainer review. [OOC-6 tracker](https://github.com/gianlucamazza/xllama/issues/687).
 
 ## Context
 

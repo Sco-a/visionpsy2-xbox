@@ -1,10 +1,8 @@
 # ADR 0010: Judge GPU logit parity against the measured CPU reference spread
 
-Status: Accepted (2026-11-15) by the owner, and amended the same day ([Amendment](#amendment-2026-11-15)). New controls are judged under the amendment; the first one, Coder-3B on 2026-11-15, [passed](../research/evidence/2026-11-15-adr0010-control-2/README.md). The control run before the amendment [failed](../research/evidence/2026-11-15-adr0010-control/README.md) under the original text and stays failed.
+Status: Accepted (2026-11-15) by the owner, and amended the same day ([Amendment](#amendment-2026-11-15)). New controls are judged under the amendment; the first one, Coder-3B on 2026-11-15, passed. The control run before the amendment failed under the original text and stays failed.
 
-It answers step 5 of the diagnostic protocol in
-[gpu-acceleration-baseline.md](../research/gpu-acceleration-baseline.md#c4-control-diagnosis)
-and issue #420. Accepting it does not change the 2026-11-08 control verdict,
+It answers step 5 of the diagnostic protocol and issue #420. Accepting it does not change the 2026-11-08 control verdict,
 which stays FAIL.
 
 Implementation: the capture option `matmul_inputs=` and
@@ -34,8 +32,7 @@ sharing operands after a few layers (no comparable column from layer 8 on for
 a 40-token prompt), so the two-arm comparison cannot test deeper layers. A
 single-arm check against an exact reference
 (`scripts/check-matmul-reference.py`) can, and found every GPU product correct
-in all 36 layers
-([evidence](../research/evidence/2026-11-15-gpu-kernel-reference-check/README.md)).
+in all 36 layers.
 It is a diagnostic and not part of this decision.
 
 ## Context
@@ -46,9 +43,7 @@ gate (`scripts/compare-logits.py`: maximum error at most 0.5, NMSE at most
 1e-3, same top token, top-10 overlap at least 0.8).
 
 The 2026-11-15 console run reproduced that failure byte for byte and traced it
-with tensor capture
-([gguf-gpu-decode.md](../gguf-gpu-decode.md#2026-11-15-control-reproduction-and-tensor-diagnosis-420),
-[receipt](../research/evidence/2026-11-15-coder-control-diagnosis/receipt.json)):
+with tensor capture:
 
 - With equal inputs, the GPU Q, K and V projections of layer 0 match the CPU to
   NMSE about 1e-14.
@@ -73,7 +68,7 @@ Split the question the single gate was asked to answer.
    run captures the first transformer layer with every token position on the
    CPU arm and on the GPU arm. Each `MUL_MAT` the GPU executes must match the
    CPU result for the same input to a per-record NMSE limit declared before the
-   run. This extends Gate A in `docs/gguf-gpu-decode.md` from the synthetic
+   run. This extends Gate A from the synthetic
    selftest to the real model and prompt. A failure here is a kernel finding.
 2. **End-to-end agreement is judged against a measured reference spread.**
    Before a campaign, the same prompt set is run on two accepted CPU
@@ -105,8 +100,7 @@ implements this ADR.
   inferred from a number at the end of 36 layers.
 - A GPU arm that is consistently wider than the CPU spread still fails part 2.
   The first differences are now traced to single int8 rounding flips in the
-  activation quantizer
-  ([analysis](../research/evidence/2026-11-15-coder-control-diagnosis/quantization-flip-analysis.json)),
+  activation quantizer,
   a mechanism any two executions share. That explains where the gap starts,
   not how wide it may be, so part 2 still decides.
 - Part 1 must compare kernels on the same quantized input, or on inputs whose
@@ -139,8 +133,7 @@ measured, and recorded verdicts are not rewritten.
   prompts (1.37 times the reference spread against a declared 1.22) and
   part 1 on coverage alone.
 - A check against an exact reference then found every GPU weight product
-  correct in all 36 layers, closer to exact than the CPU's
-  ([evidence](../research/evidence/2026-11-15-gpu-kernel-reference-check/README.md)).
+  correct in all 36 layers, closer to exact than the CPU's.
   The criterion had failed an arm with no defect.
 - Part 1 as written cannot test past the first layers: the two arms stop
   sharing operands (no comparable column from layer 8 on).

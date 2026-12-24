@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
+
 project(xllama LANGUAGES CXX C)
 
 # ------------------------------------------------------------------
@@ -107,7 +108,7 @@ add_library(xllama STATIC
     src/bridge/reasoning_control.cpp
     src/bridge/thinking_split.cpp
     src/bridge/tool_budget.cpp
-    src/bridge/moe_streaming.cpp
+
     src/bridge/http_framing.cpp
     src/bridge/sse.cpp
     src/bridge/stop_sequence_filter.cpp

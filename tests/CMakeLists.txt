@@ -23,9 +23,7 @@ add_executable(xllama-tests
     test_kv_store.cpp
     ../uwp/chat-history.cpp
     test_chat_history.cpp
-    test_stability_attribution.cpp
     test_routing_policy.cpp
-    test_cancel_policy.cpp
     test_sampling.cpp
     test_decode_loop.cpp
     test_inference_progress.cpp
@@ -50,9 +48,7 @@ add_executable(xllama-tests
     test_ramceil.cpp
     test_model_provision.cpp
     test_model_file_plan.cpp
-    test_moe_resident_operator.cpp
-    test_moe_streaming.cpp
-    test_moe_expert_cache.cpp
+
     test_model_write.cpp
     test_logit_parity.cpp
     test_tensor_capture.cpp
@@ -81,14 +77,13 @@ add_executable(xllama-tests
     test_embedding.cpp
     test_autopilot.cpp
     test_model_catalog.cpp
-    test_speculative.cpp
     test_capture_probe.cpp
 )
 
 target_link_libraries(xllama-tests PRIVATE xllama doctest::doctest)
 
-# Diffusion tests use the vendored nlohmann/json to load golden vectors, and are
-# pointed at the in-repo golden file + CLIP tokenizer assets via compile defs.
+# Shared test infra: the vendored nlohmann/json (API/sampling tests parse JSON)
+# and the compile defs below (golden logits, chat templates, patches, catalogue).
 target_include_directories(xllama-tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/vendor)
@@ -104,8 +99,8 @@ add_test(NAME xllama-tests COMMAND xllama-tests)
 add_executable(test-decode-faults test_main.cpp test_decode_faults.cpp)
 target_link_libraries(test-decode-faults PRIVATE xllama doctest::doctest)
 foreach(symbol llama_decode llama_sampler_sample llama_vocab_is_eog llama_token_to_piece
-               llama_n_batch llama_get_memory llama_memory_seq_pos_max llama_memory_seq_rm
-               llama_synchronize llama_memory_clear llama_set_abort_callback)
+               llama_n_batch llama_get_memory llama_synchronize llama_memory_clear
+               llama_set_abort_callback)
     target_link_options(test-decode-faults PRIVATE "LINKER:--wrap=${symbol}")
 endforeach()
 add_test(NAME test-decode-faults COMMAND test-decode-faults)

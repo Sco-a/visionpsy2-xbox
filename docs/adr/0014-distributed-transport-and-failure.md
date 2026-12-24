@@ -1,10 +1,10 @@
 # ADR 0014: Constrain distributed transports and contain worker failures
 
-Status: Proposed for maintainer review. [Threat and failure model](../research/distributed/security.md).
+Status: Proposed for maintainer review.
 
 ## Context
 
-The existing opt-in HTTP service assumes a trusted LAN. Pinned GGML RPC has process-fatal peer error paths and no authenticated encrypted peer transport. Model buffers, prompts, KV, routing and intermediate tensors carry sensitive data. AppContainer capabilities determine network access, not peer identity. [Repository security policy](../../SECURITY.md) · [Upstream inventory](../research/distributed/upstream.md).
+The existing opt-in HTTP service assumes a trusted LAN. Pinned GGML RPC has process-fatal peer error paths and no authenticated encrypted peer transport. Model buffers, prompts, KV, routing and intermediate tensors carry sensitive data. AppContainer capabilities determine network access, not peer identity. [Repository security policy](../../SECURITY.md).
 
 ## Decision proposed
 

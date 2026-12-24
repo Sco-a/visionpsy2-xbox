@@ -1,6 +1,6 @@
 # ADR 0012: Start distributed research with an external request coordinator
 
-Status: Proposed for maintainer review. [Program and gates](../research/distributed/README.md).
+Status: Proposed for maintainer review.
 
 ## Context
 

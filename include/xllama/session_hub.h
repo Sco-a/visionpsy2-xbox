@@ -70,10 +70,10 @@ struct SessionHub {
     // GUI reuse takes an API-loaded one over (session_residency.h).
     Session* ensure_locked(const std::string& model_id, const SessionParams& sp,
                            std::string* err = nullptr, SessionOwner owner = SessionOwner::Gui) {
-        // Reuse only the same load (ADR 0007): another adapter, context or
+        // Reuse only the same load (ADR 0007): another context or
         // GPU-layer split is a different model in RAM, so it reloads like a
         // model switch. Matching the id alone let the first surface's load
-        // win (audit F03: the API reused or skipped the GUI's LoRA).
+        // win (audit F03).
         if (session && model == model_id && same_load(params, sp)) {
             residency.used(owner);
             return session.get();

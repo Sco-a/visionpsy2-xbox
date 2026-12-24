@@ -24,7 +24,7 @@ class BenchRunStatusTests(unittest.TestCase):
 
     def test_format_failed_row_tags_host(self):
         row = MODULE.format_failed_row(
-            model="lfm2-2.6b",
+            model="visionpsy2-490m",
             host_base="xbox-series-s-t6",
             run_index=4,
             reason="timeout",
@@ -39,15 +39,15 @@ class BenchRunStatusTests(unittest.TestCase):
 
     def test_campaign_fails_on_missing_measurement_like_2026_10_11(self):
         ok2 = (
-            "lfm2-2.6b,Q4_K_M,cpu,2048,6,54.88,17.80,1623,8850,0,0,298,371,0,"
+            "visionpsy2-490m,Q4_K_M,cpu,2048,6,54.88,17.80,1623,8850,0,0,298,371,0,"
             "xbox-series-s-t6,2026-10-11T09:41:13Z,2,5429.6,5430.1"
         )
         ok3 = (
-            "lfm2-2.6b,Q4_K_M,cpu,2048,6,54.88,17.71,1623,8586,0,0,298,512,0,"
+            "visionpsy2-490m,Q4_K_M,cpu,2048,6,54.88,17.71,1623,8586,0,0,298,512,0,"
             "xbox-series-s-t6,2026-10-11T09:41:58Z,3,5429.9,5430.3"
         )
         hung = MODULE.format_failed_row(
-            model="lfm2-2.6b",
+            model="visionpsy2-490m",
             host_base="xbox-series-s-t6",
             run_index=4,
             reason="timeout",

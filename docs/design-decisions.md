@@ -17,16 +17,14 @@ An underexplored platform with strict memory and packaging constraints.
 Per-workload verdict on DirectML: CPU decode > GPU decode, GPU prefill > CPU
 prefill. One backend can't win both. Runtime dispatch per model is the answer.
 GGUF decode also runs on our own D3D12 kernels: a ggml backend `d3d12`, with
-q8 activation quantization like the CPU path. It is the default only for
-LFM2.5-1.2B; every other GGUF model runs on the CPU. Every GPU weight
-product is checked against an exact reference
-([result](research/evidence/2026-11-16-adr0010-control-lfm25-1.2b/README.md)).
+q8 activation quantization like the CPU path. It is the default for the
+catalogue's product model (VisionPsy2-490M). Every GPU weight
+product is checked against an exact reference.
 A four-column prefill kernel was tried and not adopted: it made a 3B
 research model 1.5 times faster to prefill and the shipping LFM2.5-1.2B 15 %
-slower ([result](research/evidence/2026-11-16-c4-performance/README.md)).
+slower.
 `gguf_gpu_layers.txt` overrides the default for an operator, and
-`0` forces the CPU. Gates and per-model verdicts are in
-[gguf-gpu-decode.md](gguf-gpu-decode.md). How that compares with
+`0` forces the CPU. How that compares with
 desktop RDNA2, the Steam Deck and other GPUs on published llama.cpp numbers is
 in [benchmarks.md](benchmarks.md#gpu-decode-in-context--known-hardware).
 Logit-parity policy: [ADR 0010](adr/0010-logit-parity-reference-spread.md).
@@ -54,4 +52,4 @@ Every copy in this codebase has eventually disagreed — silently.
 
 ## How would multiple consoles participate?
 
-The [distributed research program](research/distributed/README.md) links proposed ADRs 0012–0015 on coordinator placement, upstream RPC, transport security and SSD-backed experts. Each proposal identifies its hardware and acceptance gates.
+Proposed ADRs 0012–0015 cover coordinator placement, upstream RPC, transport security and SSD-backed experts. Each proposal identifies its hardware and acceptance gates.

@@ -37,7 +37,7 @@ def write_cell(root: Path, a_rows, b_rows, statuses=None):
 
 def rows(n, prefill, decode, ttft, peak, seed, noise=0.01):
     rng = np.random.default_rng(seed)
-    return [{"model": "lfm25-1.2b-instruct", "quant": "Q4_0", "backend": "d3d12",
+    return [{"model": "visionpsy2-490m", "quant": "Q4_0", "backend": "d3d12",
              "n_ctx": "2048", "n_threads": "6", "max_length": "0",
              "n_prompt_tok": "298", "n_gen_tok": "128", "run_index": "2",
              "host": "xbox-series-s-declared-t6-g99-noeog",
@@ -50,7 +50,7 @@ def rows(n, prefill, decode, ttft, peak, seed, noise=0.01):
 def bias_rows(n, prefill, decode, ttft, peak, seed, *, control=False):
     sample = rows(n, prefill, decode, ttft, peak, seed, noise=0)
     for row in sample:
-        row.update(model="lfm25-1.2b-instruct" if control else "qwen25-coder-3b",
+        row.update(model="visionpsy2-490m",
                    quant="Q4_0" if control else "Q4_K_M", backend="d3d12",
                    n_ctx="2048", n_gen_tok="128", run_index="2",
                    host="xbox-series-s-declared-u512-g99-noeog-greedy")
@@ -218,17 +218,6 @@ class PairedSummaryTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIsNone(summary)
 
-    def test_published_pairs_reproduce_the_six_frozen_verdicts(self):
-        declaration = ROOT / "docs/research/evidence/2026-11-16-c4-performance/manifest.json"
-        for spec in json.loads(declaration.read_text())["cells"]:
-            with self.subTest(cell=spec["id"]):
-                cell = ROOT / "bench/results/2026-11-16-c4-paired/cells" / spec["id"]
-                expected = json.loads((cell / "verdict.json").read_text())
-                result, actual = self.run_cell(cell, ",".join(spec["gates"]))
-                self.assertEqual(result.returncode, 0 if expected["verdict"] == "pass" else 1)
-                self.assertEqual(actual["pairs"], spec["pairs"])
-                self.assertEqual(actual["gates"], expected["gates"])
-                self.assertEqual(actual["verdict"], expected["verdict"])
 
     def test_bias_add_profile_uses_preregistered_margins(self):
         a = bias_rows(20, 100, 50, 1000, 800, 1)
@@ -258,11 +247,11 @@ class PairedSummaryTests(unittest.TestCase):
     def test_bias_add_profile_rejects_mixed_cells_and_unmatched_settings(self):
         a = bias_rows(20, 100, 50, 1000, 800, 1)
         b = bias_rows(20, 98, 53, 1020, 805, 2)
-        a[-1]["model"] = b[-1]["model"] = "qwen25-coder-1.5b"
+        a[-1]["model"] = b[-1]["model"] = "another-model"
         cell = write_cell(self.root / "c", a, b)
         self.assertEqual(self.run_cell(cell, profile="bias-add")[0].returncode, 2)
 
-        a[-1]["model"] = b[-1]["model"] = "qwen25-coder-3b"
+        a[-1]["model"] = b[-1]["model"] = "visionpsy2-490m"
         b[-1]["host"] = "xbox-series-s-declared-u512-g99-noeog"
         write_cell(cell, a, b)
         self.assertEqual(self.run_cell(cell, profile="bias-add")[0].returncode, 2)

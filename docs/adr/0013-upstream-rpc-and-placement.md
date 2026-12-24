@@ -1,6 +1,6 @@
 # ADR 0013: Evaluate pinned GGML RPC with explicit tensor ownership
 
-Status: Proposed for maintainer review. [RPC inventory](../research/distributed/upstream.md) · [GGML compatibility work item](https://github.com/gianlucamazza/xllama/issues/690).
+Status: Proposed for maintainer review. [GGML compatibility work item](https://github.com/gianlucamazza/xllama/issues/690).
 
 ## Context
 

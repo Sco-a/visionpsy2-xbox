@@ -63,21 +63,6 @@ TEST_CASE("CLI parsing: progress and stall flags") {
     CHECK(params.stall_timeout_s == 90);
 }
 
-TEST_CASE("CLI parsing: --prompt-lookup defaults off and opts in") {
-    {
-        const char* argv[] = {"xllama-cli", "-m", "m.gguf", "-p", "hi"};
-        xllama::InferenceParams params;
-        CHECK(xllama::parse_cli_args(5, const_cast<char**>(argv), params));
-        CHECK_FALSE(params.prompt_lookup);
-    }
-    {
-        const char* argv[] = {"xllama-cli", "-m", "m.gguf", "-p", "hi", "--prompt-lookup"};
-        xllama::InferenceParams params;
-        CHECK(xllama::parse_cli_args(6, const_cast<char**>(argv), params));
-        CHECK(params.prompt_lookup);
-    }
-}
-
 namespace {
 bool parse_option(const char* option, const char* value, xllama::InferenceParams& params) {
     const char* argv[] = {"xllama-cli", "--membw", option, value, nullptr};
@@ -95,7 +80,6 @@ TEST_CASE("CLI parsing: malformed numeric arguments identify the option") {
         "--seed",
         "--batch",
         "--ubatch",
-        "--lora-scale",
         "--top-p",
         "--top-k",
         "--repetition-penalty",
@@ -127,7 +111,7 @@ TEST_CASE("CLI parsing: malformed numeric arguments identify the option") {
 
 TEST_CASE("CLI parsing: representability and option-specific domains") {
     xllama::InferenceParams params;
-    for (const char* option : {"--temp", "--lora-scale", "--top-p", "--repetition-penalty"}) {
+    for (const char* option : {"--temp", "--top-p", "--repetition-penalty"}) {
         CAPTURE(option);
         for (const char* value : {"nan", "inf", "-inf", "1e100", "1e-100"}) {
             CAPTURE(value);
@@ -182,8 +166,6 @@ TEST_CASE("CLI parsing: sampling semantics and endpoint values survive strict co
     CHECK(params.seed == UINT32_MAX - 1);
     CHECK(parse_option("--seed", "0", params));
     CHECK(params.seed == 0);
-    CHECK(parse_option("--lora-scale", "-1.5", params));
-    CHECK(params.lora_scale == -1.5f);
     CHECK(parse_option("--temp", "+1.5e0", params));
     CHECK(params.temperature == 1.5f);
     CHECK(parse_option("--temp", "0", params)); // argmax, as on the API

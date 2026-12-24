@@ -3,10 +3,6 @@
 
 #include <doctest/doctest.h>
 
-#include <cmath>
-
-#include "llama.h"
-
 #include "xllama/api_policy.h"
 #include "xllama/chat_prompt.h"
 #include "xllama/prompt_budget.h"
@@ -17,9 +13,6 @@
 #include "xllama/tool_template.h"
 #include "xllama/tool_transcript.h"
 
-#include <nlohmann/json.hpp>
-
-#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -64,8 +57,8 @@ const char* kToolTemplate = R"({%- if tools -%}
 <|im_start|>assistant
 {%- endif -%})";
 
-// LFM2-2.6B's GGUF template, reduced: it prints the schema and the tool result but
-// not the assistant's calls.
+// A GGUF template, reduced: it prints the schema and the tool result but not
+// the assistant's calls.
 const char* kNoCallsTemplate = R"({%- if tools -%}
 {%- for tool in tools -%}
 {{ tool.function.name }}
@@ -595,35 +588,6 @@ TEST_CASE("GGUF jinja template renders a tool name and parses a call") {
     CHECK(choice.tool_calls[0].arguments_json.find("pong") != std::string::npos);
 }
 
-TEST_CASE("LFM2.5 tool calls need their special-token markers in the decoded text") {
-    // Console regression (1.6.0.1208): lfm25-350m emitted a correct call, but the
-    // decode dropped <|tool_call_start|> as a special token, so the parser saw
-    // plain text. The template names the markers; the decode must keep them.
-    std::ifstream file(std::string(LLAMA_TEMPLATES_DIR) + "/LFM2.5-Instruct.jinja");
-    REQUIRE(file.good());
-    const std::string jinja((std::istreambuf_iterator<char>(file)),
-                            std::istreambuf_iterator<char>());
-    xllama::ChatMessage user = message(xllama::ChatRole::User, "ping please");
-    const std::vector<xllama::ToolSpec> tools{ping_tool()};
-    const xllama::ToolTemplateResult rendered = xllama::render_tool_prompt(
-        nullptr, false, jinja, {user}, tools, xllama::ToolChoice::Auto, "");
-    REQUIRE_MESSAGE(rendered.ok, rendered.error);
-    const auto& kept = rendered.preserved_tokens;
-    CHECK(std::find(kept.begin(), kept.end(), "<|tool_call_start|>") != kept.end());
-    CHECK(std::find(kept.begin(), kept.end(), "<|tool_call_end|>") != kept.end());
-
-    const xllama::ToolParseResult marked = xllama::parse_tool_generation(
-        nullptr, false, jinja, {user}, tools, xllama::ToolChoice::Auto, "",
-        "<|tool_call_start|>[ping(text=\"pong\")]<|tool_call_end|>", false);
-    REQUIRE(marked.calls.size() == 1);
-    CHECK(marked.calls[0].name == "ping");
-
-    const xllama::ToolParseResult stripped =
-        xllama::parse_tool_generation(nullptr, false, jinja, {user}, tools,
-                                      xllama::ToolChoice::Auto, "", "[ping(text=\"pong\")]", false);
-    CHECK(stripped.calls.empty());
-}
-
 TEST_CASE("a thinking model's reasoning stays out of a tool proposal's content") {
     xllama::IncomingCall call;
     call.name = "ping";
@@ -766,14 +730,15 @@ TEST_CASE("a tool proposal's thinking follows the model, as plain chat does (#65
         CHECK_FALSE(ends_with(render(jinja, "minicpm5-1b-thinking"), no_think));
     }
     SUBCASE("a thinking model keeps reasoning, and a template without a switch is unaffected") {
-        const std::string a1b = read_template("LFM2.5-8B-A1B.jinja");
-        REQUIRE_FALSE(a1b.empty());
-        CHECK(xllama::model_is_thinking("lfm25-8b-a1b"));
-        CHECK_FALSE(ends_with(render(a1b, "lfm25-8b-a1b"), no_think));
+        // A thinking-only id renders with the thinking path on: no no-think
+        // prefill, whatever the template.
+        const std::string jinja = read_template("Qwen-Qwen3-0.6B.jinja");
+        REQUIRE_FALSE(jinja.empty());
+        CHECK(xllama::model_is_thinking("model-x-thinking"));
+        CHECK_FALSE(ends_with(render(jinja, "model-x-thinking"), no_think));
 
-        const std::string lfm = read_template("LFM2.5-Instruct.jinja");
-        REQUIRE_FALSE(lfm.empty());
-        CHECK(render(lfm, "lfm25-350m") == render(lfm, "lfm25-1.2b-thinking"));
+        // A template with no thinking switch renders the same either way.
+        CHECK(render(kToolTemplate, "some-model") == render(kToolTemplate, "some-model-thinking"));
     }
 }
 
@@ -827,9 +792,10 @@ TEST_CASE("Qwen3.5 and Llama-3.2 templates count overflowing tools as param tool
 }
 
 TEST_CASE("the template's grammar travels with the prompt: lazy for auto, full when forced") {
-    // ADR 0005: the grammar comes from the same parser as the parse step, with
-    // llama-server's trigger form (a WORD escaped into a regex).
-    const std::string jinja = read_template("LFM2.5-Instruct.jinja");
+    // ADR 0005: the grammar comes from the same parser as the parse step, and
+    // its lazy triggers follow llama-server's form (the template's own tool
+    // call markers). The pattern set is parser-specific; the structure is not.
+    const std::string jinja = read_template("Qwen-Qwen3-0.6B.jinja");
     REQUIRE_FALSE(jinja.empty());
     const std::vector<xllama::ChatMessage> msgs{message(xllama::ChatRole::User, "ping please")};
     const std::vector<xllama::ToolSpec> tools{ping_tool()};
@@ -839,8 +805,8 @@ TEST_CASE("the template's grammar travels with the prompt: lazy for auto, full w
     REQUIRE_MESSAGE(automatic.ok, automatic.error);
     CHECK_FALSE(automatic.grammar.empty());
     CHECK(automatic.grammar.lazy);
-    const auto& patterns = automatic.grammar.trigger_patterns;
-    CHECK(std::find(patterns.begin(), patterns.end(), "<\\|tool_call_start\\|>") != patterns.end());
+    // A lazy grammar always carries the trigger that wakes it up.
+    CHECK_FALSE(automatic.grammar.trigger_patterns.empty());
     CHECK(automatic.grammar.gbnf.find("ping") != std::string::npos);
 
     const xllama::ToolTemplateResult forced = xllama::render_tool_prompt(
@@ -848,182 +814,6 @@ TEST_CASE("the template's grammar travels with the prompt: lazy for auto, full w
     REQUIRE_MESSAGE(forced.ok, forced.error);
     CHECK_FALSE(forced.grammar.empty());
     CHECK_FALSE(forced.grammar.lazy);
-}
-
-TEST_CASE("a grammar-constrained tool call stops at its end marker (opt-in: XLLAMA_TOOL_MODEL)") {
-    // A real LFM2.5 GGUF: the call must parse and nothing may follow it, which
-    // is what lfm25-1.2b-instruct did unconstrained on the console (1.6.0.1210).
-    const char* model_env = std::getenv("XLLAMA_TOOL_MODEL");
-    if (!model_env)
-        return;
-    xllama::SessionParams sp;
-    sp.model_path = model_env;
-    sp.n_ctx = 2048;
-    std::string err;
-    auto session = xllama::Session::create(sp, &err);
-    REQUIRE_MESSAGE(session, err);
-
-    std::vector<xllama::ChatMessage> msgs{
-        message(xllama::ChatRole::System, "You are a helpful assistant."),
-        message(xllama::ChatRole::User, "Call ping with the text pong, then explain it.")};
-    const std::vector<xllama::ToolSpec> tools{ping_tool()};
-    const void* model = session->resident_llama_model();
-    for (const xllama::ToolChoice choice : {xllama::ToolChoice::Auto, xllama::ToolChoice::Named}) {
-        const xllama::ToolTemplateResult rendered = xllama::render_tool_prompt(
-            model, xllama::model_is_thinking(model_env), "", msgs, tools, choice, "ping");
-        REQUIRE_MESSAGE(rendered.ok, rendered.error);
-        xllama::GenerateParams gp;
-        gp.prompt = rendered.prompt;
-        gp.n_predict = 96;
-        gp.temperature = 0.0f;
-        gp.stop_sequences = rendered.stop_sequences;
-        gp.preserved_tokens = rendered.preserved_tokens;
-        gp.grammar = rendered.grammar;
-        const xllama::InferenceResult r = session->generate(gp);
-        REQUIRE_MESSAGE(r.success, r.error_msg);
-        MESSAGE("output: " << r.output_text);
-        const xllama::ToolParseResult parsed =
-            xllama::parse_tool_generation(model, xllama::model_is_thinking(model_env), "", msgs,
-                                          tools, choice, "ping", r.output_text, false);
-        CHECK_FALSE(parsed.parser_threw);
-        REQUIRE(parsed.calls.size() == 1);
-        CHECK(parsed.calls[0].name == "ping");
-        CHECK(r.n_eval < gp.n_predict); // stopped at the call, not at the cap
-    }
-}
-
-// #563: with tool_choice required or a named function the reply must be a call.
-// The template grammar decides that, not the sampler: before the fix the LFM2
-// REQUIRED grammar was content(until <|tool_call_start|>) + calls, so free text
-// was a legal start. On the console lfm25-1.2b-instruct then spent max_tokens
-// 60 on "Ho controllato la directory…" and returned no call (2 of 4 named
-// requests), while host CPU logits happened to start with the call. This
-// checks the grammar itself: after the generation prompt, a text token must be
-// rejected and the call marker accepted. Vocabulary only, no weights.
-TEST_CASE("a required or named tool choice admits no text before the call (opt-in: "
-          "XLLAMA_TOOL_MODEL)") {
-    const char* model_env = std::getenv("XLLAMA_TOOL_MODEL");
-    if (!model_env)
-        return;
-    llama_model_params mp = llama_model_default_params();
-    mp.vocab_only = true;
-    llama_model* vocab_model = llama_model_load_from_file(model_env, mp);
-    REQUIRE(vocab_model);
-    const llama_vocab* vocab = llama_model_get_vocab(vocab_model);
-    const char* tmpl = llama_model_chat_template(vocab_model, nullptr);
-    REQUIRE(tmpl);
-    const std::string jinja = tmpl;
-    const auto token_of = [&](const std::string& text) {
-        std::vector<llama_token> toks(8);
-        const int n = llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()),
-                                     toks.data(), static_cast<int32_t>(toks.size()), false, true);
-        REQUIRE(n >= 1);
-        return toks[0];
-    };
-    const std::vector<xllama::ChatMessage> msgs{
-        message(xllama::ChatRole::System, "Reply in Italian."),
-        message(xllama::ChatRole::User, "quali file ci sono qui?")};
-    const std::vector<xllama::ToolSpec> tools{ping_tool()};
-    for (const auto choice : {xllama::ToolChoice::Required, xllama::ToolChoice::Named}) {
-        const auto rendered =
-            xllama::render_tool_prompt(nullptr, false, jinja, msgs, tools, choice, "ping");
-        REQUIRE_MESSAGE(rendered.ok, rendered.error);
-        REQUIRE_FALSE(rendered.grammar.lazy);
-        REQUIRE(rendered.preserved_tokens.size() >= 1);
-        llama_sampler* grammar =
-            llama_sampler_init_grammar(vocab, rendered.grammar.gbnf.c_str(), "root");
-        REQUIRE(grammar);
-        std::vector<llama_token> prefix(64);
-        const std::string& gen = rendered.grammar.generation_prompt;
-        const int n =
-            llama_tokenize(vocab, gen.c_str(), static_cast<int32_t>(gen.size()), prefix.data(),
-                           static_cast<int32_t>(prefix.size()), false, true);
-        REQUIRE(n >= 0);
-        for (int i = 0; i < n; ++i)
-            llama_sampler_accept(grammar, prefix[static_cast<size_t>(i)]);
-        const llama_token text = token_of("Ho");
-        const llama_token call = token_of(rendered.preserved_tokens.front());
-        std::vector<llama_token_data> cand{{text, 1.0f, 0.0f}, {call, 1.0f, 0.0f}};
-        llama_token_data_array arr{cand.data(), cand.size(), -1, false};
-        llama_sampler_apply(grammar, &arr);
-        CHECK_MESSAGE(std::isinf(cand[0].logit), "text token admitted before the call");
-        CHECK_FALSE(std::isinf(cand[1].logit));
-        llama_sampler_free(grammar);
-    }
-    llama_model_free(vocab_model);
-}
-
-// The console reproduction from #563 run end to end on host (lfm25-1.2b-instruct,
-// temperature 0.1, max_tokens 60, two Italian chat turns). Host logits start
-// with the call either way; this guards the pipeline (render, grammar, parse).
-TEST_CASE("tool_choice required or named returns a call, not text first (opt-in: "
-          "XLLAMA_TOOL_MODEL)") {
-    const char* model_env = std::getenv("XLLAMA_TOOL_MODEL");
-    if (!model_env)
-        return;
-    xllama::SessionParams sp;
-    sp.model_path = model_env;
-    sp.n_ctx = 2048;
-    std::string err;
-    auto session = xllama::Session::create(sp, &err);
-    REQUIRE_MESSAGE(session, err);
-    auto tool = [](const char* name, const char* desc, const char* params) {
-        xllama::ToolSpec t;
-        t.name = name;
-        t.description = desc;
-        t.parameters_json = params;
-        return t;
-    };
-    const std::vector<xllama::ToolSpec> tools{
-        tool("list_dir", "List a directory.",
-             R"({"type":"object","properties":{"path":{"type":"string","description":)"
-             R"("directory path, default ."}},"required":[]})"),
-        tool("read_file", "Read a text file. Returns numbered lines.",
-             R"({"type":"object","properties":{"path":{"type":"string"},"offset":)"
-             R"({"type":"integer"}},"required":["path"]})")};
-    const std::string system = "You are a helpful assistant. Use tools only when the request "
-                               "needs files or commands; otherwise just answer. Reply in Italian.";
-    const std::vector<std::vector<xllama::ChatMessage>> transcripts{
-        {message(xllama::ChatRole::System, system),
-         message(xllama::ChatRole::User, "quali file ci sono qui?")},
-        {message(xllama::ChatRole::System, system), message(xllama::ChatRole::User, "ciao"),
-         message(xllama::ChatRole::Assistant, "Ciao! Come posso aiutarti oggi?"),
-         message(xllama::ChatRole::User, "quali file ci sono qui?")}};
-    const void* model = session->resident_llama_model();
-    int calls = 0, runs = 0;
-    for (const auto& msgs : transcripts) {
-        for (const auto choice : {xllama::ToolChoice::Required, xllama::ToolChoice::Named}) {
-            const auto rendered = xllama::render_tool_prompt(
-                model, xllama::model_is_thinking(model_env), "", msgs, tools, choice, "list_dir");
-            REQUIRE_MESSAGE(rendered.ok, rendered.error);
-            for (uint32_t seed = 1; seed <= 4; ++seed) {
-                xllama::GenerateParams gp;
-                gp.prompt = rendered.prompt;
-                gp.n_predict = 60;
-                gp.temperature = 0.1f;
-                gp.seed = seed;
-                gp.stop_sequences = rendered.stop_sequences;
-                gp.preserved_tokens = rendered.preserved_tokens;
-                gp.grammar = rendered.grammar;
-                const auto r = session->generate(gp);
-                REQUIRE_MESSAGE(r.success, r.error_msg);
-                const bool cap = r.n_eval >= gp.n_predict;
-                const auto parsed = xllama::parse_tool_generation(
-                    model, xllama::model_is_thinking(model_env), "", msgs, tools, choice,
-                    "list_dir", r.output_text, cap);
-                ++runs;
-                if (!parsed.calls.empty())
-                    ++calls;
-                else
-                    MESSAGE("no call (" << msgs.size() << " messages, seed " << seed
-                                        << "): " << r.output_text);
-                if (choice == xllama::ToolChoice::Named && !parsed.calls.empty())
-                    CHECK(parsed.calls[0].name == "list_dir");
-            }
-        }
-    }
-    MESSAGE("calls " << calls << "/" << runs);
-    CHECK(calls == runs);
 }
 
 TEST_CASE("a thinking model's reasoning is returned beside the content, not dropped (#564)") {
@@ -1048,264 +838,4 @@ TEST_CASE("a thinking model's reasoning is returned beside the content, not drop
     const xllama::ChoiceAssembly other =
         xllama::assemble_choice("<think>x</think>y", "", {}, false);
     CHECK(other.reasoning.empty());
-}
-
-// #664: LFM2.5-Instruct.jinja and LFM2-8B-A1B.jinja (the lfm2-2.6b GGUF's
-// template) print an assistant message's content and never its tool_calls, so
-// a replayed tool turn showed the result with no call before it.
-TEST_CASE("an LFM template that drops tool_calls renders the replayed call before the result") {
-    const std::vector<xllama::ToolSpec> tools{ping_tool()};
-    for (const char* name : {"LFM2.5-Instruct.jinja", "LFM2-8B-A1B.jinja"}) {
-        INFO("template: " << name);
-        const std::string jinja = read_template(name);
-        REQUIRE_FALSE(jinja.empty());
-        REQUIRE(jinja.find("tool_calls") == std::string::npos);
-        for (const auto choice : {xllama::ToolChoice::Auto, xllama::ToolChoice::Required}) {
-            const xllama::ToolTemplateResult rendered =
-                xllama::render_tool_prompt(nullptr, "", jinja, replayed_ping(), tools, choice, "");
-            REQUIRE_MESSAGE(rendered.ok, rendered.error);
-            const std::string expected =
-                "<|im_start|>assistant\n<|tool_call_start|>[ping(text='hi')]<|tool_call_end|>"
-                "<|im_end|>";
-            const size_t call = rendered.prompt.find(expected);
-            const size_t result = rendered.prompt.find("pong-result");
-            REQUIRE(call != std::string::npos);
-            REQUIRE(result != std::string::npos);
-            CHECK(call < result);
-            CHECK(rendered.prompt.find("<|tool_call_start|>", call + expected.size()) ==
-                  std::string::npos);
-        }
-    }
-}
-
-TEST_CASE("a template that renders tool_calls itself gets no reconstructed call (#664)") {
-    const std::vector<xllama::ToolSpec> tools{ping_tool()};
-    const std::vector<xllama::ChatMessage> replay = replayed_ping();
-    for (const char* name : {"Qwen-Qwen3-0.6B.jinja", "meta-llama-Llama-3.2-3B-Instruct.jinja",
-                             "LFM2.5-8B-A1B.jinja"}) {
-        INFO("template: " << name);
-        const std::string jinja = read_template(name);
-        REQUIRE_FALSE(jinja.empty());
-        const xllama::ToolTemplateResult rendered = xllama::render_tool_prompt(
-            nullptr, "", jinja, replay, tools, xllama::ToolChoice::Auto, "");
-        REQUIRE_MESSAGE(rendered.ok, rendered.error);
-        // A JSON-call template never gains the LFM marker; the LFM2.5-8B-A1B
-        // template writes its own call once, not twice.
-        const size_t first = rendered.prompt.find("<|tool_call_start|>");
-        if (std::string(name) == "LFM2.5-8B-A1B.jinja") {
-            REQUIRE(first != std::string::npos);
-            CHECK(rendered.prompt.find("<|tool_call_start|>", first + 1) == std::string::npos);
-        } else {
-            CHECK(first == std::string::npos);
-        }
-        CHECK(rendered.prompt.find("ping") < rendered.prompt.find("pong-result"));
-    }
-    // Content that already holds the call (a client that replays raw text) is
-    // not given a second one.
-    std::vector<xllama::ChatMessage> raw = replay;
-    raw[1].content = "<|tool_call_start|>[ping(text='hi')]<|tool_call_end|>";
-    const xllama::ToolTemplateResult once =
-        xllama::render_tool_prompt(nullptr, "", read_template("LFM2.5-Instruct.jinja"), raw, tools,
-                                   xllama::ToolChoice::Auto, "");
-    REQUIRE_MESSAGE(once.ok, once.error);
-    const size_t first = once.prompt.find("<|tool_call_start|>");
-    REQUIRE(first != std::string::npos);
-    CHECK(once.prompt.find("<|tool_call_start|>", first + 1) == std::string::npos);
-}
-
-TEST_CASE("an LFM replay refuses call arguments that are not a JSON object (#664)") {
-    const std::vector<xllama::ToolSpec> tools{ping_tool()};
-    for (const char* args : {"[1,2]", "\"hi\"", "42", "not json"}) {
-        CAPTURE(args);
-        std::vector<xllama::ChatMessage> replay = replayed_ping();
-        replay[1].tool_calls[0].arguments_json = args;
-        const xllama::ToolTemplateResult refused =
-            xllama::render_tool_prompt(nullptr, "", read_template("LFM2.5-Instruct.jinja"), replay,
-                                       tools, xllama::ToolChoice::Auto, "");
-        CHECK_FALSE(refused.ok);
-        CHECK(refused.error == "tool call arguments must be a JSON object for this model");
-    }
-    // Empty arguments are an empty object, as everywhere else.
-    std::vector<xllama::ChatMessage> empty = replayed_ping();
-    empty[1].tool_calls[0].arguments_json.clear();
-    const xllama::ToolTemplateResult rendered =
-        xllama::render_tool_prompt(nullptr, "", read_template("LFM2.5-Instruct.jinja"), empty,
-                                   tools, xllama::ToolChoice::Auto, "");
-    REQUIRE_MESSAGE(rendered.ok, rendered.error);
-    CHECK(rendered.prompt.find("<|tool_call_start|>[ping()]<|tool_call_end|>") !=
-          std::string::npos);
-}
-
-TEST_CASE("a reconstructed LFM call parses back to the same name and arguments (#664)") {
-    xllama::ToolSpec search;
-    search.name = "search";
-    search.description = "search";
-    search.parameters_json =
-        R"({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"},)"
-        R"("ratio":{"type":"number"},"exact":{"type":"boolean"},"cursor":{},)"
-        R"("filter":{"type":"object"},"tags":{"type":"array"}}})";
-    const std::vector<xllama::ToolSpec> tools{search, ping_tool()};
-    const std::vector<std::string> arguments{
-        R"({"query":"it's \"quoted\"\nC:\\path\r\tend ünï","limit":-3,"ratio":0.25,)"
-        R"("exact":false,"cursor":null,"filter":{"lang":"it","min":1.5,"ok":true,"none":null},)"
-        R"("tags":["a'b",2,[true]]})",
-        R"({"text":""})",
-        R"({})",
-    };
-    const std::vector<std::string> names{"search", "ping", "ping"};
-
-    for (const char* name : {"LFM2.5-Instruct.jinja", "LFM2-8B-A1B.jinja"}) {
-        INFO("template: " << name);
-        const std::string jinja = read_template(name);
-        REQUIRE_FALSE(jinja.empty());
-        std::vector<xllama::ChatMessage> replay = replayed_ping();
-        replay[1].tool_calls.clear();
-        for (size_t i = 0; i < names.size(); ++i) {
-            xllama::ToolCall call;
-            call.id = "call_" + std::to_string(i + 1);
-            call.name = names[i];
-            call.arguments_json = arguments[i];
-            replay[1].tool_calls.push_back(call);
-        }
-        const xllama::ToolTemplateResult rendered = xllama::render_tool_prompt(
-            nullptr, "", jinja, replay, tools, xllama::ToolChoice::Auto, "");
-        REQUIRE_MESSAGE(rendered.ok, rendered.error);
-        const size_t start = rendered.prompt.find("<|tool_call_start|>");
-        const std::string end_marker = "<|tool_call_end|>";
-        const size_t end = rendered.prompt.find(end_marker, start);
-        REQUIRE(start != std::string::npos);
-        REQUIRE(end != std::string::npos);
-        const std::string call_text =
-            rendered.prompt.substr(start, end + end_marker.size() - start);
-        MESSAGE("rendered: " << call_text);
-
-        // The same text, as the model would generate it on the next turn.
-        const std::vector<xllama::ChatMessage> user{message(xllama::ChatRole::User, "go")};
-        const xllama::ToolParseResult parsed = xllama::parse_tool_generation(
-            nullptr, "", jinja, user, tools, xllama::ToolChoice::Auto, "", call_text, false);
-        REQUIRE_FALSE(parsed.parser_threw);
-        REQUIRE(parsed.calls.size() == names.size());
-        for (size_t i = 0; i < names.size(); ++i) {
-            CAPTURE(i);
-            CHECK(parsed.calls[i].name == names[i]);
-            CHECK(parsed.calls[i].complete);
-            const auto got = nlohmann::json::parse(parsed.calls[i].arguments, nullptr, false);
-            CHECK(got == nlohmann::json::parse(arguments[i]));
-        }
-    }
-}
-
-// A real LFM2.5 GGUF. Its own template renders tool_calls, so the reconstruction
-// must write the call exactly as that template does; then the model answers a
-// replayed turn rendered through the template that drops the calls.
-TEST_CASE("a replayed LFM call matches the GGUF template and the model answers it (opt-in: "
-          "XLLAMA_TOOL_MODEL)") {
-    const char* model_env = std::getenv("XLLAMA_TOOL_MODEL");
-    if (!model_env)
-        return;
-    const std::string own = xllama::gguf_chat_template(model_env);
-    REQUIRE_FALSE(own.empty());
-    if (own.find("List of tools: [") == std::string::npos)
-        return; // not an LFM2.5 GGUF
-    xllama::ToolSpec weather;
-    weather.name = "get_weather";
-    weather.description = "Current weather for a city.";
-    weather.parameters_json = R"({"type":"object","properties":{"city":{"type":"string"},)"
-                              R"("days":{"type":"integer"},"metric":{"type":"boolean"}},)"
-                              R"("required":["city"]})";
-    const std::vector<xllama::ToolSpec> tools{weather};
-    xllama::ChatMessage assistant = message(xllama::ChatRole::Assistant, "");
-    xllama::ToolCall call;
-    call.id = "call_1";
-    call.name = "get_weather";
-    call.arguments_json = R"({"city":"Rome","days":1,"metric":true})";
-    assistant.tool_calls.push_back(call);
-    xllama::ChatMessage result = message(xllama::ChatRole::Tool, "Sunny, 21 C");
-    result.tool_call_id = "call_1";
-    const std::vector<xllama::ChatMessage> msgs{
-        message(xllama::ChatRole::System, "You are a helpful assistant."),
-        message(xllama::ChatRole::User, "What is the weather in Rome?"), assistant, result};
-
-    const auto assistant_turn = [](const std::string& prompt) {
-        const std::string open = "<|im_start|>assistant\n";
-        const size_t at = prompt.find(open);
-        REQUIRE(at != std::string::npos);
-        return prompt.substr(at, prompt.find("<|im_end|>", at) - at);
-    };
-    const auto with_own =
-        xllama::render_tool_prompt(nullptr, "", own, msgs, tools, xllama::ToolChoice::Auto, "");
-    REQUIRE_MESSAGE(with_own.ok, with_own.error);
-    const std::string dropping = read_template("LFM2.5-Instruct.jinja");
-    const auto rebuilt = xllama::render_tool_prompt(nullptr, "", dropping, msgs, tools,
-                                                    xllama::ToolChoice::Auto, "");
-    REQUIRE_MESSAGE(rebuilt.ok, rebuilt.error);
-    MESSAGE("GGUF template: " << assistant_turn(with_own.prompt));
-    MESSAGE("rebuilt:       " << assistant_turn(rebuilt.prompt));
-    CHECK(assistant_turn(rebuilt.prompt) == assistant_turn(with_own.prompt));
-
-    xllama::SessionParams sp;
-    sp.model_path = model_env;
-    sp.n_ctx = 2048;
-    std::string err;
-    auto session = xllama::Session::create(sp, &err);
-    REQUIRE_MESSAGE(session, err);
-    xllama::GenerateParams gp;
-    gp.prompt = rebuilt.prompt;
-    gp.n_predict = 64;
-    gp.temperature = 0.0f;
-    gp.stop_sequences = rebuilt.stop_sequences;
-    gp.preserved_tokens = rebuilt.preserved_tokens;
-    gp.grammar = rebuilt.grammar;
-    const xllama::InferenceResult r = session->generate(gp);
-    REQUIRE_MESSAGE(r.success, r.error_msg);
-    MESSAGE("answer: " << r.output_text);
-    const xllama::ToolParseResult parsed = xllama::parse_tool_generation(
-        nullptr, "", dropping, msgs, tools, xllama::ToolChoice::Auto, "", r.output_text, false);
-    CHECK_FALSE(parsed.parser_threw);
-    CHECK(parsed.calls.empty()); // it answers the result instead of calling again
-    CHECK(parsed.content.find("21") != std::string::npos);
-}
-
-// xllama #610: two upstream LFM2 parser fixes the pin predates (patches/0006, 0007).
-TEST_CASE("LFM2.5: a raw control character in a string argument still parses (0006)") {
-    const std::string jinja = read_template("LFM2.5-Instruct.jinja");
-    REQUIRE_FALSE(jinja.empty());
-    const std::vector<xllama::ChatMessage> msgs{message(xllama::ChatRole::User, "ping please")};
-    const std::vector<xllama::ToolSpec> tools{ping_tool()};
-    const xllama::ToolParseResult parsed = xllama::parse_tool_generation(
-        nullptr, false, jinja, msgs, tools, xllama::ToolChoice::Auto, "",
-        "<|tool_call_start|>[ping(text='a\nb')]<|tool_call_end|>", false);
-    REQUIRE(parsed.calls.size() == 1);
-    CHECK(parsed.calls[0].name == "ping");
-    CHECK(parsed.calls[0].arguments.find("a\\nb") != std::string::npos); // valid JSON escape
-}
-
-TEST_CASE("LFM2.5: an undeclared tool call is a call in auto mode, never under required (0007)") {
-    const std::string jinja = read_template("LFM2.5-Instruct.jinja");
-    REQUIRE_FALSE(jinja.empty());
-    const std::vector<xllama::ChatMessage> msgs{message(xllama::ChatRole::User, "reseat the sim")};
-    const std::vector<xllama::ToolSpec> tools{ping_tool()};
-    const std::string undeclared = "<|tool_call_start|>[reseat_sim_card()]<|tool_call_end|>";
-
-    // auto: surfaced as the call the model made, not forced onto `ping`.
-    const xllama::ToolParseResult automatic = xllama::parse_tool_generation(
-        nullptr, false, jinja, msgs, tools, xllama::ToolChoice::Auto, "", undeclared, false);
-    REQUIRE(automatic.calls.size() == 1);
-    CHECK(automatic.calls[0].name == "reseat_sim_card");
-    const xllama::ToolTemplateResult auto_prompt = xllama::render_tool_prompt(
-        nullptr, false, jinja, msgs, tools, xllama::ToolChoice::Auto, "");
-    REQUIRE_MESSAGE(auto_prompt.ok, auto_prompt.error);
-    CHECK(auto_prompt.grammar.gbnf.find("tool-undeclared") != std::string::npos);
-
-    // required and named: the strict grammar admits declared tools only, so a
-    // request that must call a tool it offered still gets one of them.
-    for (const xllama::ToolChoice choice :
-         {xllama::ToolChoice::Required, xllama::ToolChoice::Named}) {
-        const xllama::ToolTemplateResult strict =
-            xllama::render_tool_prompt(nullptr, false, jinja, msgs, tools, choice, "ping");
-        REQUIRE_MESSAGE(strict.ok, strict.error);
-        CHECK_FALSE(strict.grammar.lazy);
-        CHECK(strict.grammar.gbnf.find("tool-undeclared") == std::string::npos);
-        CHECK(strict.grammar.gbnf.find("ping") != std::string::npos);
-    }
 }

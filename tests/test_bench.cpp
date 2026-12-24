@@ -133,11 +133,11 @@ TEST_CASE("Bench CSV writer: quant from GGUF filename") {
     CHECK(write_and_read_quant("Llama-3.2-3B-Instruct-Q3_K_S.gguf") == "Q3_K_S");
     CHECK(write_and_read_quant("models/foo-Q4_K_M.gguf") == "Q4_K_M");
 
-    // i-quants, and the UD (unsloth dynamic) variants the catalogue actually
-    // uses. IQ3_S was missing, so LFM2.5-8B-A1B's first console run recorded
-    // "Q4_K_M" — a quant whose 5156 MB does not fit the measured heap ceiling,
-    // i.e. a label no reader could have believed but also could not have caught.
-    CHECK(write_and_read_quant("LFM2.5-8B-A1B-UD-IQ3_S.gguf") == "UD-IQ3_S");
+    // i-quants, and the UD (unsloth dynamic) variants a run may record.
+    // IQ3_S was once missing, so a console run recorded "Q4_K_M" — a quant
+    // whose 5156 MB does not fit the measured heap ceiling, i.e. a label no
+    // reader could have believed but also could not have caught.
+    CHECK(write_and_read_quant("bench-model-UD-IQ3_S.gguf") == "UD-IQ3_S");
     CHECK(write_and_read_quant("foo-IQ3_S.gguf") == "IQ3_S");
     CHECK(write_and_read_quant("foo-IQ2_XXS.gguf") == "IQ2_XXS");
     CHECK(write_and_read_quant("foo-UD-Q2_K_XL.gguf") == "UD-Q2_K_XL");

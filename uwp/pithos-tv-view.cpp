@@ -273,10 +273,8 @@ void PithosTvView::Build(bool show_stop_server) {
     bar.Spacing(8);
     m_settingsButton = CompactButton(L"Settings");
     m_historyButton = CompactButton(L"History");
-    m_imageButton = CompactButton(L"Image");
     bar.Children().Append(m_settingsButton);
     bar.Children().Append(m_historyButton);
-    bar.Children().Append(m_imageButton);
     Place(top, bar, 1, 0);
     Grid::SetColumnSpan(bar, 2);
     Place(chat, top, 0);
