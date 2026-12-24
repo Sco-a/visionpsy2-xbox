@@ -7196,6 +7196,18 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 out = n2;
                 gemm_epi_skip.insert(n2);
             }
+            if (g.vision_oplog) {
+                char msg[512];
+                std::snprintf(msg, sizeof(msg),
+                              "[xllama] d3d12: epi %s k=%lld n=%lld nc=%lld flags=%u "
+                              "bias=%s resid=%s out=%s resid_alias_out=%d\n",
+                              ggml_type_name(wt), static_cast<long long>(mat->src[0]->ne[0]),
+                              static_cast<long long>(mat->src[0]->ne[1]),
+                              static_cast<long long>(mat->ne[1]), flags, bias ? bias->name : "-",
+                              resid ? resid->name : "-", out->name,
+                              resid && out && resid->data == out->data ? 1 : 0);
+                log_output(msg);
+            }
             gemm_epi.emplace(mat, GemmEpi{out, bias, resid, flags});
             gemm_epi_skip.insert(add);
         }
