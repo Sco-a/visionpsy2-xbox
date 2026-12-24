@@ -38,36 +38,38 @@ The two paths share the D3D12 device but not the model graph.
 
 ## 2. Controls
 
-| Knob                             | Meaning                                                                                                                                              |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `d3d12-vision.txt=1`             | registers the D3D12 backend for the vision session and enables the encoder/LLM GPU path                                                              |
-| `d3d12-flash-attn.txt=1`         | D3D12 flash attention for the LLM (32/8 GQA, F16 mask); required for the all-GPU LLM path in the measured build                                      |
-| `d3d12-fa-d128.txt=0`            | opt-out: the d=128 FA (Ministral 3B) stays on the CPU; default on                                                                                    |
-| `d3d12-rope-yarn.txt=0`          | opt-out: YaRN RoPE stays on the CPU; default on (the cache applies the ramp and mscale)                                                              |
-| `d3d12-f32x.txt=1`               | raw-F32 activation GEMM/MMV for Q4_0/Q8_0/F16; on the One S it also enables the Q4_K F32X default                                                    |
-| `d3d12-q4k-f32x.txt=1`           | force Q4_K on F32X (`0` forces q8_K); default: on for SM <= 5.1 (One S), off for Series S/X                                                          |
-| `d3d12-gemm-pipe.txt=0`          | One S default-on H78 Q4_K/Q6_K pipelined GEMM; other SMs opt-in; missing blob falls back                                                             |
-| `d3d12-gemm-q8super.txt=1`       | opt-in Q8_0 64x128 supertile GEMM; needs the CI-generated DXIL blob, strict shape gate; unvalidated on console                                       |
-| `d3d12-shortconv-fused.txt=0`    | opt-out: fused SSM shortconv for qwen35/qwen35moe (patch 0018 keep-alives pin the reads; console A/B ~96 ms TTFT); lfm2/lfm2moe stay opt-in via `=1` |
-| `d3d12-shortconv-v2.txt=0`       | opt-out: token-window shortconv v2 (`TOKENS_PER_THREAD=4`, aligned with the fused chain); default on, console selftest + A/B validated               |
-| `d3d12-shortconv-silu.txt=0`     | opt-out: fold `conv_output_silu` into shortconv v2 (requires v2); default on, console selftest + A/B validated                                       |
-| `d3d12-gdn-split.txt=1`          | opt-in: GDN prefill v3, two workgroups per head over split value columns; console A/B rejected (+2 ms TTFT)                                          |
-| `d3d12-upscale-v2.txt=0`         | opt-out: LDS-tiled coalesced bilinear upscale v2 (pos_embd 48x48->32x32); default on, console selftest + A/B validated                               |
-| `d3d12-fa-tower64.txt=1`         | opt-in: tower flash-attention QT=32 x KVSTEP=64, K/V packed F16 in LDS, K prefetch; console A/B rejected (+5 ms TTFT)                                |
-| `d3d12-gemm-f32x-v2.txt=1`       | opt-in: Q4_K/Q6_K F32X v2 with transposed float4 LDS (2 `ds_read_b128` per k); console A/B rejected (+104 ms TTFT)                                   |
-| `d3d12-gemm-epilogue.txt=0`      | opt-out: fuse Q8_0 fast bias/residual/GELU into the GEMM epilogue; default on, console selftest + A/B validated                                      |
-| `d3d12-ln-affine.txt=0`          | opt-out: fuse vision LayerNorm `NORM -> MUL(w) -> ADD(b)` into one dispatch; default on, console selftest + A/B validated                            |
-| `d3d12-elem-vec4.txt=1`          | opt-in: vec4 Load4/Store4 elementwise kernels (GELU, ADD, MUL, SiLU, SWIGLU, SCALE); console A/B rejected (+4 ms TTFT)                               |
-| `d3d12-gemm-q8-v2.txt=1`         | opt-in: Q8_0 float4-LDS v2 inner-loop A/B (existing PSO, worse fill); not for production                                                             |
-| `d3d12-elementwise.txt=1`        | F32 elementwise kernels (norm, GELU, bcast MUL/ADD, bias)                                                                                            |
-| `d3d12-kv-ops.txt=1`             | KV writes, CPY/CONT 3D and CONCAT                                                                                                                    |
-| `d3d12-softmax.txt=1`            | F32 softmax                                                                                                                                          |
-| `d3d12-vision-max-ops.txt=6`     | ops per submission; the default. `1` is the bring-up value; 1/6/23 did not move the encoder time in the measured build                               |
-| `d3d12-vision-oplog.txt=1`       | one `vision batch` line per submission (debug)                                                                                                       |
-| `d3d12-sched-debug.txt=1`        | `GGML_SCHED_DEBUG=2`: prints splits and nodes. It inflates the vision prefill (log I/O); use only to inspect the graph                               |
-| `d3d12-vision-cpu.txt=1`         | opt-out: the vision LLM stays on the CPU (`llm_gpu=0`)                                                                                               |
-| `d3d12-vision-encoder-cpu.txt=1` | opt-out: the clip encoder stays on the CPU (`encoder_gpu=0`)                                                                                         |
-| `pithos-backend.flag`            | the LFM2.5-1.2B text path uses the Pithos GPU backend                                                                                                |
+| Knob                             | Meaning                                                                                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `d3d12-vision.txt=1`             | registers the D3D12 backend for the vision session and enables the encoder/LLM GPU path                                                                                  |
+| `d3d12-flash-attn.txt=1`         | D3D12 flash attention for the LLM (32/8 GQA, F16 mask); required for the all-GPU LLM path in the measured build                                                          |
+| `d3d12-fa-d128.txt=0`            | opt-out: the d=128 FA (Ministral 3B) stays on the CPU; default on                                                                                                        |
+| `d3d12-rope-yarn.txt=0`          | opt-out: YaRN RoPE stays on the CPU; default on (the cache applies the ramp and mscale)                                                                                  |
+| `d3d12-f32x.txt=1`               | raw-F32 activation GEMM/MMV for Q4_0/Q8_0/F16; on the One S it also enables the Q4_K F32X default                                                                        |
+| `d3d12-q4k-f32x.txt=1`           | force Q4_K on F32X (`0` forces q8_K); default: on for SM <= 5.1 (One S), off for Series S/X                                                                              |
+| `d3d12-gemm-pipe.txt=0`          | One S default-on H78 Q4_K/Q6_K pipelined GEMM; other SMs opt-in; missing blob falls back                                                                                 |
+| `d3d12-gemm-vec.txt=2`           | opt-in row-major vectorized-LDS Q8_0/Q4_K/Q6_K GEMMs (`2` float2, `4` float4; console A/B: `2` wins, see [d3d12-kernel-optimization.md](./d3d12-kernel-optimization.md)) |
+| `d3d12-fa-tower-v2.txt=1`        | opt-in tower flash-attention v2 (QT=48, float4 LDS rows, coalesced output); console selftest + A/B validated                                                             |
+| `d3d12-gemm-q8super.txt=1`       | opt-in Q8_0 64x128 supertile GEMM; needs the CI-generated DXIL blob, strict shape gate; unvalidated on console                                                           |
+| `d3d12-shortconv-fused.txt=0`    | opt-out: fused SSM shortconv for qwen35/qwen35moe (patch 0018 keep-alives pin the reads; console A/B ~96 ms TTFT); lfm2/lfm2moe stay opt-in via `=1`                     |
+| `d3d12-shortconv-v2.txt=0`       | opt-out: token-window shortconv v2 (`TOKENS_PER_THREAD=4`, aligned with the fused chain); default on, console selftest + A/B validated                                   |
+| `d3d12-shortconv-silu.txt=0`     | opt-out: fold `conv_output_silu` into shortconv v2 (requires v2); default on, console selftest + A/B validated                                                           |
+| `d3d12-gdn-split.txt=1`          | opt-in: GDN prefill v3, two workgroups per head over split value columns; console A/B rejected (+2 ms TTFT)                                                              |
+| `d3d12-upscale-v2.txt=0`         | opt-out: LDS-tiled coalesced bilinear upscale v2 (pos_embd 48x48->32x32); default on, console selftest + A/B validated                                                   |
+| `d3d12-fa-tower64.txt=1`         | opt-in: tower flash-attention QT=32 x KVSTEP=64, K/V packed F16 in LDS, K prefetch; console A/B rejected (+5 ms TTFT)                                                    |
+| `d3d12-gemm-f32x-v2.txt=1`       | opt-in: Q4_K/Q6_K F32X v2 with transposed float4 LDS (2 `ds_read_b128` per k); console A/B rejected (+104 ms TTFT)                                                       |
+| `d3d12-gemm-epilogue.txt=0`      | opt-out: fuse Q8_0 fast bias/residual/GELU into the GEMM epilogue; default on, console selftest + A/B validated                                                          |
+| `d3d12-ln-affine.txt=0`          | opt-out: fuse vision LayerNorm `NORM -> MUL(w) -> ADD(b)` into one dispatch; default on, console selftest + A/B validated                                                |
+| `d3d12-elem-vec4.txt=1`          | opt-in: vec4 Load4/Store4 elementwise kernels (GELU, ADD, MUL, SiLU, SWIGLU, SCALE); console A/B rejected (+4 ms TTFT)                                                   |
+| `d3d12-gemm-q8-v2.txt=1`         | opt-in: Q8_0 float4-LDS v2 inner-loop A/B (existing PSO, worse fill); not for production                                                                                 |
+| `d3d12-elementwise.txt=1`        | F32 elementwise kernels (norm, GELU, bcast MUL/ADD, bias)                                                                                                                |
+| `d3d12-kv-ops.txt=1`             | KV writes, CPY/CONT 3D and CONCAT                                                                                                                                        |
+| `d3d12-softmax.txt=1`            | F32 softmax                                                                                                                                                              |
+| `d3d12-vision-max-ops.txt=6`     | ops per submission; the default. `1` is the bring-up value; 1/6/23 did not move the encoder time in the measured build                                                   |
+| `d3d12-vision-oplog.txt=1`       | one `vision batch` line per submission (debug)                                                                                                                           |
+| `d3d12-sched-debug.txt=1`        | `GGML_SCHED_DEBUG=2`: prints splits and nodes. It inflates the vision prefill (log I/O); use only to inspect the graph                                                   |
+| `d3d12-vision-cpu.txt=1`         | opt-out: the vision LLM stays on the CPU (`llm_gpu=0`)                                                                                                                   |
+| `d3d12-vision-encoder-cpu.txt=1` | opt-out: the clip encoder stays on the CPU (`encoder_gpu=0`)                                                                                                             |
+| `pithos-backend.flag`            | the LFM2.5-1.2B text path uses the Pithos GPU backend                                                                                                                    |
 
 Without `d3d12-vision.txt` no vision backend is registered. The One S H78 GEMM
 default is independent of that flag and applies to the GGML D3D12 text path;
@@ -150,6 +152,10 @@ not change the current bottleneck; the encoder (1271 ms vs the <700 ms goal) and
 the LLM prefill/decode are the next targets.
 
 ## 6. Bottlenecks and next steps
+
+The VisionPsy2-490M kernel-only campaign (vectorized-LDS GEMMs, tower FA v2,
+console A/B and the 512x512 physical floor) is documented in
+[d3d12-kernel-optimization.md](./d3d12-kernel-optimization.md).
 
 - Encoder 1271 ms vs <700 ms: the Q8_0 GEMMs (`ncols=1024`), the F32 attention
   with the 48 MiB `kq`, the 12288x1024 softmax and the CONT/IM2COL traffic.

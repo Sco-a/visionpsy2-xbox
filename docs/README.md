@@ -67,6 +67,7 @@ The active consolidation program is [Engineering excellence execution — 2026-1
 | MoE contribution stages, source review, checks and numerical preparation                                | [research/moe-upstream-readiness.md](research/moe-upstream-readiness.md)                                                                                                                                                                                  |
 | GGUF GPU decode design (architecture, cost model, D1–D3/FA gates, controls and verdicts)                | [gguf-gpu-decode.md](./gguf-gpu-decode.md)                                                                                                                                                                                                                |
 | All-GPU vision + LLM pipeline (SmolVLM encoder and LLM on D3D12, Pithos text, knobs and measured split) | [all-gpu-inference.md](./all-gpu-inference.md)                                                                                                                                                                                                            |
+| D3D12 kernel optimization campaign (VisionPsy2-490M, methodology, measured results, rejected variants)  | [d3d12-kernel-optimization.md](./d3d12-kernel-optimization.md)                                                                                                                                                                                            |
 | Shape speed gate for a Series S–shaped SLM (random-weight GGUFs, predeclared gates)                     | [shape-gate-plan.md](./shape-gate-plan.md)                                                                                                                                                                                                                |
 | Citable research package and claim provenance                                                           | [`../paper/`](../paper/) + [`../CITATION.cff`](../CITATION.cff)                                                                                                                                                                                           |
 | Agent / contributor quick map                                                                           | [`../AGENTS.md`](../AGENTS.md)                                                                                                                                                                                                                            |
@@ -117,6 +118,7 @@ historical (removed ORT/DML lane, kept as evidence):
 [../bench/README.md](../bench/README.md)
 
 **Evidence / history:** [benchmarks.md](./benchmarks.md) ·
+[d3d12-kernel-optimization.md](./d3d12-kernel-optimization.md) ·
 [model-matrix.md](./model-matrix.md) ·
 [phase7-hypotheses.md](./phase7-hypotheses.md) ·
 [phase15-re-opt.md](./phase15-re-opt.md) (RE + optimization campaign) ·
