@@ -1446,6 +1446,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_Q4K_VEC4 1
             #include "ggml_d3d12_gemm_q4_k_f32x_vec4_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_vec2_swz_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q4K_VEC2_SWZ 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_vec2_swz_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h")
             #define XLLAMA_D3D12_HAS_Q6K_VEC2 1
             #include "ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h"
@@ -1453,6 +1457,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         #if __has_include("ggml_d3d12_gemm_q6_k_f32x_vec4_dxil.h")
             #define XLLAMA_D3D12_HAS_Q6K_VEC4 1
             #include "ggml_d3d12_gemm_q6_k_f32x_vec4_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_gemm_q6_k_f32x_vec2_swz_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q6K_VEC2_SWZ 1
+            #include "ggml_d3d12_gemm_q6_k_f32x_vec2_swz_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_gemm_q4_k_f32x_v2_dxil.h")
             #define XLLAMA_D3D12_HAS_Q4K_F32X_V2 1
@@ -1563,6 +1571,9 @@ struct Gpu {
     bool gemm_vec_q4k_ready = false;
     bool gemm_vec_q6k_ready = false;
     bool gemm_vec_q80_ready = false;
+    bool gemm_vec_swz = false; // d3d12-gemm-vec-swz.txt: 16-slot swizzled LDS vec2
+    bool gemm_vec_swz_q4k_ready = false;
+    bool gemm_vec_swz_q6k_ready = false;
     bool gemm_tile4x8 = false; // d3d12-gemm-tile4x8.txt: Q8_0 4x8 thread tile
     bool gemm_tile4x8_q80_ready = false;
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
@@ -1911,12 +1922,12 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 // Index: 0 mmv64, 1 mmv128, 2 n8, 3 n16, 4 gemm64, 5 n32, 6 gemm128x64
 // (Q4_K only), 7 software-pipelined Q4_K/Q6_K variant, 8 transposed float4
 // variant, 9/10 row-major vectorized-LDS variant (float2/float4), 11 Q8_0
-// 4x8 64x128 tile.
+// 4x8 64x128 tile, 12 Q4_K/Q6_K vec2 with 16-slot swizzled LDS.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[12] = {};
-    static ID3D12PipelineState* q6k[12] = {};
-    static ID3D12PipelineState* q80[12] = {};
-    static ID3D12PipelineState* f16[12] = {};
+    static ID3D12PipelineState* q4k[13] = {};
+    static ID3D12PipelineState* q6k[13] = {};
+    static ID3D12PipelineState* q80[13] = {};
+    static ID3D12PipelineState* f16[13] = {};
     switch (type) {
     case GGML_TYPE_Q4_K:
         return q4k;
@@ -1999,6 +2010,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             #else
             return false; // no vectorized q4k blob: keep the default PSO
             #endif
+        case 12:
+            #ifdef XLLAMA_D3D12_HAS_Q4K_VEC2_SWZ
+            blob = kGgmlD3d12GemmQ4KF32xVec2SwzDxil;
+            size = kGgmlD3d12GemmQ4KF32xVec2SwzDxilSize;
+            break;
+            #else
+            return false; // no swizzled q4k blob: keep the vec2 PSO
+            #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
             size = kGgmlD3d12GemmQ4KF32xDxilSize;
@@ -2058,6 +2077,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             break;
                 #else
             return false; // no vectorized q6k blob: keep the default PSO
+                #endif
+        case 12:
+                #ifdef XLLAMA_D3D12_HAS_Q6K_VEC2_SWZ
+            blob = kGgmlD3d12GemmQ6KF32xVec2SwzDxil;
+            size = kGgmlD3d12GemmQ6KF32xVec2SwzDxilSize;
+            break;
+                #else
+            return false; // no swizzled q6k blob: keep the vec2 PSO
                 #endif
         default:
             blob = kGgmlD3d12GemmQ6KF32xDxil;
@@ -2627,6 +2654,7 @@ bool init_gpu(Gpu& g) {
     g.gemm_vec = read_local_int_in("d3d12-gemm-vec.txt", 0, 0, 4);
     if (g.gemm_vec != 2 && g.gemm_vec != 4)
         g.gemm_vec = 0;
+    g.gemm_vec_swz = d3d12_flag_enabled(read_local_text("d3d12-gemm-vec-swz.txt"));
     g.gemm_tile4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile4x8.txt"));
     g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
@@ -3071,6 +3099,14 @@ bool init_gpu(Gpu& g) {
                 log_output(std::string("[xllama] d3d12: GEMM vec") + std::to_string(g.gemm_vec) +
                            " blob/PSO unavailable; using default GEMM for missing types\n");
         }
+        if (g.gemm_vec_swz) {
+            ID3D12PipelineState* p = nullptr;
+            g.gemm_vec_swz_q4k_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 12, &p);
+            g.gemm_vec_swz_q6k_ready = raw_f32x_pso(g, GGML_TYPE_Q6_K, 12, &p);
+            if (!g.gemm_vec_swz_q4k_ready || !g.gemm_vec_swz_q6k_ready)
+                log_output("[xllama] d3d12: GEMM vec swz blob/PSO unavailable; using vec2/default "
+                           "GEMM\n");
+        }
         if (g.gemm_tile4x8) {
             ID3D12PipelineState* p = nullptr;
             g.gemm_tile4x8_q80_ready = raw_f32x_pso(g, GGML_TYPE_Q8_0, 11, &p);
@@ -3108,10 +3144,12 @@ bool init_gpu(Gpu& g) {
         " q6k_v2=" + (g.gemm_f32x_v2_q6k_ready ? "1" : "0") + " gemm_vec=" +
         std::to_string(g.gemm_vec) + " vec_q4=" + (g.gemm_vec_q4k_ready ? "1" : "0") + " vec_q6=" +
         (g.gemm_vec_q6k_ready ? "1" : "0") + " vec_q80=" + (g.gemm_vec_q80_ready ? "1" : "0") +
-        " tile4x8=" + (g.gemm_tile4x8_q80_ready ? "1" : "0") + " gemm_epilogue=" +
-        (g.gemm_epilogue ? "1" : "0") + " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") +
-        " q6k_mmv128=" + (g.f32x_mmv_q6k_ready[1] ? "1" : "0") +
-        " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
+        " vec_swz=" + (g.gemm_vec_swz ? "1" : "0") +
+        " swz_q4=" + (g.gemm_vec_swz_q4k_ready ? "1" : "0") +
+        " swz_q6=" + (g.gemm_vec_swz_q6k_ready ? "1" : "0") + " tile4x8=" +
+        (g.gemm_tile4x8_q80_ready ? "1" : "0") + " gemm_epilogue=" + (g.gemm_epilogue ? "1" : "0") +
+        " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") + " q6k_mmv128=" +
+        (g.f32x_mmv_q6k_ready[1] ? "1" : "0") + " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
         " q80_mmv64=" + (g.f32x_mmv_q80_ready[0] ? "1" : "0") + " q80_mmv128=" +
         (g.f32x_mmv_q80_ready[1] ? "1" : "0") + " f16_gemm=" + (g.f32x_gemm_f16_ready ? "1" : "0") +
         " f16_mmv64=" + (g.f32x_mmv_f16_ready[0] ? "1" : "0") +
@@ -6359,8 +6397,17 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 if (fx_pipe) {
                     ID3D12PipelineState* pso = nullptr;
                     bool selected = false;
-                    const bool vec_ready =
-                        g.gemm_vec != 0 && (sw_w->type == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready
+                    const bool swz_ready = g.gemm_vec_swz && sw_w->type == GGML_TYPE_Q4_K
+                                               ? g.gemm_vec_swz_q4k_ready
+                                               : (g.gemm_vec_swz && sw_w->type == GGML_TYPE_Q6_K
+                                                      ? g.gemm_vec_swz_q6k_ready
+                                                      : false);
+                    if (swz_ready && raw_f32x_pso(g, sw_w->type, 12, &pso)) {
+                        cl->SetPipelineState(pso);
+                        selected = true;
+                    }
+                    const bool vec_ready = !selected && g.gemm_vec != 0 &&
+                                           (sw_w->type == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready
                                                                          : g.gemm_vec_q6k_ready);
                     if (vec_ready && raw_f32x_pso(g, sw_w->type, g.gemm_vec == 2 ? 9 : 10, &pso)) {
                         cl->SetPipelineState(pso);
@@ -6510,8 +6557,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                  g.gemm_tile4x8_q80_ready);
             const bool epi_qk =
                 (sw_w->type == GGML_TYPE_Q4_K || sw_w->type == GGML_TYPE_Q6_K) && fx_gemm &&
-                fx_cols == 64 && g.gemm_vec != 0 && g.gemm_pipe && !fx_q4k_tile128 &&
-                (sw_w->type == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready : g.gemm_vec_q6k_ready);
+                fx_cols == 64 && (g.gemm_vec != 0 || g.gemm_vec_swz) && g.gemm_pipe &&
+                !fx_q4k_tile128 &&
+                (sw_w->type == GGML_TYPE_Q4_K ? (g.gemm_vec_q4k_ready || g.gemm_vec_swz_q4k_ready)
+                                              : (g.gemm_vec_q6k_ready || g.gemm_vec_swz_q6k_ready));
             if (g.t1_param >= 0 && g.t2_param >= 0 && (epi_q8 || epi_qk)) {
                 // The epilogue-capable Q8/Q4_K/Q6_K vec shaders declare t1/t2;
                 // bind valid SRVs even when the flags are off.
@@ -7199,8 +7248,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                          !g.gemm_q8_v2 && !q8super_shape_ok(g, mat);
             } else if (wt == GGML_TYPE_Q4_K || wt == GGML_TYPE_Q6_K) {
                 const bool vec_ready =
-                    g.gemm_vec != 0 &&
-                    (wt == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready : g.gemm_vec_q6k_ready);
+                    (g.gemm_vec != 0 || g.gemm_vec_swz) &&
+                    (wt == GGML_TYPE_Q4_K ? (g.gemm_vec_q4k_ready || g.gemm_vec_swz_q4k_ready)
+                                          : (g.gemm_vec_q6k_ready || g.gemm_vec_swz_q6k_ready));
                 epi_ok = vec_ready && g.gemm_pipe && f32x_available(g, mat) && f32x_gemm(g, mat) &&
                          f32x_gemm_cols(g, mat) == 64 &&
                          !(wt == GGML_TYPE_Q4_K && g.gemm_tile128 &&
@@ -14573,12 +14623,14 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
         out->push_back(
             run_gemm_epilogue_case(backend, GGML_TYPE_Q8_0, 64, 768, 64, "gemm_epilogue"));
     if (gpu().vision && gpu().gemm_epilogue && gpu().f32x && gpu().gemm_pipe &&
-        gpu().gemm_vec != 0 && gpu().gemm_vec_q4k_ready && gpu().t1_param >= 0 &&
+        (gpu().gemm_vec != 0 || gpu().gemm_vec_swz) &&
+        (gpu().gemm_vec_q4k_ready || gpu().gemm_vec_swz_q4k_ready) && gpu().t1_param >= 0 &&
         gpu().t2_param >= 0 && include("gemm_epilogue_q4k"))
         out->push_back(
             run_gemm_epilogue_case(backend, GGML_TYPE_Q4_K, 64, 1024, 64, "gemm_epilogue_q4k"));
     if (gpu().vision && gpu().gemm_epilogue && gpu().f32x && gpu().gemm_pipe &&
-        gpu().gemm_vec != 0 && gpu().gemm_vec_q6k_ready && gpu().t1_param >= 0 &&
+        (gpu().gemm_vec != 0 || gpu().gemm_vec_swz) &&
+        (gpu().gemm_vec_q6k_ready || gpu().gemm_vec_swz_q6k_ready) && gpu().t1_param >= 0 &&
         gpu().t2_param >= 0 && include("gemm_epilogue_q6k"))
         out->push_back(
             run_gemm_epilogue_case(backend, GGML_TYPE_Q6_K, 64, 1024, 64, "gemm_epilogue_q6k"));

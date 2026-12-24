@@ -222,6 +222,20 @@ for vec in 2 4; do
 		echo "WARNING: fxc refused gemm_q6_k_f32x_vec${vec} (cs_5_1); skipping vector header" >&2
 	fi
 done
+for pair in q4_k q6_k; do
+	if [ "$pair" = q4_k ]; then
+		sym=kGgmlD3d12GemmQ4KF32xVec2SwzDxil
+	else
+		sym=kGgmlD3d12GemmQ6KF32xVec2SwzDxil
+	fi
+	if ! compile_one "$ROOT/shaders/ggml_d3d12_gemm_${pair}_f32x_vec.hlsl" \
+		"$ROOT/shaders/generated/ggml_d3d12_gemm_${pair}_f32x_vec2_swz_dxil.h" \
+		"shaders/ggml_d3d12_gemm_${pair}_f32x_vec.hlsl -D GEMM_VEC=2 -D LDS_SWIZZLE=1" \
+		"$sym" /D "GEMM_VEC=2" /D "LDS_SWIZZLE=1"; then
+		rm -f "$ROOT/shaders/generated/ggml_d3d12_gemm_${pair}_f32x_vec2_swz_dxil.h"
+		echo "WARNING: fxc refused gemm_${pair}_f32x_vec2_swz (cs_5_1); skipping swizzle header" >&2
+	fi
+done
 for cols in 8 16 32; do
 	compile_one "$ROOT/shaders/ggml_d3d12_gemm_q4_k_f32x_n.hlsl" \
 		"$ROOT/shaders/generated/ggml_d3d12_gemm_q4_k_f32x_n${cols}_dxil.h" \
