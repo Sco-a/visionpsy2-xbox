@@ -2,7 +2,7 @@
 
 The Xbox/UWP package cannot be built in a Linux Docker container. The local
 Docker daemon is a Linux container host, while Windows containers require a
-Windows host. Build and package xllama in a Windows VM or use the existing
+Windows host. Build and package Pithos.Xbox in a Windows VM or use the existing
 `build-uwp` GitHub Actions workflow pinned to `windows-2022`.
 
 ## Host preflight
@@ -74,10 +74,13 @@ The build script:
 
 1. Restores NuGet packages (`nuget restore`).
 2. Builds with MSBuild (`-Backend unified` matches the shipping artifact;
-   `llamacpp` is the bench-only lane and the script default is an ORT-only local build).
+   `llamacpp` is accepted as an alias and links the same single llama.cpp
+   backend).
 3. Signs the package with the test certificate.
 
-No model is packaged: distribution artifacts are prepared separately and must be self-contained (`scripts/merge_onnx_external_data.py`, `docs/uwp-constraints.md §8`).
+No model is packaged: the MSIX is about 5 MB and the app downloads the
+catalogue model at runtime. Distribution artifacts must remain self-contained
+(`docs/uwp-constraints.md`).
 
 The package output is under:
 

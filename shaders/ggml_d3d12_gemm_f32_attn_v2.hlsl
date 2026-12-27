@@ -1,4 +1,4 @@
-// Batched F32 x F32 attention GEMM v2 for the CLIP encoder (P1.2).
+// Batched F32 x F32 attention GEMM v2 for the CLIP encoder.
 // Y[n,m,h] = sum_{k<K} W[k,n,h] * X[k,m,h], for h < H.
 // W = [K,N,H], X = [K,M,H], Y = [N,M,H] contiguous. Dim-0 stride is 4 bytes.
 // Same contract and dispatch as ggml_d3d12_gemm_f32_attn.hlsl:

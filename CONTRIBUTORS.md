@@ -1,11 +1,13 @@
 # Contributors
 
-This repository (`Sco-a/visionpsy2-xbox`) is maintained by **Sco**
-([@Sco-a](https://github.com/Sco-a)). It is an independent project that builds
-on two MIT-licensed upstreams: [xllama](https://github.com/gianlucamazza/xllama)
-by Gianluca Mazza, and the [Pithos](https://github.com/benmaster82/Pithos)
-frontend by benmaster82. The Pithos.X project is a comparison reference, not
-code used here. `NOTICE` carries the licence texts.
+This repository (`Sco-a/visionpsy2-xbox`) is maintained by the VisionPsy2
+contributors ([@Sco-a](https://github.com/Sco-a)). It is an independent project
+that builds on two MIT-licensed upstreams:
+[xllama](https://github.com/gianlucamazza/xllama) by Gianluca Mazza, and the
+[Pithos](https://github.com/benmaster82/Pithos) frontend by benmaster82. The
+Pithos web frontend (`uwp/web/index.html`) and selected contract/design are
+imported from Pithos; `NOTICE`, `LICENSE`, and `LICENSES/` carry the licence
+texts.
 
 ## Upstream xllama contributors (inherited code)
 

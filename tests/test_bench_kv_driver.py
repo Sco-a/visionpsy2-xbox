@@ -27,7 +27,7 @@ class KvDriverTests(unittest.TestCase):
         )
 
     def test_explicit_gpu_invocation_does_not_require_console_credentials(self):
-        for hardware in ("xbox-series-s", "xbox-series-x"):
+        for hardware in ("xbox-one-s", "xbox-series-s", "xbox-series-x"):
             for gpu in ("0", "99"):
                 with self.subTest(hardware=hardware, gpu=gpu):
                     result = self.run_driver("--hardware", hardware, "--gpu-layers", gpu)

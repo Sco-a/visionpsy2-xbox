@@ -1,5 +1,5 @@
 // ggml backend d3d12: GET_ROWS from a Q4_K weight (a tied token_embd that
-// also serves as the lm_head lives once, in D3D12_Weights — H30/H32). One
+// also serves as the lm_head lives once, in D3D12_Weights). One
 // group per (256-element chunk, id); thread tid = 32v + l writes elements
 // 128v + l + {0, 32, 64, 96}, exactly as dequantize_row_q4_K's inner loop:
 //   group 2v:   low nibbles at +0  (scale index 4v), high at +32 (4v + 1)

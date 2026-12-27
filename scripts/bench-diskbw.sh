@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bench-diskbw.sh — deploy diskbw.flag, fetch diskbw-result.csv (SSD-inference assessment).
 #
-# Prerequisites: CI MSVC package installed on Series S (crossbuild may not launch).
+# Prerequisites: CI MSVC package installed on the target console (crossbuild may not launch).
 # Usage:
 #   source ~/.config/xllama/xbox-env
 #   ./scripts/bench-diskbw.sh [--out bench/results/diskbw.csv]
@@ -95,8 +95,8 @@ mkdir -p "$(dirname "$OUT")"
 cp "$TMP/diskbw-result.csv" "$OUT"
 echo "Wrote $OUT"
 cat "$OUT"
-# Print the expert-streaming read gate for logs (threshold from
-# docs/ssd-inference-assessment.md — random-read floor, not a product gate).
+# Print the expert-streaming read gate for logs (random-read health floor,
+# not a product gate).
 python3 - "$OUT" <<'PY'
 import csv, sys
 from pathlib import Path

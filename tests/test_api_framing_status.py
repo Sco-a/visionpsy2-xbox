@@ -61,7 +61,7 @@ class ApiFramingStatusTests(unittest.TestCase):
 
 
 class PithosApiContractTests(unittest.TestCase):
-    """Host half of the C1/C5 API gate: pure contract rules, no console."""
+    """Host half of the API gate: pure contract rules, no console."""
 
     @classmethod
     def setUpClass(cls) -> None:

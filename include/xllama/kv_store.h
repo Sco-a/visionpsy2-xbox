@@ -1,7 +1,7 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 // xllama::KvStore — on-disk KV snapshots, one per conversation (#170b), plus
-// the C6 sidecar that makes a snapshot reusable across restart and conversations.
+// the sidecar that makes a snapshot reusable across restart and conversations.
 #pragma once
 
 #include <cstddef>
@@ -39,7 +39,7 @@ struct KvStore {
     uint64_t total_bytes() const;
 
     // ---------------------------------------------------------------------
-    // C6 — multi-conversation reuse across restart.
+    // Multi-conversation reuse across restart.
     //
     // The state blob keeps its existing v1 layout (written by Session::save_state):
     //   "xllama-kv\t<n_state>\t<n_tokens>\t<fingerprint>\n" + tokens + state

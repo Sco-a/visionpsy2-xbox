@@ -1,11 +1,11 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// Phase 15 W3 (#211) — GPU STREAM bandwidth probe (own compute shader).
+// GPU STREAM bandwidth probe (own compute shader, issue #211).
 //
-// Kill criterion (predeclared, SSOT docs/phase15-re-opt.md): under 100 GB/s
-// STREAM read on ~1 GB VRAM, H6 is "Do not reopen". Checksum of the buffer
-// contents is mandatory evidence (no PIX in Dev Mode UWP).
+// Kill criterion (predeclared): under 100 GB/s STREAM read on ~1 GB VRAM.
+// Checksum of the buffer contents is mandatory evidence (no PIX in Dev Mode
+// UWP).
 //
 // Pure helpers (pattern fill, checksum, CSV) are host-testable on Linux.
 // measure_gpubw() runs D3D12 on Windows/UWP; elsewhere it returns d3d12_ran=false.
@@ -18,7 +18,7 @@
 namespace xllama {
 
 // Predeclared kill threshold (decimal GB/s, 1e9 bytes). Do not change without
-// updating docs/phase15-re-opt.md and issue #211.
+// updating issue #211.
 inline constexpr double kGpubwKillReadGbs = 100.0;
 
 // Default working set: 1 GiB of uint32 words (issue #211 ~1 GB VRAM).

@@ -1,4 +1,4 @@
-// Phase 15 W3 (#211): STREAM-style GPU read + parallel XOR reduction.
+// STREAM-style GPU read + parallel XOR reduction (#211).
 // Flat word index works for multi-dimensional Dispatch (X/Y/Z) so 1 GiB
 // (1 048 576 groups) stays within D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION.
 //

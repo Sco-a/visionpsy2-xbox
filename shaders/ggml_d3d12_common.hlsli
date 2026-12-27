@@ -1,4 +1,4 @@
-// ggml backend d3d12 (docs/gguf-gpu-decode.md) — shared by ggml_d3d12_mmv_*.hlsl
+// ggml backend d3d12 — shared by ggml_d3d12_mmv_*.hlsl
 // and ggml_d3d12_get_rows_q6_k.hlsl (which uses only the bindings and loads).
 // Root signature (src/bridge/ggml_d3d12.cpp): 8 root constants at b0, root SRV
 // t0 (weights, DEFAULT heap), root UAVs u0 (output) and u1 (activations). X is
@@ -9,7 +9,7 @@
 // kernels sum integers exactly like the CPU's vec_dot (#312). X and Y live in
 // CPU-visible buffers that stay in UNORDERED_ACCESS, so X is read through a UAV.
 //
-// Thread layout (the H6.3 `rows` kernel, widened): NUM_THREADS threads,
+// Thread layout (the `rows` kernel, widened): NUM_THREADS threads,
 // NUM_ROWS rows per group; ix = tid/16 picks one of IN_FLIGHT chunks (stride
 // IN_FLIGHT over the 256-element chunks of K), itid = tid%16 owns 16 weights
 // of that chunk. NUM_THREADS is 64 or 128 (two blobs per type); the backend

@@ -10,7 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-PROFILE="series-s-devmode"
+PROFILE="one-s-devmode"
 HARDWARE="${XLLAMA_BENCH_HARDWARE:-}"
 MODELS="visionpsy2-490m"
 INCLUDE="text"
@@ -35,6 +35,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$PROFILE" in
+one-s-devmode) PROFILE_HARDWARE="xbox-one-s" ;;
 series-s-devmode) PROFILE_HARDWARE="xbox-series-s" ;;
 series-x-devmode) PROFILE_HARDWARE="xbox-series-x" ;;
 *) echo "unsupported profile: $PROFILE" >&2; exit 2 ;;

@@ -79,7 +79,7 @@ def native_stream(base, route, request, text):
     return chunks
 
 
-def validate_native(base, model, tool_model, ort_model):
+def validate_native(base, model, tool_model):
     health = read_json(base, "/health")
     assert health["capabilities"]["ollama_chat"] is True, health["capabilities"]
     print(f"MSIX {health['version']}")
@@ -119,8 +119,6 @@ def validate_native(base, model, tool_model, ort_model):
     else:
         expect_error(base, "/api/chat", flipped, 400, "reasoning")
     expect_error(base, "/api/chat", {**chat, "think": "max"}, 400, "think")
-    if ort_model:
-        expect_error(base, "/api/chat", {**chat, "model": ort_model}, 400, "/v1/chat/completions")
     print("Refused fields and think passed")
 
     for route, body in (("/api/chat", {"model": model, "messages": []}),
@@ -270,12 +268,11 @@ def main():
     parser.add_argument("url", help="the LAN API base URL, http://<console-ip>:<port>")
     parser.add_argument("model", help="a GGUF chat model id from /v1/models")
     parser.add_argument("--tool-model", required=True, help="a tool-capable GGUF model id")
-    parser.add_argument("--ort-model", default="", help="an ONNX model the native routes refuse")
     parser.add_argument("--sdks", action="store_true",
                         help="also run the installed openai and ollama Python packages")
     args = parser.parse_args()
     base = args.url.rstrip("/")
-    validate_native(base, args.model, args.tool_model, args.ort_model)
+    validate_native(base, args.model, args.tool_model)
     validate_residency(base, args.model)
     if args.sdks:
         validate_sdks(base, args.model)

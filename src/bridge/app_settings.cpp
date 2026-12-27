@@ -19,10 +19,10 @@ namespace {
 
 using json = nlohmann::json;
 
-// Retired built-in default. Files that saved it verbatim keep no system prompt
-// now that requests without one render no system turn.
-constexpr const char* kLegacyDefaultSystemPrompt =
-    "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro.";
+// Retired built-in default: recognised by the FNV-1a 64-bit hash of its UTF-8
+// text so the persona text is not kept in the tree. Files that saved it verbatim
+// keep no system prompt now that requests without one render no system turn.
+constexpr std::uint64_t kRetiredDefaultSystemPromptHash = 0xdb0a5b5dfc69904fULL;
 
 class Reader {
   public:
@@ -177,6 +177,20 @@ bool AppSettings::operator==(const AppSettings& o) const {
            n_ubatch == o.n_ubatch;
 }
 
+std::uint64_t system_prompt_text_hash(std::string_view text) {
+    std::uint64_t h = 0xcbf29ce484222325ULL;
+    for (const unsigned char c : text) {
+        h ^= c;
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+void drop_retired_system_prompt(std::string& prompt, std::uint64_t retired_hash) {
+    if (system_prompt_text_hash(prompt) == retired_hash)
+        prompt.clear();
+}
+
 AppSettingsLoad parse_app_settings(std::string_view text) {
     namespace lim = settings_limits;
     AppSettingsLoad out;
@@ -189,13 +203,12 @@ AppSettingsLoad parse_app_settings(std::string_view text) {
     AppSettings& s = out.settings;
     Reader top(root, "", out.rejected);
     top.text("system_prompt", s.system_prompt);
-    if (s.system_prompt == kLegacyDefaultSystemPrompt)
-        s.system_prompt.clear();
+    drop_retired_system_prompt(s.system_prompt, kRetiredDefaultSystemPromptHash);
     top.text("model", s.model);
     top.flag("kv_reuse", s.kv_reuse);
     top.flag(kDebugDashboardSettingsKey, s.debug_dashboard);
 
-    // C4: "context" is the stable home. The flat keys were never written by
+    // "context" is the stable home. The flat keys were never written by
     // this parser, but operators edited settings.json by hand, so they stay a
     // fallback for files without the object.
     const auto read_context = [&](const json& obj, const char* prefix) {

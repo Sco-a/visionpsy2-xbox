@@ -472,8 +472,7 @@ struct ChatUsage {
     int reasoning = 0;
     // Prompt tokens the session did not prefill because its resident KV already
     // held them (#170a prefix reuse, #595): n_prompt - n_p_eval. A GGUF session
-    // reuses a matching prefix on every path, tool proposals included; an ORT
-    // session prefills the whole prompt, so it is 0 there.
+    // reuses a matching prefix on every path, tool proposals included.
     int cached = 0;
 };
 
@@ -2177,7 +2176,7 @@ std::string handle_chat_locked(JsonObject const& root, const std::string& body, 
             status = "400 Bad Request";
             return error_json("model '" + model +
                               "' is not served by /api/chat or /api/generate; use "
-                              "/v1/chat/completions for ONNX models");
+                              "/v1/chat/completions for this model");
         }
         const auto before_load = ChatClock::now();
         const uint64_t loaded_generation = hub.generation;
@@ -2400,7 +2399,7 @@ std::string current_model_id() {
 }
 
 // Catalogue ids ready to serve: every LocalState\models\<id> whose files make
-// it loadable (model_dir_files_ready — base GGUF or ORT layout). The active /
+// it loadable (model_dir_files_ready — base GGUF). The active /
 // hinted model is appended if it is not already in the list (model.txt may
 // name a raw path outside the catalogue). Sorted for stable output; the scan
 // touches no shared state, so no hub lock is needed.
@@ -2498,7 +2497,7 @@ std::string models_json() {
             m.kind = ::xllama::wstring_to_utf8(entry->kind);
             m.role = ::xllama::wstring_to_utf8(entry->role);
             // The context a session of this entry opens with: the same rule as
-            // catalogue_session_policy (ORT keeps the 8192 cap, #570).
+            // catalogue_session_policy (unadmitted entries keep the 8192 cap, #570).
             m.n_ctx = ::xllama::catalogue_n_ctx(entry->n_ctx, entry->kind == L"gguf");
         } else if (::xllama::model_uses_llama_backend(id)) {
             m.kind = "gguf";
@@ -2819,12 +2818,6 @@ std::string handle_embedding_locked(const std::string& body, const char*& status
         }
         dimensions = static_cast<int>(raw);
     }
-    // BGE-M3 is not Matryoshka-trained: prefix truncation is not its
-    // catalogue contract. Keep its native vector width on every adapter.
-    if (model == "embed-bge-m3" && dimensions != 0 && dimensions != 1024) {
-        status = "400 Bad Request";
-        return embedding_error_json(api, "BGE-M3 dimensions must be 0 or 1024");
-    }
     bool truncate = true;
     if (root.HasKey(L"truncate"))
         truncate = root.GetNamedBoolean(L"truncate");
@@ -3030,7 +3023,7 @@ bool pull_entry_loads_as_bundled(const ::xllama::ManifestEntry& bundled,
 }
 
 // GET /api/catalog (#658): the package's trusted catalogue, the list /api/pull
-// downloads from, without diffusion assets (catalog_lists_entry).
+// downloads from, without non-catalogue asset types (catalog_lists_entry).
 // /v1/models stays "servable"; this is "downloadable".
 // Fields come from the bundled entry with the rules /v1/models uses (n_ctx,
 // sampling, reasoning, embedding); "installed" is membership in /v1/models and

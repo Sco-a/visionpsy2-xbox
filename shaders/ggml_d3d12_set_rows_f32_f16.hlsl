@@ -1,4 +1,4 @@
-// C8: GGML_OP_SET_ROWS for KV writes (ggml_set_rows). One thread writes one
+// GGML_OP_SET_ROWS for KV writes (ggml_set_rows). One thread writes one
 // pair of F16 values, so every UAV store is one aligned dword. Src is F32 with
 // contiguous rows, Ids is I32/I64 (the low word is the cache slot), and Dst is
 // the F16 KV cache in D3D12_Host. ne[2]/ne[3] == 1 (One S LFM2.5 console path).

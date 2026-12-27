@@ -76,8 +76,8 @@ input return `success=false` with `error_msg`.
 `trim_tokens_for_pooling` retains the prefix for mean/CLS and the suffix for
 last/none pooling. `normalize_embedding` truncates dimensions and L2-normalizes;
 it rejects empty, non-finite or zero-norm vectors. `embedding_base64` encodes
-float32 values as little-endian bytes. The SDK helper does not enforce the
-catalogue-specific BGE width rule; the [LAN adapter](../api-endpoint.md) does.
+float32 values as little-endian bytes. The [LAN adapter](../api-endpoint.md)
+documents the route-level limits.
 
 A host smoke uses repeated `-p` inputs:
 
@@ -93,18 +93,17 @@ stability, not retrieval quality or cross-platform parity.
 
 Configuration for creating a persistent session.
 
-| Field              | Default | Description                                                         |
-| ------------------ | ------- | ------------------------------------------------------------------- |
-| `model_path`       | —       | Path to model                                                       |
-| `n_ctx`            | 2048    | Context size; GGUF caps it at the model's trained context           |
-| `n_threads`        | 0       | Thread count (0=auto)                                               |
-| `n_batch`          | 0       | llama.cpp logical prefill batch (0=default 2048)                    |
-| `n_ubatch`         | 0       | llama.cpp physical prefill chunk (0=default 512)                    |
-| `backend`          | Auto    | Auto or LlamaCpp (this fork builds llama.cpp only)                  |
-| `n_gpu_layers`     | 0       | llama.cpp GPU layers (0=CPU)                                        |
-| `kv_q8`            | false   | Quantize KV cache to q8_0                                           |
-| `dml_warmup`       | true    | Ignored by the llama.cpp backend (kept for call-site compatibility) |
-| `prefix_snapshots` | true    | Hybrid prefix snapshots; `false` or LocalState file `0` opts out    |
+| Field              | Default | Description                                                      |
+| ------------------ | ------- | ---------------------------------------------------------------- |
+| `model_path`       | —       | Path to model                                                    |
+| `n_ctx`            | 2048    | Context size; GGUF caps it at the model's trained context        |
+| `n_threads`        | 0       | Thread count (0=auto)                                            |
+| `n_batch`          | 0       | llama.cpp logical prefill batch (0=default 2048)                 |
+| `n_ubatch`         | 0       | llama.cpp physical prefill chunk (0=default 512)                 |
+| `backend`          | Auto    | Auto or LlamaCpp (this fork builds llama.cpp only)               |
+| `n_gpu_layers`     | 0       | llama.cpp GPU layers (0=CPU)                                     |
+| `kv_q8`            | false   | Quantize KV cache to q8_0                                        |
+| `prefix_snapshots` | true    | Hybrid prefix snapshots; `false` or LocalState file `0` opts out |
 
 On UWP, interactive GGUF chat (GUI and LAN API) reads
 `LocalState\gguf_n_threads.txt` through `resolve_session_params`. Absent, 0,
@@ -179,5 +178,5 @@ after a backend error. `SessionParams::prefix_snapshots` defaults on;
 `LocalState\hybrid-prefix-snapshots.txt` = `0` opts out. Disk `load_state` is
 still not a delta-prefill guarantee — it includes generated tokens, so a
 hybrid tail that cannot rewind falls back to a full prefill. See
-[KV architecture](../architecture.md#kv-cache-reuse-both-backends)
+[KV architecture](../architecture.md#kv-cache-reuse)
 and the separate prefix-reuse/fallback [console probes](../console-validation-runbook.md#controlled-model-writer-and-kv-fallback-probes).

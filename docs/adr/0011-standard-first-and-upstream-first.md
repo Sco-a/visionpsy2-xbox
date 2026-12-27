@@ -4,7 +4,7 @@ Status: Proposed for maintainer review, 2026-11-27. Applies to new work and chan
 
 ## Context
 
-A single memory-constrained AppContainer serves two inference backends and several callers. Each additional parser, vendor overlay or frontend-specific policy creates another behavior to qualify. Existing console receipts establish useful behavior which a superficially more conventional replacement could regress.
+A single memory-constrained AppContainer serves one inference backend and several callers. Each additional parser, vendor overlay or frontend-specific policy creates another behavior to qualify. Existing console receipts establish useful behavior which a superficially more conventional replacement could regress.
 
 ## Decision
 

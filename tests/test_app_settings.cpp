@@ -48,13 +48,21 @@ TEST_CASE("app settings: a file written by the previous serializer reads back th
     CHECK(s.n_predict == 1024);
 }
 
-TEST_CASE("app settings: the retired built-in system prompt is dropped") {
-    const auto r = parse_app_settings(R"({
-        "system_prompt": "Você é a Sarah, uma assistente de IA criada pelo Alison. Responda em português brasileiro."
-    })");
-    CHECK(r.error.empty());
-    CHECK(r.settings.system_prompt.empty());
+TEST_CASE("app settings: a retired built-in system prompt is dropped by hash") {
+    // The parser clears a saved prompt whose FNV-1a 64-bit hash matches the
+    // retired default, so the retired persona text is not kept in the tree.
+    const std::string retired_text = "You are a test persona.";
+    const std::uint64_t retired_hash = xllama::system_prompt_text_hash(retired_text);
+    std::string retired = retired_text;
+    xllama::drop_retired_system_prompt(retired, retired_hash);
+    CHECK(retired.empty());
+    std::string kept = "Be brief.";
+    xllama::drop_retired_system_prompt(kept, retired_hash);
+    CHECK(kept == "Be brief.");
+    CHECK(xllama::system_prompt_text_hash("") == 0xcbf29ce484222325ULL);
+    CHECK(xllama::system_prompt_text_hash("hello") == 0xa430d84680aabd0bULL);
     const auto custom = parse_app_settings(R"({"system_prompt": "Be brief."})");
+    CHECK(custom.error.empty());
     CHECK(custom.settings.system_prompt == "Be brief.");
 }
 

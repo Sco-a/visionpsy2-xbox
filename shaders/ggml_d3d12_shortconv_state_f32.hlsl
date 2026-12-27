@@ -1,4 +1,4 @@
-// C8: second half of the fused shortconv. After the convolution has read the
+// Second half of the fused shortconv. After the convolution has read the
 // state, write the last taps-1 b*x values back in ggml's [channel][k] layout.
 //
 // b0: c[0]=n_embd, c[1]=n_tokens, c[2]=taps, c[3]=bx token stride (floats),

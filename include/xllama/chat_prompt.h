@@ -97,7 +97,7 @@ bool model_is_thinking(const std::string& model_id);
 // Empty when the model is not Qwen3 (Qwen2.5-Coder must not receive <think> markers).
 std::string qwen_no_think_gen_suffix(const std::string& model_id);
 
-// MiniCPM5 (Phase 16 H16.1d). Plain ChatML plus TWO things nothing else needs:
+// MiniCPM5. Plain ChatML plus TWO things nothing else needs:
 // its template emits a literal <s> while the GGUF sets add_bos_token=false, and
 // it reasons per turn unless given the same empty-think prefill Qwen3 uses.
 // Measured, not assumed: without <s> the model closes the turn immediately; with
@@ -122,7 +122,7 @@ std::string strip_thinking_blocks(std::string text);
 // trailing match off `output` and return true. Suffix-match (not substring) is
 // the correct streaming semantics and handles multi-piece stop tokens (e.g.
 // Gemma's <end_of_turn>, split across llama_token_to_piece calls). Shared by the
-// llama and ORT decode loops so their stop behaviour can't diverge.
+// decode loops so their stop behaviour can't diverge.
 bool apply_stop_sequences(std::string& output, const std::vector<std::string>& stops);
 
 // ---------------------------------------------------------------------------

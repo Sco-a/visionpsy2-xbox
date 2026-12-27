@@ -25,8 +25,8 @@ namespace xllama {
 // pull the ggml headers into every surface that builds SessionParams.
 bool d3d12_flash_attn_enabled();
 
-// C4 — context/batch catalogues and the one resolver from an operator request
-// to the values a llama.cpp context is opened with (r63, docs/10).
+// Context/batch catalogues and the one resolver from an operator request to
+// the values a llama.cpp context is opened with.
 namespace context_batch {
 
 // Safe defaults when the D3D12 flash-attention path is on: 8k fits 96 MiB of
@@ -129,7 +129,7 @@ inline void apply_settings(SessionParams& sp) {
 // The catalogue fields that decide how a model is loaded.
 struct CatalogueLoad {
     bool found = false; // false: not in the catalogue, load with the defaults
-    bool gguf = false;  // kind "gguf" (llama.cpp); else ORT GenAI
+    bool gguf = false;  // kind "gguf" (llama.cpp); false keeps the unadmitted cap
     int n_ctx = 0;      // raw catalogue value, bounded by catalogue_n_ctx
     int gpu_layers = 0; // catalogue default; the operator knob may override it
 };
@@ -168,7 +168,7 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
         }
     }
     // The catalogue (or CLI) request is the default; settings.json may raise
-    // it up to the C4 catalogue, subject to the model cap (bound_gguf_n_ctx) and
+    // it up to the catalogue, subject to the model cap (bound_gguf_n_ctx) and
     // the memory admission at load. options.num_ctx on the API still reduces it.
     context_batch::apply_settings(sp);
     return sp;
@@ -176,7 +176,7 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
 
 // Two parameter sets load the same thing into RAM. Sampling is per generate
 // and threads are a tuning knob, so neither is part of the load identity.
-// C4: n_batch/n_ubatch size the KV and compute buffers, so changing one is a
+// n_batch/n_ubatch size the KV and compute buffers, so changing one is a
 // different load and must not silently reuse the resident session.
 inline bool same_load(const SessionParams& a, const SessionParams& b) {
     return a.model_path == b.model_path && a.backend == b.backend && a.n_ctx == b.n_ctx &&

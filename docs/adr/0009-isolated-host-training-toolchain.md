@@ -2,6 +2,9 @@
 
 Status: Accepted (2026-11-08), implemented and qualified in [#410](https://github.com/gianlucamazza/xllama/pull/410), tracked in [#405](https://github.com/gianlucamazza/xllama/issues/405).
 
+> **Historical (upstream xllama):** the training lane and its host toolchain
+> were removed from this fork. This ADR is kept as a decision record only.
+
 ## Context
 
 The host training environment is separate from diffusion export. Its current
@@ -16,7 +19,7 @@ An isolated candidate with PEFT 0.21.2, Transformers 5.10.1, CPU Torch 2.13.0,
 Accelerate 1.15.0 and Datasets 3.6.0 resolves without overriding constraints.
 The unmodified trainer can train, save, reload and merge a tiny random built-in
 Llama with that graph. This is API feasibility, not qualification of the
-documented SmolLM2 training/merge/GGUF path. The subsequent audit rejected this
+documented SmolLM2 training/merge/GGUF path. A later review rejected this
 candidate: Datasets 3.6.0 and fsspec 2025.3.0 have known advisories, with patched
 floors 5.0.1 and 2026.6.0 respectively. The current `datasets<4` bound excludes
 that patch. Temporary bootstrap pip 25.0.1 also has findings, and the CPU Torch

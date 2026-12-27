@@ -1,4 +1,4 @@
-"""Small private-evidence harness for live Xbox probes (uses existing deploy.sh)."""
+"""Live Xbox probe harness (uses existing deploy.sh)."""
 
 import base64
 import json
@@ -206,7 +206,7 @@ def fixture(console, cid, messages):
     console.preserve("index.json", "chats")
     index = json.loads(console.fetch("index.json", "chats") or b"[]")
     assert not any(x.get("id") == cid for x in index), (
-        "fixture ID already belongs to owner"
+        "fixture ID already exists"
     )
     console.put(
         cid + ".json",

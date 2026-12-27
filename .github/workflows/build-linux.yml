@@ -5,12 +5,7 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened]
-  workflow_dispatch:
-    inputs:
-      granite_full_checkpoint:
-        type: boolean
-        default: false
-        description: Download and qualify the pinned Granite-4.0-H-Tiny Q3_K_S on CPU
+  workflow_dispatch: {}
 
 # Feature branches build once via pull_request (not also via push); superseded
 # PR runs cancel so only the latest commit is tested (pushes to main queue).
@@ -79,9 +74,9 @@ jobs:
           # The Python test wheels are installed here too so the test steps do
           # not each pay a serial pip network round trip.
           (
-            pip3 install --user 'clang-format==22.1.5'
+            pip3 install --user --require-hashes -r .github/requirements/build-linux-tools.txt
             echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
-            pip3 install 'numpy==2.3.5' 'pyyaml==6.0.2' 'httpx2==2.18.1' 'openai==3.66.0'
+            pip3 install --require-hashes -r .github/requirements/build-linux-python.txt
           ) > /tmp/pip-install.log 2>&1 & pip_pid=$!
           # Pinned for the same reason as clang-format: prettier changes
           # Markdown output between minors, and an unpinned formatter turns an
@@ -150,7 +145,7 @@ jobs:
             tests/test_cpu_smoke.py tests/test_compare_logits.py \
             tests/test_compare_tensors.py tests/test_control_parity.py \
             tests/test_check_matmul_reference.py tests/test_paired_bench_summary.py & g_parity=$!
-          run_group research \
+          run_group models \
             tests/test_benchmark_sidecar.py tests/test_xab_contract.py \
             tests/test_make_shape_gguf.py tests/test_bench_run_status.py \
             tests/test_wdp_curl_auth.py tests/test_package_identity.py \
@@ -158,10 +153,10 @@ jobs:
             tests/test_console_temp_chats.py tests/test_console_settings_restore.py \
             tests/test_api_framing_status.py tests/test_measure_api_ttfb.py \
             tests/test_catalog_licenses.py tests/test_package_notices.py \
-            tests/test_redact_recorded_path.py tests/test_phase16_coding.py \
+            tests/test_redact_recorded_path.py \
             tests/test_eval_standard.py tests/test_hellaswag_token_mean.py \
             tests/test_eval_standard_generative.py \
-            tests/test_benchmark_summary_standard.py tests/test_models_tsv.py & g_research=$!
+            tests/test_benchmark_summary_standard.py tests/test_models_tsv.py & g_models=$!
           run_group apps \
             tests/sdk_chat_journey.py tests/test_d3d12_layer_log.py \
             tests/test_d3d12_selftest.py \
@@ -170,9 +165,9 @@ jobs:
             tests/test_apply_llama_patches.py & g_apps=$!
           rc=0
           wait "$g_parity" || rc=1
-          wait "$g_research" || rc=1
+          wait "$g_models" || rc=1
           wait "$g_apps" || rc=1
-          for name in parity research apps; do
+          for name in parity models apps; do
             echo "::group::test-${name}"
             cat "/tmp/test-${name}.log"
             echo "::endgroup::"
@@ -214,13 +209,7 @@ jobs:
           for file in bench/results/*.sidecar.json; do
             python3 scripts/validate-benchmark-sidecar.py "$file"
           done
-          python3 -m py_compile scripts/hash-model-artifacts.py \
-            scripts/sign-model-manifest.py scripts/validate-benchmark.py \
-            scripts/validate-benchmark-sidecar.py scripts/write-benchmark-sidecar.py \
-            scripts/benchmark_sidecar.py \
-            scripts/bench_run_status.py scripts/redact_recorded_path.py \
-            scripts/parse_d3d12_layer_log.py \
-            scripts/eval-host-standard.py scripts/eval-standard-generative.py scripts/eval_datasets.py
+          python3 -m compileall -q scripts
           bash -n scripts/run-xab.sh
           python3 scripts/check-uwp-sources.py
           python3 scripts/check-coherence.py
@@ -233,7 +222,7 @@ jobs:
       # through its build preset. Runs before the linux-test build.
       - name: Configure and build with the minimum supported CMake
         run: |
-          python3 -m pip install --target "$RUNNER_TEMP/cmake-min" 'cmake==3.22.0'
+          python3 -m pip install --target "$RUNNER_TEMP/cmake-min" --require-hashes -r .github/requirements/build-linux-cmake.txt
           minimum="$RUNNER_TEMP/cmake-min/cmake/data/bin/cmake"
           "$minimum" --version
           "$minimum" --list-presets=all
@@ -272,17 +261,6 @@ jobs:
 
       - name: Compare Granite context shift against a cold session (offline fixture)
         run: python3 scripts/check-granite-shift.py --fixture
-
-      - name: Compare the official Granite Q3_K_S checkpoint on CPU (opt-in)
-        if: github.event_name == 'workflow_dispatch' && inputs.granite_full_checkpoint
-        timeout-minutes: 35
-        run: |
-          echo "runner_os=$RUNNER_OS runner_arch=$RUNNER_ARCH run_id=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
-          git show -s --format='tested_commit=%H'
-          git submodule status -- llama.cpp
-          df -B1 --output=target,avail "$RUNNER_TEMP"
-          awk '/^MemTotal:|^MemAvailable:/ {print $1, $2, $3}' /proc/meminfo
-          python3 scripts/check-granite-shift.py --download-checkpoint
 
       - name: Verify UWP gate
         run: |

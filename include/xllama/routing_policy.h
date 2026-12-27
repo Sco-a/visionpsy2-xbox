@@ -57,9 +57,9 @@ inline constexpr int kReservedGenerationTokens = 250;
 //     The memory admission (memory_admission.h) then sizes the real KV and
 //     recurrent state at that n_ctx and refuses a load that would not fit.
 //   - A session with no memory admission keeps kMaxUnadmittedNCtx
-//     (bound_unadmitted_n_ctx): every ORT GenAI session, and a GGUF load whose
-//     no_alloc dry run failed. There this cap is all that keeps a bad override
-//     from exhausting the console KV pool.
+//     (bound_unadmitted_n_ctx), for example a GGUF load whose no_alloc dry run
+//     failed. There this cap is all that keeps a bad override from exhausting
+//     the console KV pool.
 inline constexpr int kMinSessionNCtx = 512;
 inline constexpr int kMaxUnadmittedNCtx = 8192;
 
@@ -89,8 +89,8 @@ inline constexpr int bound_gguf_n_ctx(int requested, int n_ctx_train) {
     return (n_ctx_train > 0 && n > n_ctx_train) ? n_ctx_train : n;
 }
 
-// The context of a session that no memory admission checked: ORT GenAI
-// (max_length), or a GGUF load whose dry run failed.
+// The context of a session that no memory admission checked: a GGUF load
+// whose dry run failed.
 inline constexpr int bound_unadmitted_n_ctx(int requested) {
     const int n = session_n_ctx(requested);
     return n > kMaxUnadmittedNCtx ? kMaxUnadmittedNCtx : n;
@@ -106,9 +106,10 @@ inline constexpr int catalogue_n_ctx(int requested, bool gguf) {
     return gguf ? n : bound_unadmitted_n_ctx(n);
 }
 
-// GGUF layers on the d3d12 backend for a session (docs/gguf-gpu-decode.md, D3).
+// GGUF layers on the d3d12 backend for a session.
 // The catalogue entry carries the per-model default (`gpu_layers`, 0 = CPU),
-// set only for models whose D2-r2 gate passed at their catalogue n_ctx. The
+// set only for models whose console qualification passed at their catalogue
+// n_ctx. The
 // operator knob LocalState\gguf_gpu_layers.txt, when present, always wins — 0
 // included, so the CPU can be forced without a catalogue change.
 inline constexpr int kGgufGpuLayersKnobAbsent = -1;

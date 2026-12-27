@@ -173,7 +173,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# --- WDP helpers (same idioms as bench-xbox-ort.sh) ------------------------
+# --- WDP helpers -----------------------------------------------------------
 
 _curl_post_file() {
 	local local_path="$1" path_param="$2" filename="${3:-}"
@@ -331,8 +331,8 @@ restore_user_settings() {
 # Every verdict in this script comes from grepping xllama.log, and once that was
 # not enough: the app died at launch with no log, no crash dump and no WER
 # report, and only a Device Portal screenshot showed why — a "Sign in to start
-# this app (0x8004090a)" dialog (docs/dml-metacommands-runbook.md). The
-# capability was already there; the gate simply did not use it.
+# this app (0x8004090a)" dialog. The capability was already there; the gate
+# simply did not use it.
 #
 # The poll loop keeps the last two frames; they are written out only when a gate
 # fails. What that is worth depends on the failure class, and the first console

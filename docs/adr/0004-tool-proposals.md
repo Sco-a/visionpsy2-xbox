@@ -2,7 +2,7 @@
 
 Status: Accepted (2026-10-13)
 
-Accepted with the architecture plan for the local Enclosure subject.
+Accepted with the architecture plan.
 [ADR 0005](0005-tool-proposal-grammar.md) supersedes the original grammar
 decision. See the [LAN API contract](../api-endpoint.md#protocol-v1)
 for current request and response behavior.
@@ -10,8 +10,8 @@ for current request and response behavior.
 ## Context
 
 The LAN chat route rejected any body that named `tools`, `functions`, or
-`tool_choice`, including an empty list and `tool_choice: none`. Enclosure's
-subject is a tool-using agent. The client executes the tools. xllama must not:
+`tool_choice`, including an empty list and `tool_choice: none`. The local
+agent uses tools, and the client executes them. xllama must not:
 the console process has no shell, no filesystem tool, and no outbound tool
 call of its own.
 
@@ -60,8 +60,9 @@ agent-runtime stays a `/v1` pass-through. The GUI chat path stays tool-free.
 The unsloth Phi-4-mini GGUF template reads the schema from a `tools` field on
 the system message, not from `tools`, so phi4-mini returns 400 `model chat
 template does not render tools` (console, 1.6.0.1209: before the check it
-answered in prose with 200). Enclosure needs a catalogue model whose template
-renders tools; [api-endpoint.md](../api-endpoint.md) lists the ones measured.
+answered in prose with 200). A tool-using agent needs a catalogue model whose
+template renders tools; [api-endpoint.md](../api-endpoint.md) lists the ones
+measured.
 
 Before ADR 0005, `lfm25-1.2b-instruct` could narrate after a correct call and
 return as plain text because the LFM2 parser expects generation to end after
@@ -70,8 +71,8 @@ the call. This observation motivated the template-derived grammar. See the
 
 The UWP app links a static `llama-common` (`uwp/llama-common-uwp.vcxproj`,
 pre-built by `build-uwp.ps1`), not `llama.cpp/tools/server`.
-`validate-api.sh tools` passed on 1.6.0.1210 (Series S, 2026-10-14); the
-Enclosure T0 rerun is outside this repository.
+`validate-api.sh tools` passed on 1.6.0.1210 (Series S, 2026-10-14); later
+reruns are outside this repository.
 
 Tool proposals with `stream: true` send SSE after complete generation and
 parsing. See the

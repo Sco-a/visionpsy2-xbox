@@ -1,8 +1,8 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 
-// Built only with the llama.cpp backend (it links ggml); the ORT-only UWP
-// variant compiles this file to nothing.
+// Built only with the llama.cpp backend (it links ggml); builds without
+// llama.cpp compile this file to nothing.
 #ifdef XLLAMA_USE_LLAMA
 
     #include "xllama/ggml_d3d12.h"
@@ -1602,7 +1602,7 @@ struct Gpu {
     bool f32x_gemm_q80_n8_ready = false, f32x_gemm_q80_n16_ready = false;
     bool f32x_gemm_q80_n32_ready = false;
     ComPtr<ID3D12PipelineState> pso_gemm_f16_f32x, pso_mmv_f16_f32x[2];
-    // P1.2: transposed float4-LDS GEMM variants, behind d3d12-gemm-v2.txt.
+    // Transposed float4-LDS GEMM variants, behind d3d12-gemm-v2.txt.
     bool gemm_v2 = false;
     ComPtr<ID3D12PipelineState> pso_attn_f32_v2, pso_gemm_q80_v2;
     bool attn_f32_v2_ready = false, gemm_q80_v2_ready = false;
@@ -1680,7 +1680,7 @@ struct Gpu {
     // must exist or the half2_ldsprobe case stays absent.
     ComPtr<ID3D12PipelineState> pso_half2_ldsprobe_reg, pso_half2_ldsprobe_ldsh,
         pso_half2_ldsprobe_ldsu;
-    // C8: KV/state writes in the graph's submission, opt-in until text is gated.
+    // KV/state writes in the graph's submission, opt-in until text is gated.
     ComPtr<ID3D12PipelineState> pso_set_rows, pso_set_rows_q8, pso_set_rows_f32, pso_copy_strided,
         pso_copy_strided3d, pso_copy_strided4d, pso_concat;
     bool kv_ops = false, kv_ops_ready = false, copy3d_ready = false, copy4d_ready = false,
@@ -2326,7 +2326,7 @@ bool attn_f32_shape_ok(const ggml_tensor* node) {
 
 // supports_op runs before the scheduler allocates the tensors, so the shape
 // check must accept null buffers. At compute time the operands are views whose
-// buffer is the base allocation; tensor_va only works for our two buffer
+// buffer is the base allocation; tensor_va only works for the two buffer
 // types, never for a CPU host buffer.
 bool attn_f32_available(const Gpu& g, const ggml_tensor* node) {
     if (!g.vision || g.vision_attn_cpu || !g.attn_f32_ready || !attn_f32_shape_ok(node))
@@ -4699,7 +4699,7 @@ struct Op {
     // 64x128 supertiles, see ggml_d3d12_gemm_f16lds2.hlsl),
     // 32 4D strided copy (adds nb3 in c[8]).
     int elem = 0;
-    // C8 fused shortconv: b*x and the recurrent state bypass the graph views.
+    // Fused shortconv: b*x and the recurrent state bypass the graph views.
     // fused_state_va is the read VA (elem12 and elem13's old-state slots);
     // fused_state_wr_va is elem13's write VA (the persistent slot in the
     // build_rs pattern, the same VA in the direct pattern).
@@ -5398,7 +5398,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 } else if (op.elem == 21) {
                     // GDN prefill: the 16 dwords come from op.fa_c too.
                 } else if (op.elem == 12 || op.elem == 13) {
-                    // C8 fused shortconv: shape, bx/weight/state strides.
+                    // Fused shortconv: shape, bx/weight/state strides.
                     c[0] = op.sc_d;           // n_embd
                     c[1] = op.sc_e;           // n_tokens
                     c[2] = op.sc_t;           // taps
@@ -5408,7 +5408,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     c[6] = op.fa_dk;          // state channel stride (floats)
                     c[7] = op.elem == 12 ? op.sc_flags : 0u;
                 } else if (op.elem >= 9 && op.elem <= 13) {
-                    // C8 KV/state kernels: total, shape, two strides.
+                    // KV/state kernels: total, shape, two strides.
                     // Keep 14..18 out of this branch: they have their own
                     // constant layouts below.
                     c[0] = op.total;
@@ -6696,7 +6696,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     if (mm.empty())
         return GGML_STATUS_SUCCESS;
 
-    // C8: recognise the shortconv chain (CONCAT(state,bx) -> CPY(state)
+    // Recognise the shortconv chain (CONCAT(state,bx) -> CPY(state)
     // and SSM_CONV; LFM2 taps=3, qwen35 taps=4) and replace it with two
     // kernels that read the state directly. Anything other than the
     // single-slot, n_seq=1 causal path is left untouched; this only builds
@@ -7790,7 +7790,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         if (node->op == GGML_OP_SET_ROWS || node->op == GGML_OP_CPY || node->op == GGML_OP_CONT ||
             node->op == GGML_OP_DUP || node->op == GGML_OP_CONCAT) {
-            // C8: KV writes, CONT (clip attention v permute) and shortconv
+            // KV writes, CONT (clip attention v permute) and shortconv
             // state snapshots/copies. The sources are D3D12_Host views in
             // production (offload_kqv=true); the index vector of SET_ROWS may
             // come from a CPU host buffer and is staged.
@@ -7798,7 +7798,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const bool set_rows = node->op == GGML_OP_SET_ROWS;
             const bool concat = node->op == GGML_OP_CONCAT;
             const ggml_tensor* second = set_rows ? node->src[1] : (concat ? node->src[1] : nullptr);
-            // The shader binds both sides by GPU VA, so any of our heaps
+            // The shader binds both sides by GPU VA, so any of the heaps
             // works (D3D12_Host or the device-local D3D12_KV). The ids of
             // SET_ROWS are still CPU-staged, hence the host check on second.
             const auto gpu_tensor = [](const ggml_tensor* t) {
@@ -8589,7 +8589,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         const ggml_tensor* x = node->src[1];
         // Attention-shaped F32 nodes are assigned here by supports_op before
         // allocation. Refuse them before the buffer asserts if a compute-time
-        // operand is not one of our GPU-visible buffers: the quantized path
+        // operand is not one of the GPU-visible buffers: the quantized path
         // aborts on F32.
         if (node->op == GGML_OP_MUL_MAT && w->type == GGML_TYPE_F32 && attn_f32_shape_ok(node) &&
             !attn_f32_available(g, node)) {

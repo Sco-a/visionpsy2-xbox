@@ -162,21 +162,21 @@ void log_single_batch_route(bool on, const char* reason) {
     }
 }
 
-// H59 section 3.1 knob snapshot + refresh (slice 1): at each vision request
+// section 3.1 knob snapshot + refresh (slice 1): at each vision request
 // boundary, call ggml_d3d12_refresh_knobs_for_request (strict parse, invalid
 // content discarded keeping the current value, applied under the backend
 // mutex with no graph in flight) and log one `knob-snapshot:` line with the
-// values the backend now holds and applied=1. Pure = H59 tier S classified
+// values the backend now holds and applied=1. Pure = tier S classified
 // "no creation" and consulted per graph/op by the planner (elem_mask,
 // rope_yarn, fa_gqa_vec, vision_*_cpu, vision_max_ops, attn_noflush,
 // fence_timeout_ms, fence_spin, dispatch_timing, backend_profile,
 // async_submit (+ring), gpu_argmax). PSO/root-tied tier-S knobs
 // (elementwise/ssmconv/softmax/swiglu, rope, kv-ops/shortconv, fa-d128/
 // d256/splitk/tower, gdn-*, gemm-v2/cols2/gemm/f32x/q4k-f32x, bias-add,
-// vision) and tier L/X are not reread: they need the H59 section 3.2
+// vision) and tier L/X are not reread: they need the section 3.2
 // super-set boot first. When the backend is unavailable the refresh refuses
 // (applied=0) and the line falls back to the file-effective values reread
-// below (H69 behaviour). Gated by d3d12-h20-timing.txt at the call site: with
+// below. Gated by d3d12-h20-timing.txt at the call site: with
 // the test knob off nothing is reread and no flip is applied. Only called
 // from vision_generate, which holds VisionRuntime.mu, so the previous
 // snapshot needs no lock of its own (the refresh adds the backend mutex
@@ -256,7 +256,7 @@ void log_knob_snapshot(bool enabled) {
         return;
     // The refresh is the boundary write: reread + strict resolve + store
     // under the backend mutex. When it applies, log backend truth; when the
-    // backend is unavailable the line keeps the H69 file-effective reread
+    // backend is unavailable the line keeps the file-effective reread
     // and applied=0 so the two cases can never be confused.
     D3d12RequestKnobs eff;
     const bool applied = ggml_d3d12_refresh_knobs_for_request(&eff);
@@ -398,9 +398,9 @@ void log_knob_snapshot(bool enabled) {
 // fails before any llama_process (memory untouched, caller falls back to
 // mtmd_helper_eval_chunks); any other negative/positive code means the
 // encode/process step failed (caller must clear memory before falling back).
-// H20 timing segments (knob d3d12-h20-timing.txt, default off): host-side
+// Vision timing segments (knob d3d12-h20-timing.txt, default off): host-side
 // intervals around encode/batch/process so the tower/LM "outside" time
-// (build/split/alloc) can be subtracted from the phase walls (H20 design).
+// (build/split/alloc) can be subtracted from the phase walls (design).
 struct H20Segments {
     double tower_ms = 0.0;
     double batch_ms = 0.0;
@@ -436,7 +436,7 @@ int32_t vision_eval_chunks_single_batch(mtmd_context* mctx, llama_context* ctx,
     if (mtmd_decode_use_non_causal(mctx, c1))
         return bail("non-causal");
     // Fail closed on non-M-RoPE models until a second vision model needs the
-    // normal-position branch (see h14-single-batch.md section 8.6).
+    // normal-position branch.
     if (!mtmd_decode_use_mrope(mctx))
         return bail("non-mrope");
     const llama_model* model = llama_get_model(ctx);
@@ -732,7 +732,7 @@ bool vision_load(const std::string& gguf_path, const std::string& mmproj_path, s
         // The vision tower keeps the scores (48 MiB/layer) in D3D12_Host on
         // the explicit path; ggml_flash_attn_ext fuses QK^T, softmax and P·V.
         // Default ON (opt-out, like the other accel knobs): the dk64 tower FA
-        // porteiro passed on console (cast elem 24 + FA rel_err=1.95e-06,
+        // Console validation passed (cast elem 24 + FA rel_err=1.95e-06,
         // TTFT 2.17s -> ~1.6s). Exact "0" content disables; nodes the D3D12
         // FA gate rejects (dk outside {64,128,256}, PSO absent) still fall
         // back through the sched, so other towers stay correct.
@@ -792,7 +792,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         return set_err("vision model is not loaded");
 
     try {
-        // H74 R1: the per-request progress lines below (and the decode
+        // Per-request progress: the per-request progress lines below (and the decode
         // token= line in the loop) stay silent unless
         // d3d12-verbose-log.txt = "1"; the knob is read once per process.
         const bool verbose_log = d3d12_verbose_log_enabled();
@@ -803,7 +803,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                                    std::chrono::steady_clock::time_point b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
-        // H20 outside-residual timers (knob, default off): partition the
+        // Outside-residual timers (knob, default off): partition the
         // prefill window into decode/tokenize/tower/batch/lm host segments so
         // tower_ms - vision_tower wall = tower build/split/alloc (idem LM).
         const bool h20 = d3d12_flag_enabled(read_local_text("d3d12-h20-timing.txt"));
@@ -812,7 +812,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
         double h20_decode_ms = 0.0;
         double h20_tokenize_ms = 0.0;
         const auto h20_now = [] { return std::chrono::steady_clock::now(); };
-        // H52 R2 gap sub-timers, same knob and mold (clock reads only under
+        // Gap sub-timers, same knob and pattern (clock reads only under
         // h20): knob_ms = h20 read above (from t_begin, stamped before the
         // read) + the single-batch read below; clear_ms = the
         // llama_memory_clear calls; eval_ms = tokenize-end -> eval entry
@@ -902,7 +902,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
             return set_err("prompt + image exceeds the vision context budget");
 
         // One image turn per call: a fresh KV, not a persistent chat session.
-        // data=false skips the 107MiB memset (H72: recurrent state self-zeros
+        // data=false skips the 107MiB memset (recurrent state self-zeros
         // via the build_rs FILL on rs_z; attention KV is written by SET_ROWS
         // before any read and masked padding is skipped by the FA kernel).
         // Opt-out knob d3d12-vision-clear-data.txt exact "0" restores the
@@ -994,7 +994,7 @@ bool vision_generate(const VisionRequest& request, VisionResult* result) {
                           single_ok ? 1 : 0, h20_decode_ms, h20_tokenize_ms, h20_seg.tower_ms,
                           h20_seg.batch_ms, h20_seg.lm_ms, prefill_ms - seg_sum, prefill_ms);
             log_output(msg);
-            // Gap partition (H52 section 4.3): pre = t_begin->decode-begin
+            // Gap partition (section 4.3): pre = t_begin->decode-begin
             // (h20 knob read, snapshot rereads, header parse, logs), mid =
             // decode-end->tokenize-begin, eval = tokenize-end->eval entry,
             // resid = single-batch preamble before its tower timer + route

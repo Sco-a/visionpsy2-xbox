@@ -17,16 +17,16 @@ the chat.
 
 The console needs internet access for this step. After that, the app only
 goes online to download a model you don't have yet. The optional LAN API, off
-by default, accepts connections only from your local network and has no authentication. If the download
+by default, accepts connections only from your local network, and has no
+authentication unless `LocalState\api-key.txt` is set. If the download
 fails, provisioning via Device Portal or USB
 (`E:\xllama\models\<name>`) is described in
 [model-selection.md](./model-selection.md).
 
-Models are made by their authors and used under their own licences. Most download
-directly from the author's or a community quantizer's Hugging Face repository; a
-few converted builds download from this repository's `models-v1` release, and
-their upstream licences apply (see each model's source card). xllama doesn't
-sell models or apps.
+Models are made by their authors and used under their own licences. The
+catalogue model downloads directly from its Hugging Face repository, and its
+upstream licence applies (see the model card). Pithos.Xbox does not sell
+models or apps.
 
 ## Chat
 
@@ -43,7 +43,7 @@ the LAN API is on, a panel on the right shows what the endpoint is doing:
 
 - `● LAN API  http://<console IP>:<port>/v1` — the base URL to give a client
   (green listening, amber starting, red bind error);
-- the request being served (`▶ chat · phi4-mini · 12.4s`) or `idle`;
+- the request being served (`▶ chat · <model> · 12.4s`) or `idle`;
 - requests served, `busy` rejections, and the last request's time and tokens;
 - the last failed request in red for 10 minutes.
 
@@ -105,8 +105,8 @@ chat`. For the product model that ceiling is 4096 tokens, roughly 13 KB of dense
   Settings saved before 1.11 keep a value you had changed; a value still at the
   old default now follows the model.
 - **KV-cache reuse** (default on) — reuses the conversation's KV cache across
-  turns (large turn-2 prefill win on CPU paths; measured figures in
-  [benchmarks.md](./benchmarks.md)). Leave it on unless debugging.
+  turns. Leave it on unless debugging; see
+  [architecture.md](./architecture.md#kv-cache-reuse).
 - **Debug dashboard** (default off) — shows a panel above the prompt with the
   resident model, LAN activity (requests, connected clients), and inference
   timings. Every figure is a live reading; if a source is missing the row says
@@ -114,12 +114,9 @@ chat`. For the product model that ceiling is 4096 tokens, roughly 13 KB of dense
   drop `debug-dashboard.flag` into `LocalState` (same persistence idea as
   `api.flag`). Original idea by
   [@maxmorrison74](https://github.com/maxmorrison74).
-- **EP routing (per conversation)** — retained upstream setting, inert
-  in this fork. There is no DirectML text asset (`gpu_model`) in the
-  catalogue and none is downloaded, so every routing mode resolves
-  to the CPU GGUF model (llama.cpp on D3D12). The upstream DML
-  routing measurements in [benchmarks.md](./benchmarks.md) do not
-  apply to this build.
+- **EP routing (per conversation)** — retained upstream setting, inert in
+  this fork. Every model runs through the llama.cpp GGUF path, with GPU layers
+  chosen from the catalogue `gpu_layers` and `gguf_gpu_layers.txt`.
 - **LAN API** — enables or stops the OpenAI-compatible and native Ollama
   endpoint (`/api/chat`, `/api/generate`, `/api/ps`) immediately,
   without restarting the app. The port must be 1025–49151 except 11443. The
@@ -132,8 +129,10 @@ chat`. For the product model that ceiling is 4096 tokens, roughly 13 KB of dense
   model under your conversation (the next pad turn transparently re-reads the
   full context). An Ollama client's `keep_alive` never expires or unloads a
   model you are using in the app
-  ([model residency](api-endpoint.md#model-residency-keep_alive-apips)). It is unauthenticated: enable it only on a
-  trusted LAN; see [api-endpoint.md](api-endpoint.md). Open WebUI: see
+  ([model residency](api-endpoint.md#model-residency-keep_alive-apips)). It is
+  unauthenticated unless `LocalState\api-key.txt` is set: enable it only on a
+  trusted LAN, or configure the key to require bearer authentication; see
+  [api-endpoint.md](api-endpoint.md). Open WebUI: see
   [api-endpoint.md § Open WebUI](api-endpoint.md#open-webui). Embedding models are API-only
   and do not appear in the chat picker. If another GUI/API download is writing,
   provisioning reports a busy error; retry after that download completes.
@@ -141,9 +140,8 @@ chat`. For the product model that ceiling is 4096 tokens, roughly 13 KB of dense
   (Store policy 11.16). Present on both SKUs.
 
 **Note for GGUF models** (`kind: "gguf"` in the catalogue): **KV-cache reuse
-works** (persistent `llama_context`; measured ratios in
-[benchmarks.md](benchmarks.md)). Only **EP routing** is greyed out: GGUF models
-are not routed per conversation.
+works** through the persistent `llama_context`. Only **EP routing** is greyed
+out: GGUF models are not routed per conversation.
 
 - **VisionPsy2-490M** runs its matmuls on the GPU by default (catalogue
   `gpu_layers`); the model list says "GGUF · D3D12" for it.
@@ -167,7 +165,6 @@ a model switch pays only prompt reading + generation.
 
 ## Image generation
 
-Not available in this build: the fork ships no diffusion backend and no
-image model in `models.tsv`, and there is no Image dialog or
-`/v1/images/generations` endpoint — the diffusion lane was removed with
-the legacy model lanes.
+Not available in this build: the fork ships no image-generation backend or
+image model, and there is no Image dialog or `/v1/images/generations` route.
+Vision chat accepts image input through the model's vision projector.

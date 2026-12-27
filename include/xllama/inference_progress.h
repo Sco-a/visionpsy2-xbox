@@ -139,8 +139,8 @@ inline void write_inference_stall_marker(const std::string& body) {
 /// writes `inference-stall.txt`, and sets the abort flag. During a GGUF prefill,
 /// llama.cpp's abort callback reads aborted(), so a stuck CPU `llama_decode`
 /// ends at the next graph node (decode_loop.h, ScopedPrefillAbort, #580). A hang
-/// in a D3D12 kernel or in ORT's `AppendTokenSequences` still cannot be
-/// cancelled from this thread; there the marker is what lets the bench harness
+/// in a D3D12 kernel still cannot be cancelled from this thread; there the
+/// marker is what lets the bench harness
 /// record the run instead of waiting forever.
 class InferenceWatchdog {
   public:

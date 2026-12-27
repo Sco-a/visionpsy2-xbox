@@ -672,7 +672,7 @@ void MainPageController::AddUserParagraph(std::wstring const& text) {
     #ifndef XLLAMA_STORE_SKU
 // Pithos asks for confirmation and exits the app; xllama's API is opt-in, so
 // the TV "Stop server" only tears down the HTTP endpoint. The app, the loaded
-// model and the conversation stay alive (r61 §4 / HIPOTESE 4 decision).
+// model and the conversation stay alive.
 winrt::fire_and_forget MainPageController::ConfirmStopApi() {
     if (m_pane_open.load())
         co_return;

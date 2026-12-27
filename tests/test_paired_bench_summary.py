@@ -1,6 +1,6 @@
 # Copyright (c) 2024 Gianluca Mazza
 # SPDX-License-Identifier: MIT
-"""Preregistered paired-campaign verdict: margins, interval rule, fail-closed inputs."""
+"""Preregistered paired-benchmark verdict: margins, interval rule, fail-closed inputs."""
 import csv
 import json
 import re

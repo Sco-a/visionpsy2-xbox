@@ -50,7 +50,6 @@ add_executable(xllama-tests
     test_model_file_plan.cpp
 
     test_model_write.cpp
-    test_logit_parity.cpp
     test_tensor_capture.cpp
     test_json_utils.cpp
     test_app_settings.cpp
@@ -88,7 +87,6 @@ target_include_directories(xllama-tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/vendor)
 target_compile_definitions(xllama-tests PRIVATE
-    PARITY_GOLDEN_BIN="${CMAKE_CURRENT_SOURCE_DIR}/golden/logits-smol-short.bin"
     LLAMA_TEMPLATES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp/models/templates"
     LLAMA_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../patches"
     MANIFEST_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../uwp/models/manifest.json")

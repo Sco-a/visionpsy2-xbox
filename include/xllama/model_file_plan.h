@@ -127,7 +127,7 @@ inline ManifestFilePin make_file_pin(std::wstring filename, uint64_t bytes, std:
 }
 
 // Documented default: licence / notice family by basename stem. Not a weight,
-// tokenizer, or ONNX graph. Portable — not tied to a catalogue id or host path.
+// tokenizer, or model graph. Portable — not tied to a catalogue id or host path.
 inline bool is_catalogue_sidecar_name(const std::wstring& filename) {
     const std::wstring stem = strip_sidecar_text_ext(file_basename_normalized(filename));
     return stem == L"license" || stem == L"licence" || stem == L"notice" || stem == L"readme" ||

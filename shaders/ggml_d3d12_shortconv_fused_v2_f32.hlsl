@@ -1,4 +1,4 @@
-// C8 v2: fused shortconv with a token window per thread. Same contract as
+// Fused shortconv v2 with a token window per thread. Same contract as
 // ggml_d3d12_shortconv_fused_f32.hlsl (reads b*x and the recurrent state
 // directly, no CONCAT and no state CPY in the hot path; state stays in the
 // ggml [channel][k] layout, k + ch*(taps-1), with taps-1 state rows), so it is

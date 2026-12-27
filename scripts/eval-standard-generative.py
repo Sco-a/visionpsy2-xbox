@@ -8,7 +8,7 @@ then one summary row per task with accuracy and binomial stderr.
 
 Same subset on the host and on the console: a gap larger than the stderr points
 at the shipped path (template, stops, max tokens, thinking split), not at the
-model. Informational only; H9 stays the promotion gate.
+model. Informational only; the capability suite stays the promotion gate.
 
 IFEval scoring is a stdlib port of the instruction checks in
 google-research/instruction_following_eval (revision e6890f8,

@@ -160,7 +160,7 @@ class ModelWriteOperation {
             while (!ec && it != end) {
                 const auto name = normalize_model_path(it->path().filename().wstring());
                 if (it->is_regular_file(ec) && name.size() > 5 &&
-                    name.compare(name.size() - 5, 5, L".gguf") == 0 && name != L"adapter.gguf" &&
+                    name.compare(name.size() - 5, 5, L".gguf") == 0 &&
                     std::find(keep.begin(), keep.end(), name) == keep.end())
                     std::filesystem::remove(it->path(), ec);
                 if (!ec)

@@ -8,6 +8,8 @@ already pinned in the catalogue).
 
 Usage: tools/gen-models-tsv.py [console-manifest.json]
 """
+import argparse
+import argparse
 import json
 import subprocess
 import sys
@@ -15,7 +17,92 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = str(ROOT / 'uwp' / 'models' / 'manifest.json')
-CONSOLE = sys.argv[1] if len(sys.argv) > 1 else None
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--check', action='store_true',
+                    help='verify models.tsv matches uwp/models/manifest.json (offline)')
+parser.add_argument('console_manifest', nargs='?', default=None,
+                    help='optional console manifest to merge')
+args = parser.parse_args()
+CONSOLE = args.console_manifest
+
+
+def manifest_to_rows(path):
+    # Offline mirror of the generation logic, without HEAD requests: use
+    # approx_bytes from the manifest instead of re-fetching the file size.
+    m = json.load(open(path))
+    rows = []
+    seen = set()
+    for e in (m['models'] if isinstance(m, dict) else m):
+        if e.get('kind') != 'gguf' or e['name'] in seen:
+            continue
+        ggufs = [f for f in e.get('files', []) if f.get('filename', '').endswith('.gguf')]
+        if not ggufs or not e.get('hf_base_url'):
+            continue
+        seen.add(e['name'])
+        base = e['name'].lower()
+        for idx, f in enumerate(ggufs):
+            if idx == 0:
+                fid = base
+            elif f.get('role') == 'mmproj':
+                fid = base + '.mmproj'
+            else:
+                fid = f'{base}.part{idx + 1}'
+            url = e['hf_base_url'].rstrip('/') + '/' + f.get('remote', f['filename'])
+            size = int(f.get('approx_bytes') or 0)
+            declared = e.get('status')
+            status = (declared if declared in ('validated', 'experimental')
+                      else 'validated')
+            desc = (e.get('display') or e['name']).replace('\t', ' ')
+            if idx > 0 and f.get('role') == 'mmproj':
+                desc = f'{e["name"]} vision projector (mmproj)'
+            elif idx > 0:
+                desc += ' (split part)'
+            rows.append((fid, f['filename'].rsplit('/', 1)[-1], size, f['sha256'],
+                         status, url, desc))
+    return rows
+
+
+def check() -> int:
+    manifest_rows = manifest_to_rows(REPO)
+    tsv_path = ROOT / 'models.tsv'
+    if not tsv_path.exists():
+        print(f'missing {tsv_path}')
+        return 1
+    tsv_rows = []
+    for line in tsv_path.read_text().splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        cols = line.split('\t')
+        # id file bytes sha256 status ram_gb url description
+        tsv_rows.append((cols[0], cols[1], int(cols[2]), cols[3], cols[4], cols[6],
+                        cols[7] if len(cols) > 7 else ''))
+    errors = []
+    if len(manifest_rows) != len(tsv_rows):
+        errors.append(f'row count differs: manifest={len(manifest_rows)} tsv={len(tsv_rows)}')
+    for mr, tr in zip(manifest_rows, tsv_rows):
+        if mr[0] != tr[0]:
+            errors.append(f'id differs: manifest={mr[0]} tsv={tr[0]}')
+        if mr[1] != tr[1]:
+            errors.append(f'file differs for {mr[0]}: manifest={mr[1]} tsv={tr[1]}')
+        if mr[2] and mr[2] != tr[2]:
+            errors.append(f'bytes differs for {mr[0]}: manifest={mr[2]} tsv={tr[2]}')
+        if mr[3].lower() != tr[3].lower():
+            errors.append(f'sha256 differs for {mr[0]}')
+        if mr[4] != tr[4]:
+            errors.append(f'status differs for {mr[0]}: manifest={mr[4]} tsv={tr[4]}')
+        if mr[5] != tr[5]:
+            errors.append(f'url differs for {mr[0]}')
+    if errors:
+        for e in errors:
+            print(e)
+        return 1
+    print(f'models.tsv matches {REPO} ({len(tsv_rows)} rows)')
+    return 0
+
+
+if args.check:
+    sys.exit(check())
 
 entries = []
 seen = set()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2024 Gianluca Mazza
 # SPDX-License-Identifier: MIT
-"""Run the native Granite cold-versus-shift probe on a fixture or the campaign checkpoint."""
+"""Run the native Granite cold-versus-shift probe on a fixture or a checkpoint model."""
 
 import argparse
 import hashlib
@@ -157,7 +157,7 @@ def main():
     parser.add_argument("--test-binary", type=Path, default=ROOT / "build/linux-test/tests/xllama-tests")
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--fixture", action="store_true", help="generate tiny random weights locally")
-    selection.add_argument("--model", type=Path, help="verify the campaign Q3_K_S checkpoint and run it")
+    selection.add_argument("--model", type=Path, help="verify the Q3_K_S checkpoint model and run it")
     selection.add_argument("--download-checkpoint", action="store_true",
                            help="download the pinned official Q3_K_S file for this run")
     args = parser.parse_args()

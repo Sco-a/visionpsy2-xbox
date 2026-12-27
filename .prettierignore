@@ -7,3 +7,5 @@ build-uwp-test/
 uwp/packages/
 cache_dir/
 node_modules/
+# Byte-identical benchmark receipts.
+bench/results/

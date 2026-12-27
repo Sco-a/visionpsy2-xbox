@@ -45,8 +45,8 @@ bool ollama_model_id(std::string_view id);
 
 // The per-model `capabilities.ollama_chat` of /v1/models and the check
 // /api/chat and /api/generate make: a servable GGUF text model (not an
-// embedding model) whose id the native routes accept. ONNX models stay on
-// /v1/chat/completions.
+// embedding model) whose id the native routes accept. Other model kinds stay
+// on /v1/chat/completions.
 bool ollama_chat_model(std::string_view id, bool gguf, bool embedding);
 
 // `think` is a boolean or "low" / "medium" / "high"; anything else is 400

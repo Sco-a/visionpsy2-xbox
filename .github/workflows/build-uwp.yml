@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       variant:
-        description: "Build only one variant for a fast iteration (llamacpp skips ORT/GenAI)"
+        description: "Compatibility selector; the shipping package is the unified llama.cpp-only build"
         type: choice
         options: [both, llamacpp, unified]
         default: both
@@ -32,8 +32,8 @@ jobs:
   build:
     # Pin to windows-2022: has VS2022 (v143) + UWP workload pre-installed.
     # windows-latest is transitioning to windows-2025-vs2026 which lacks UWP.
-    # workflow_dispatch -f variant=llamacpp skips the slower unified job; the
-    # llama.cpp/Pithos/vision paths are the same app minus ORT/GenAI.
+    # The single shipping lane is the unified llama.cpp-only package; the
+    # llamacpp and unified input values both map to it for compatibility.
     runs-on: windows-2022
     timeout-minutes: 60
     strategy:
@@ -41,7 +41,7 @@ jobs:
       # The matrix is dynamic so a dispatch can build one lane. The job-level
       # `if` cannot see matrix.* on GitHub Actions, hence fromJSON here.
       matrix:
-        include: ${{ (github.event_name == 'workflow_dispatch' && inputs.variant == 'llamacpp') && fromJSON('[{"variant":"llamacpp","artifact":"xllama-appx-llamacpp"}]') || (github.event_name == 'workflow_dispatch' && inputs.variant == 'unified') && fromJSON('[{"variant":"unified","artifact":"xllama-appx"}]') || fromJSON('[{"variant":"unified","artifact":"xllama-appx"},{"variant":"llamacpp","artifact":"xllama-appx-llamacpp"}]') }}
+        include: ${{ (github.event_name == 'workflow_dispatch' && inputs.variant == 'llamacpp') && fromJSON('[{"variant":"unified","artifact":"xllama-appx"}]') || (github.event_name == 'workflow_dispatch' && inputs.variant == 'unified') && fromJSON('[{"variant":"unified","artifact":"xllama-appx"}]') || fromJSON('[{"variant":"unified","artifact":"xllama-appx"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -69,6 +69,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Install Store signing dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-warn-script-location \
+            --require-hashes -r .github/requirements/build-uwp-store.txt
+
       - name: Sign bundled model catalogue
         shell: bash
         env:
@@ -83,8 +90,9 @@ jobs:
           key_file="${RUNNER_TEMP}/xllama-catalogue-private-key.pem"
           signed_file="${RUNNER_TEMP}/xllama-model-manifest.signed.json"
           trap 'rm -f "${key_file}" "${signed_file}"' EXIT
+          umask 077
           printf '%s\n' "${XLLAMA_CATALOGUE_PRIVATE_KEY}" > "${key_file}"
-          python -m pip install --disable-pip-version-check --no-warn-script-location cryptography==43.0.3
+          chmod 600 "${key_file}"
           python scripts/sign-model-manifest.py sign \
             uwp/models/manifest.json "${signed_file}" \
             --private-key "${key_file}" \
@@ -97,6 +105,27 @@ jobs:
           variant: unified
           store_sku: "true"
           artifact: xllama-appx-store
+          build_revision: ${{ github.run_number }}
+
+  store-compile:
+    # Compile-only gate for the Store SKU on PRs: exercises every
+    # #ifdef XLLAMA_STORE_SKU branch without the catalogue signing secret.
+    # The signed Store package is still produced only by workflow_dispatch.
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-uwp-package
+        with:
+          variant: unified
+          store_sku: "true"
+          artifact: xllama-appx-store-compile
           build_revision: ${{ github.run_number }}
 
   attest-unified:

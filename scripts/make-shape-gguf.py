@@ -5,7 +5,7 @@
 
 Decode and prefill speed depend on the tensor shapes and quant types, not on
 the weight values. So a randomly initialised GGUF of a candidate shape can be
-timed on Series S before any training is paid for. The output is NOT a model:
+timed on the console before any training is paid for. The output is NOT a model:
 it produces noise. The filename and `general.tags` say so, so it can never be
 mistaken for a catalogue entry.
 
@@ -17,7 +17,7 @@ merge-ordered, so this approximates a smaller trained BPE vocab.
 Usage:
   scripts/make-shape-gguf.py --spec bench/configs/shape-sweep.json --dry-run
   scripts/make-shape-gguf.py --spec bench/configs/shape-sweep.json \
-      --template ~/.cache/xllama-gguf/LFM2.5-350M-Q4_K_M.gguf \
+      --template /path/to/template.gguf \
       --out-dir build/shape-gguf [--only ref-350m,d24]
 
 Output per shape: <out-dir>/shape-<id>/lfm2-shape-<id>-rand-<QUANT>.gguf

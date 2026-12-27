@@ -15,7 +15,7 @@
 
 namespace xllama {
 
-// Add the sampling stages to |chain| in the order that defines our behaviour.
+// Add the sampling stages to |chain| in the order that defines behaviour.
 // ORDER MATTERS and is why this is shared rather than copied: penalties must see
 // raw logits, top_k narrows before top_p renormalises, and temp applies last
 // before the distribution draw. run_inference (CLI, bench) and Session (GUI, LAN
@@ -23,7 +23,7 @@ namespace xllama {
 // |vocab| is the model's vocabulary: the penalties sampler needs its size to
 // bound the backend-side penalty buffer (llama.cpp b10258 moved n_vocab into
 // the sampler's own construction, upstream #26520).
-// Add the sampling stages to |chain| in the order that defines our behaviour.
+// Add the sampling stages to |chain| in the order that defines behaviour.
 // ORDER MATTERS and is why this is shared rather than copied: penalties must see
 // raw logits, top_k narrows before top_p renormalises, and temp applies last
 // before the distribution draw. run_inference (CLI, bench) and Session (GUI, LAN

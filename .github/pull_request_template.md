@@ -8,6 +8,10 @@
 
 - [ ] `ctest --test-dir build/linux-test` green
 - [ ] `clang-format --dry-run --Werror` clean (CI gate)
+- [ ] `npx prettier@3.9.6 --check` on changed Markdown (CI gate)
+- [ ] `shellcheck scripts/*.sh` clean (CI gate)
+- [ ] `python3 scripts/check-coherence.py` clean (CI gate)
+- [ ] `python3 scripts/generate-benchmark-summary.py --check` clean when bench evidence or policy changed
 - [ ] Linux CLI exercised (`xllama-cli …`)
 - [ ] On-console (Xbox One S) validated — build deployed, `scripts/validate-console.sh`
 - [ ] Docs updated (README / ROADMAP / CHANGELOG / docs/)

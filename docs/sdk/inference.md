@@ -22,7 +22,7 @@ Configuration for a single inference call. Used by the CLI, benchmarks, and `run
 | `repetition_penalty`  | 1.1        | Repetition penalty                                                |
 | `seed`                | 0xFFFFFFFF | Random seed                                                       |
 | `greedy`              | false      | Deterministic argmax decode                                       |
-| `system_prompt`       | ""         | System message (empty = built-in default)                         |
+| `system_prompt`       | ""         | System message (empty = no system prompt injected)                |
 | `dump_logits_path`    | ""         | Dump logit vector for parity harness                              |
 | `dump_logits_stride`  | 0          | With dump_logits_path: stride for per-position dumps (0 = last)   |
 | `stop_sequences`      | []         | Stop strings                                                      |

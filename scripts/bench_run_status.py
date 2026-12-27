@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Record hung/timeout bench runs and decide whether a campaign may exit 0.
+"""Record hung/timeout bench runs and decide whether a benchmark may exit 0.
 
-The 2026-10-11 re-measure timed out on run 4; bench-xbox-ort.sh
-skipped it and exited 0 after writing 2 of 3 measurement rows. This module is
-the one place the harness formats a failed row and decides campaign success,
-so a missing or hung run cannot look like a clean OK.
+A hung or timed-out bench run must not look like a clean OK. This module is the
+one place the harness formats a failed row and decides benchmark success.
 """
 
 from __future__ import annotations
@@ -114,7 +112,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     measured = measurement_row_count(rows)
     if code != 0:
         print(
-            f"Error: bench campaign incomplete: measured={measured} "
+            f"Error: bench run incomplete: measured={measured} "
             f"expected={expected} failed_runs={args.failed_runs}",
             file=sys.stderr,
         )
@@ -129,14 +127,14 @@ def main(argv: list[str] | None = None) -> int:
 
     fmt = sub.add_parser("format-row", help="print one hung/timeout CSV row")
     fmt.add_argument("--model", required=True)
-    fmt.add_argument("--host", default="xbox-series-s")
+    fmt.add_argument("--host", default="xbox-one-s")
     fmt.add_argument("--run-index", type=int, required=True)
     fmt.add_argument("--reason", choices=FAILED_REASONS, required=True)
     fmt.add_argument("--n-ctx", type=int, default=0)
     fmt.add_argument("--n-threads", type=int, default=0)
     fmt.set_defaults(func=_cmd_format_row)
 
-    chk = sub.add_parser("check", help="exit 1 if the campaign is incomplete")
+    chk = sub.add_parser("check", help="exit 1 if the benchmark run is incomplete")
     chk.add_argument("--n-runs", type=int, required=True)
     chk.add_argument("--failed-runs", type=int, default=0)
     chk.add_argument(

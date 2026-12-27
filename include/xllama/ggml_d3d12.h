@@ -1,12 +1,12 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// ggml backend "d3d12" — GGUF GPU decode D2 (docs/gguf-gpu-decode.md).
+// ggml backend "d3d12" — GGUF GPU decode on D3D12.
 //
 // A GPU-type ggml device, registered at runtime, that runs MUL_MAT with
 // Q4_0 / Q4_K / Q6_K / Q5_K / IQ4_XS / IQ3_XXS weights, GET_ROWS from a Q6_K
 // weight, the F32 bias ADD after a projection and (opt-in) plain F32 ROPE on
-// our D3D12 compute shaders; matmul inputs are quantized to q8 on the CPU
+// the D3D12 compute shaders; matmul inputs are quantized to q8 on the CPU
 // first, exactly as the CPU backend does.
 // Two buffer types:
 //   D3D12_Weights  DEFAULT heap, holds matmul weights (exposed as an extra buft)
@@ -266,13 +266,13 @@ inline bool d3d12_gemm_q4k_tile128(std::int64_t n_rows, std::int64_t ncols) {
     return groups >= 72;
 }
 // The One S is SM 5.1 (0x51) and has no dot4 intrinsic, so Q4_K is faster on
-// the raw-F32 path there. Series S/X stay on q8_K. d3d12-q4k-f32x.txt overrides.
+// the raw-F32 path there. Other devices stay on q8_K. d3d12-q4k-f32x.txt overrides.
 inline bool d3d12_default_q4k_f32x(bool f32x, unsigned shader_model) {
     return f32x && shader_model > 0 && shader_model <= 0x51;
 }
 inline constexpr int kD3d12SoftmaxThreads = 128; // A2 F32 SOFT_MAX kernel
 inline constexpr int kD3d12SwigluThreads = 64;   // A2 F32 fused SWIGLU kernel
-// C8: KV writes (SET_ROWS) and strided state copies (CPY/CONCAT) stay in the
+// KV writes (SET_ROWS) and strided state copies (CPY/CONCAT) stay in the
 // same submission as the graph instead of opening CPU splits.
 inline constexpr int kD3d12SetRowsThreads = 256;
 inline constexpr int kD3d12CopyThreads = 256;

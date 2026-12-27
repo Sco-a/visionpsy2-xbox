@@ -27,14 +27,11 @@ inline constexpr float kRepetitionPenalty = 1.1f;
 // Window the repetition penalty looks back over. Not exposed as a flag —
 // llama.cpp's own default is 64 and no surface has ever varied it.
 //
-// #175 (decided 2026-07-26): sampler STATE follows the KV lifecycle on both
-// backends — it lives as long as the conversation and resets with reset_kv or
-// a sampling change (llama: chain kept across reuse turns in LlamaSession;
-// ORT: the persistent generator always worked this way). The window WIDTH
-// still differs by design: llama penalizes the last 64 generated tokens, ORT
-// GenAI penalizes the whole sequence and its C API exposes no window — the
-// short window is kept deliberately (whole-sequence penalties are the known
-// cause of long-chat degradation), not an alignment gap to fix.
+// #175 (decided 2026-07-26): sampler STATE follows the KV lifecycle — it lives
+// as long as the conversation and resets with reset_kv or a sampling change
+// (the chain is kept across reuse turns in LlamaSession). The penalty window
+// is the last 64 generated tokens deliberately: whole-sequence penalties are
+// the known cause of long-chat degradation.
 inline constexpr int kPenaltyLastN = 64;
 inline constexpr uint32_t kSeed = 0xFFFFFFFF; // LLAMA_DEFAULT_SEED
 
@@ -50,7 +47,7 @@ struct SamplingConfig {
     float repetition_penalty = sampling_defaults::kRepetitionPenalty;
     uint32_t seed = sampling_defaults::kSeed;
     // Deterministic decode: argmax instead of sampling. Prerequisite for
-    // cross-backend logit parity (llama.cpp and ORT must agree token-for-token).
+    // reproducible logit parity across builds and quantizations.
     bool greedy = false;
 
     // Argmax is also what temperature 0 means, and the full chain must NOT run
@@ -65,8 +62,7 @@ struct SamplingConfig {
 
 // Would these two configs assemble the same sampler chain? The #175 chain-reuse
 // guard: a persistent chain may only be reused while every stage parameter is
-// unchanged (both backends rebuild their sampler state on any mismatch — see
-// LlamaSession::generate and OrtSession::sampling_matches).
+// unchanged (LlamaSession rebuilds its sampler state on any mismatch).
 inline bool same_chain(const SamplingConfig& a, const SamplingConfig& b) {
     if (a.is_greedy() != b.is_greedy())
         return false;

@@ -1,19 +1,12 @@
 {
-  "_comment": "Model catalogue: the runtime download list for this fork. Only the product model (visionpsy2-490m, kind 'gguf', llama.cpp backend) is catalogued; legacy model lanes were removed. Bundled at InstalledPath\\models\\manifest.json; a LocalState\\manifest.json (uploadable via Device Portal, no reinstall) is merged per entry: same-name entries replace the bundled one, new names are appended, unmentioned bundled entries stay. approx_bytes drives the download progress bar; files[].sha256 is the lowercase SHA-256 integrity pin checked before promotion. files[].filename is the local path under models\\<name>; files[].remote is the flat asset name in the release (defaults to filename). files[].role marks a pin as weight/data (counts for installed-model verification) or licence/notice/sidecar (fetched independently; adding or changing it must not invalidate matching weights). Omitted files[].role uses the documented filename default in model_file_plan.h. C5 additive capability declarations: optional `reasoning_control` (bool) and `reasoning` object; absent means no declaration.",
+  "_comment": "Model catalogue: the runtime download list for this fork. Only the product model (visionpsy2-490m, kind 'gguf', llama.cpp backend) is catalogued; legacy model lanes were removed. Bundled at InstalledPath\\models\\manifest.json; a LocalState\\manifest.json (uploadable via Device Portal, no reinstall) is merged per entry: same-name entries replace the bundled one, new names are appended, unmentioned bundled entries stay. approx_bytes drives the download progress bar; files[].sha256 is the lowercase SHA-256 integrity pin checked before promotion. files[].filename is the local path under models\\<name>; files[].remote is the flat asset name in the release (defaults to filename). files[].role marks a pin as weight/data (counts for installed-model verification) or licence/notice/sidecar (fetched independently; adding or changing it must not invalidate matching weights). Omitted files[].role uses the documented filename default in model_file_plan.h. ",
   "models": [
     {
       "_comment": "VisionPsy2-490M (qvac/VisionPsy2-490M-GGUF, Apache-2.0): Qwen3.5-pruned VLM, Q4_K_M imat LM + Q8_0 mmproj. The product model of this repo: first validated row, so it is the first-launch default.",
       "name": "visionpsy2-490m",
-      "display": "VisionPsy2 490M Q4_K_M (GGUF \u00b7 D3D12)",
+      "display": "VisionPsy2 490M Q4_K_M (GGUF · D3D12)",
       "status": "validated",
       "kind": "gguf",
-      "reasoning_control": true,
-      "reasoning": {
-        "default": "off",
-        "levels": ["off", "low", "medium", "high"],
-        "switch": true,
-        "budget_capable": true
-      },
       "gpu_layers": 99,
       "n_ctx": 4096,
       "mmproj": "mmproj/VisionPsy2-490M-q8.gguf",

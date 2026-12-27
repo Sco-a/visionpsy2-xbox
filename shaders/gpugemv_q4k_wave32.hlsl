@@ -1,4 +1,4 @@
-// Phase 15 H6.2 (#228): wave32 Q4_K GEMV — one wave = one row, LDS-red.
+// wave32 Q4_K GEMV (#228): one wave = one row, LDS-red.
 // Layout matches ggml block_q4_K (144 B). Dequant algebra matches
 // shaders/gpugemv_q4k.hlsl (4×64 lo-then-hi). Stream X; no 256-wide tile.
 //

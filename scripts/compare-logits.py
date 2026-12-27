@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: MIT
 #
 # Logit-parity comparator for the xllama harness. Diffs two float32 logit dumps
-# produced by `xllama-cli --dump-logits` (or the on-device ORT path) and decides
-# PASS/FAIL against tolerance thresholds. NumPy is the only external dependency.
+# produced by `xllama-cli --dump-logits` (or the device logits harness) and
+# decides PASS/FAIL against tolerance thresholds. NumPy is the only external
+# dependency.
 #
 # Usage:
 #   scripts/compare-logits.py <a.bin> <b.bin> [--max-abs-diff F] [--nmse F]
@@ -60,8 +61,8 @@ def load_dump(path: Path):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Compare two float32 logit dumps.")
-    ap.add_argument("a", type=Path, help="reference dump (e.g. llama.cpp golden)")
-    ap.add_argument("b", type=Path, help="candidate dump (e.g. ORT on-device)")
+    ap.add_argument("a", type=Path, help="reference dump")
+    ap.add_argument("b", type=Path, help="candidate dump")
     ap.add_argument(
         "--max-abs-diff",
         type=float,

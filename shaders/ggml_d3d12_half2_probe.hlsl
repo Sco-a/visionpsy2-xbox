@@ -1,4 +1,4 @@
-// H27 arm-0 probe (H21 braco 0): synthetic packed-FMA throughput probe.
+// Arm-0 probe: synthetic packed-FMA throughput probe.
 // NOT a ggml op; dispatched directly by the half2_probe selftest case
 // (elem 26 in submit_ops, see ggml_d3d12.cpp). It exists to kill or confirm
 // one hypothesis: on SM5.1/Xbox, does FXC emit packed half2 FMA at ~2x the

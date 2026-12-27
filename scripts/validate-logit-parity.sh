@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
-# validate-logit-parity.sh — cross-backend logit parity, on-device.
+# validate-logit-parity.sh — device-vs-reference logit parity.
 #
-# Drives the installed xllama build to dump the ORT/DirectML last-prefill-token
-# logits (logits.flag headless mode), pulls them over Windows Device Portal, and
-# diffs them against the committed llama.cpp golden via scripts/compare-logits.py.
-# Deterministic PASS/FAIL, no human at the pad — the DS4-style reference check.
+# Drives the installed app to dump the last-prefill-token logits (logits.flag
+# headless mode), pulls them over Windows Device Portal, and diffs them against
+# a reference dump via scripts/compare-logits.py. Deterministic PASS/FAIL.
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
-#   ./scripts/validate-logit-parity.sh [golden.bin]
+#   ./scripts/validate-logit-parity.sh <golden.bin>
 #
-#   golden.bin  reference dump (default: tests/golden/logits-smol-short.bin).
-#               Its .json sidecar supplies the prompt fed to the device so both
-#               backends see the identical input string.
+#   golden.bin  reference dump with a .json sidecar. The sidecar supplies the
+#               prompt fed to the device so both runs see the identical input.
+#               Generate one with `xllama-cli --dump-logits` on the reference
+#               model and quantization.
 #
 # Env: XBOX_IP/USER/PASS (Device Portal), MODEL (LocalState model name, default
-# from the golden sidecar or visionpsy2-490m).
+# visionpsy2-490m).
 #
-# NOTE: the ORT model uses its own tokenizer (ONNX) while the golden came from the
-# GGUF tokenizer. compare-logits.py fails closed when the vocabulary sizes differ
-# (#423): matching top-token strings are diagnostic only and never a parity pass.
+# NOTE: device and reference must use the same tokenizer/vocabulary.
+# compare-logits.py fails closed when the vocabulary sizes differ (#423):
+# matching top-token strings are diagnostic only and never a parity pass.
 
 set -euo pipefail
 
@@ -28,10 +28,13 @@ set -euo pipefail
 : "${XBOX_PASS:?XBOX_PASS not set}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DEPLOY="${SCRIPT_DIR}/deploy.sh"
 COMPARE="${SCRIPT_DIR}/compare-logits.py"
-GOLDEN="${1:-${REPO_ROOT}/tests/golden/logits-smol-short.bin}"
+GOLDEN="${1:-}"
+if [[ -z "$GOLDEN" ]]; then
+	echo "Usage: $0 <golden.bin> (reference dump with a .json sidecar)" >&2
+	exit 2
+fi
 
 [[ -f "$GOLDEN" ]] || {
 	echo "Error: golden not found: $GOLDEN (generate it with xllama-cli --dump-logits)" >&2
@@ -42,9 +45,8 @@ GOLDEN="${1:-${REPO_ROOT}/tests/golden/logits-smol-short.bin}"
 	exit 2
 }
 
-# Prompt comes from the golden sidecar so device and golden feed the same string.
-# MODEL is the on-device catalogue name (NOT the golden's reference file path); set
-# it to the ORT model whose weights correspond to the golden's GGUF.
+# Prompt comes from the golden sidecar so device and reference feed the same
+# string. MODEL is the on-device catalogue name, not a file path.
 PROMPT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["prompt"])' "${GOLDEN}.json")
 MODEL="${MODEL:-visionpsy2-490m}"
 
@@ -96,7 +98,7 @@ restart_app() {
 		"${BASE_URL}/api/taskmanager/app?appid=${aumid}" >/dev/null 2>&1 || true
 }
 
-echo "=== logit parity: ORT (device) vs llama.cpp golden ==="
+echo "=== logit parity: device vs reference dump ==="
 echo "  golden : $GOLDEN"
 echo "  model  : $MODEL"
 echo "  prompt : ${PROMPT:0:60}"
@@ -142,12 +144,9 @@ fi
 download_file "logits.bin.json" "${TMPDIR_LOCAL}/logits.bin.json" || true
 
 echo "=== compare ==="
-# Cross-quant thresholds: the golden is Q4_K_M GGUF while the device model is a
-# different quantization (int4/fp16 ONNX), so exact numerics differ by design.
-# The decisive gates are rank-based: top-1 must match and top-10 overlap ≥ 0.8.
-# Calibrated on-device: a healthy conversion (the legacy CPU control) scores
-# NMSE ~0.094 / max-abs ~6.3 / top10 0.9; a broken one (dml-fp16 predicting
-# " the") scores NMSE ~0.98 / max-abs ~17 / top10 0.3.
+# Cross-quant thresholds: reference and device model may differ in
+# quantization, so exact numerics differ by design. The decisive gates are
+# rank-based: top-1 must match and top-10 overlap ≥ 0.8.
 if python3 "$COMPARE" "$GOLDEN" "${TMPDIR_LOCAL}/logits.bin" \
 	--max-abs-diff "${MAX_ABS_DIFF:-8.0}" --nmse "${NMSE_THR:-0.2}"; then
 	echo "logit-parity: PASS"

@@ -42,7 +42,7 @@ def _is_failed_host(row: dict[str, str]) -> bool:
 
 
 def load_csv(name: str) -> list[dict[str, str]]:
-    # `name` is relative to bench/results/ and may include a campaign subdirectory.
+    # `name` is relative to bench/results/ and may include a dated subdirectory.
     path = RESULTS / name
     with path.open(newline="", encoding="utf-8") as handle:
         return [
@@ -62,7 +62,7 @@ def _median(values: list[float]) -> float:
 
 
 def _is_repeat(row: dict) -> bool:
-    # W1.1: a run_index column present with a value other than 0 marks a recorded
+    # A run_index column present with a value other than 0 marks a recorded
     # repetition of one configuration. Legacy rows (written before the column
     # existed) have no run_index and are single measurements.
     return (row.get("run_index") or "0").strip() not in ("", "0")
@@ -79,7 +79,7 @@ def resolve_rows(policy: dict) -> list[dict]:
         if not matches:
             raise ValueError(f"no row matches {spec['source']}: {spec['selector']}")
 
-        # W1.1: if the selector resolves to two or more recorded repeats, report the
+        # If the selector resolves to two or more recorded repeats, report the
         # median and min-max spread across them instead of a single pre-averaged
         # point. A newer repeated measurement supersedes any legacy rows for the
         # same selector (reps carry a run_index; legacy rows do not), so mixing
@@ -173,7 +173,7 @@ def _read_jsonl(name: str) -> list[dict]:
 
 
 def resolve_standard(policy: dict) -> dict:
-    """Informational standard benchmarks (#597). H9 stays the promotion gate.
+    """Informational standard benchmarks (#597). The capability suite stays the promotion gate.
 
     Every declared model needs every declared loglikelihood task exactly once,
     with the GGUF hash the policy pins. A generative source holds one model and
@@ -319,7 +319,7 @@ def markdown_table(rows: list[dict]) -> str:
         "| --- | --- | --- | --- | ---: | ---: | :---: | ---: | --- |",
     ]
     for row in sorted(rows, key=lambda item: item["decode"], reverse=True):
-        # W1.1: single-run rows are marked as such rather than presented like
+        # Single-run rows are marked as such rather than presented like
         # repeated ones; repeated rows carry their decode min–max and run count so
         # the reader can judge the median against the spread it came from.
         if row.get("single_run", True):

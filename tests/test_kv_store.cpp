@@ -93,7 +93,7 @@ TEST_CASE("KvStore::prune keeps the newest snapshots within both caps") {
 }
 
 TEST_CASE("KV snapshots survive an app restart and evict by sidecar LRU") {
-    // C6/Pithos prompt reuse: after the process is killed the files are the
+    // Pithos prompt reuse: after the process is killed the files are the
     // only continuity. A fresh KvStore has no in-memory LRU list, so eviction
     // must come from the checksummed sidecars, not from a table lost on exit.
     const auto dir = fresh_dir("xllama-kvstore-restart");

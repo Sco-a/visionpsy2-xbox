@@ -1,7 +1,7 @@
-// H60 decisive FP16 experiment (H56 sec.5.1): one shader, three arms, same
+// Decisive FP16 experiment: one shader, three arms, same
 // math - isolate the operand source of a dressed 4x4 half2 core. NOT a ggml
 // op; dispatched directly by the half2_ldsprobe selftest case (elem 30 in
-// submit_ops, see ggml_d3d12.cpp), following the H27 half2 probe (elem 26)
+// submit_ops, see ggml_d3d12.cpp), following the half2 probe (elem 26)
 // harness. No production gate, no repack, no live kernel touched.
 //
 //   MODE=0 (probe_reg): frags wr[4]/xc[4] live in registers (control arm).
@@ -17,14 +17,14 @@
 // k pair, constant for the whole dispatch, filled once (MODE 1/2), and the
 // loop has no barrier inside it. The only variable per arm is the source.
 //
-// Loop (both counts come from the root constants, like the H27 probe):
+// Loop (both counts come from the root constants, like the probe):
 //   chunks = iters/16 chunks of [ 16 reps x 16 mad(half2) + reduce ]
 // Each rep does 16 mad(half2) into accH[4][4] (same 16-deep half2
 // accumulation as slice 1's K_PAIRS, then a reduce to accF[4][4] and a reset
 // of accH). Scalar-equivalent work per thread per rep = 16 mad x 2 lanes x 2
 // FLOP = 64 FLOP; per thread total = iters x 64. With the host's
 // threads=65536 (256 workgroups x 256) and measured iters=32768 this is
-// 65536 x 32768 x 64 = ~137 GFLOP, the H27 probe's funnel (H56 sec.5.1).
+// 65536 x 32768 x 64 = ~137 GFLOP, the probe's funnel.
 //
 // Anti-hoist detail (the point of the fill): every LDS slot of a row holds
 // the SAME pair (slot kp = the row's only pair, replicated over all 16 used
@@ -55,7 +55,7 @@
 // header); the host's __has_include guard requires all three headers, so the
 // half2_ldsprobe case is absent instead of half-measured. Do not rewrite a
 // refused arm as float2: that would silently measure the FP32 rate under an
-// f16 label (H27 precedent).
+// f16 label (precedent).
 
 #ifndef NUM_THREADS
 #define NUM_THREADS 256

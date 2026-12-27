@@ -1,6 +1,9 @@
 # ADR 0015: Preserve router semantics before combining remote experts and SSD
 
-Status: Proposed for maintainer review. [OOC-6 tracker](https://github.com/gianlucamazza/xllama/issues/687).
+Status: Proposed for maintainer review.
+
+> **Historical research proposal.** Not implemented and not part of the current
+> roadmap; kept as a decision record of the distributed-inference investigation. [OOC-6 tracker](https://github.com/gianlucamazza/xllama/issues/687).
 
 ## Context
 

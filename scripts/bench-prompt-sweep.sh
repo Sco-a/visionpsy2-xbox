@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bench-prompt-sweep.sh — sweep prompt length across backends on the console.
+# bench-prompt-sweep.sh — sweep prompt length on the console.
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
@@ -7,25 +7,13 @@
 #                                   [--runs N] [--out FILE]
 #                                   [--ctx N] [--n-predict N] [--max-length N]
 #
-# Why this exists: the routing threshold in include/xllama/routing_policy.h used
-# to be 600, a midpoint interpolated between two sample points (285 and ~1050
-# prompt tokens) measured on the pre-#91 asset that dml_text_model_ok() now
-# excludes. This script produced the sweep that replaced it: bench/results/
-# phase12-dml-crossover.csv, 10 lengths on the shipping -v2 asset, which showed
-# the prefill curve is not monotone (a pathological band around 1100-1500 tok)
-# and moved the threshold to 1550. See docs/uwp-constraints.md section 5b.
-#
-# Still useful for: re-measuring when the asset, the model, or n_ctx changes —
-# the 1550 is valid for what ships today, not a general law. #130 uses it with
-# --ctx / --n-predict to test whether the band's edges track n_ctx.
-#
 # Each point is a full bench-xbox-gguf.sh invocation (upload prompt/model, restart
 # the app headless via bench.flag, poll, append each of --runs minus the warmup as
-# its own row with a run_index — W1.1; the summary generator derives the median and
+# its own row with a run_index; the summary generator derives the median and
 # spread). The actual prefill token count lands in the n_prompt_tok column, so the
 # targets below only need to spread the samples — they do not need to be exact.
 #
-# Runtime: ~40-60 s per run. Defaults (6 lengths x 2 backends x 4 runs) ≈ 40 min.
+# Runtime: ~40-60 s per run. Defaults (6 lengths x 4 runs) ≈ 20 min.
 set -euo pipefail
 
 : "${XBOX_IP:?XBOX_IP not set — run: source ~/.config/xllama/xbox-env}"
@@ -41,7 +29,7 @@ RUNS=4
 CTX=0      # 0 = engine default; #130 varies it to test the band hypothesis
 NPREDICT=0 # 0 = engine default
 MAXLEN=0   # 0 = derive; -1 = saturate to n_ctx (what the app ships, #130)
-OUT="${REPO_ROOT}/bench/results/phase12-dml-crossover.csv"
+OUT="${REPO_ROOT}/bench/results/bench-prompt-sweep-$(date -u +%F).csv"
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -106,16 +94,11 @@ for t in targets:
 PY
 
 echo ""
-echo "--- Sweep: $(wc -w <<<"$MODELS") backends x $(wc -w <<<"$TOKENS") lengths x ${RUNS} runs ---"
+echo "--- Sweep: $(wc -w <<<"$MODELS") models x $(wc -w <<<"$TOKENS") lengths x ${RUNS} runs ---"
 echo "Output: $OUT"
 echo ""
 
 FAILED=0
-# Prompt length OUTSIDE, backend INSIDE. The comparison this sweep exists to make
-# is CPU vs DML at a given length; with the backends in the outer loop every DML
-# point is taken ~20 minutes after its CPU counterpart, so any thermal or session
-# drift lands squarely on the contrast being measured. Interleaved, drift affects
-# both sides of each comparison equally.
 for t in $TOKENS; do
 	for model in $MODELS; do
 		echo "=========================================================="
@@ -126,7 +109,7 @@ for t in $TOKENS; do
 		((NPREDICT > 0)) && extra+=(--n-predict "$NPREDICT")
 		((MAXLEN != 0)) && extra+=(--max-length "$MAXLEN")
 		if ! "${SCRIPT_DIR}/bench-xbox-gguf.sh" "$model" \
-			--hardware "${XLLAMA_BENCH_HARDWARE:-xbox-series-s}" \
+			--hardware "${XLLAMA_BENCH_HARDWARE:-xbox-one-s}" \
 			--prompt "${TMPDIR_LOCAL}/prompt-${t}.txt" \
 			--runs "$RUNS" --out "$OUT" "${extra[@]+"${extra[@]}"}"; then
 			echo "  WARN: point failed ($model @ ${t} tok) — continuing" >&2

@@ -117,8 +117,8 @@ Write-Host "Using MSBuild: $MsBuild"
 # ---------------------------------------------------------------------------
 # Copy VC++ CRT DLLs so the package loader finds them app-locally.
 # The Xbox AppContainer loader searches only the package root (not System32),
-# so MSVCP140/VCRUNTIME140 must ship alongside xllama.exe. No ORT dependency
-# is implied by this copy: the shipping build is llama.cpp only.
+# so MSVCP140/VCRUNTIME140 must ship alongside xllama.exe. This copy adds no
+# runtime dependency: the shipping build is llama.cpp only.
 # ---------------------------------------------------------------------------
 $UwpDir = Join-Path $RepoRoot "uwp"
 $CrtDlls = @("MSVCP140.dll", "MSVCP140_1.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll")
@@ -226,9 +226,9 @@ if ($StoreSku) {
 Write-Host "Backend: $Backend (links the static ggml/llama lib)"
 $MsBuildArgs += "/p:XllamaBackend=$Backend"
 # Pre-build the static ggml/llama libs explicitly: the solution maps them
-# ActiveCfg-only (no Build.0 — the ORT variants must not compile them, the
-# submodule may be absent there), so the solution build resolves the
-# ProjectReference path but does not build the libs itself (LNK1181).
+# ActiveCfg-only (no Build.0 — the legacy non-llama variants do not compile
+# them, and the submodule may be absent there), so the solution build resolves
+# the ProjectReference path but does not build the libs itself (LNK1181).
 # The two libraries are independent, so run both MSBuild invocations at the
 # same time (each has its own IntDir/OutDir and generated file).
 if ($SkipPrebuild) {

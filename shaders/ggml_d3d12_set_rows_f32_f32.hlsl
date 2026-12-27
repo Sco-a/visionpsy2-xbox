@@ -1,4 +1,4 @@
-// C8: GGML_OP_SET_ROWS with an F32 destination (mixed image embeddings).
+// GGML_OP_SET_ROWS with an F32 destination (mixed image embeddings).
 // One thread copies one F32, so the operation is bit-exact and needs no
 // rounding. Src is F32 with contiguous rows, Ids is I32/I64 (the low word is
 // the destination slot), and Dst is the F32 embedding tensor.

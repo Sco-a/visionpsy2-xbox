@@ -89,7 +89,7 @@ class PackageNoticeTests(unittest.TestCase):
         self.assertIn("39f9b6f", text)
         self.assertIn("Permission is hereby granted", text)
         self.assertIn("THE SOFTWARE IS PROVIDED \"AS IS\"", text)
-        # What was adapted and what was deliberately not copied (r67 §2).
+        # What was adapted and what was deliberately not copied.
         self.assertIn("reasoning_content", text)
         self.assertIn("content_to_reasoning", text)
         self.assertIn("Garlic is GPL-3.0", text)
@@ -98,17 +98,14 @@ class PackageNoticeTests(unittest.TestCase):
 
 
 class VcxprojSourceInventoryTests(unittest.TestCase):
-    """C7 placeholders must never turn a worktree without the new TUs red.
+    """Literal source entries must resolve to files in the tree.
 
     MSBuild silently ignores a ClCompile whose file does not exist, but a
-    future owner may land the file and forget the entry. The gate below
-    checks both directions: literal paths either exist or are Exists()-gated,
-    and the known Pithos placeholders stay Exists()-gated until their owner
-    replaces them with plain Includes.
+    future change may add an entry and forget the file. The gate below checks
+    every literal path; wildcards and generated paths are checked elsewhere.
     """
 
     PROJECTS = ("uwp/xllama.vcxproj", "uwp/llama-common-uwp.vcxproj")
-    PLACEHOLDERS = (r"..\src\bridge\api_auth.cpp", r"..\include\xllama\api_auth.h")
     LANDED = (
         r"..\src\bridge\prefix_snapshot.cpp",
         r"..\include\xllama\startup_progress.h",
@@ -145,15 +142,8 @@ class VcxprojSourceInventoryTests(unittest.TestCase):
                         errors.append(f"{item['tag']} Include={include!r} has no file and no Exists()")
                 self.assertEqual(errors, [], "\n".join(errors))
 
-    def test_pithos_placeholders_are_exists_gated(self) -> None:
-        items = [i for i in self._items(self.PROJECTS[0]) if i["include"] in self.PLACEHOLDERS]
-        self.assertEqual(len(items), len(self.PLACEHOLDERS))
-        for item in items:
-            with self.subTest(include=item["include"]):
-                self.assertIn("Exists(", item["condition"])
-
     def test_landed_pithos_tus_are_plain_includes(self) -> None:
-        # C2/C3/C6 requested explicit entries: a Condition would silently
+        # Explicit entries, not Exists()-gated: a Condition would silently
         # drop the TU if a later merge moved the file.
         items = [i for i in self._items(self.PROJECTS[0]) if i["include"] in self.LANDED]
         self.assertEqual(len(items), len(self.LANDED))

@@ -1,22 +1,22 @@
-// H65 geometry 2: packed FP16 GEMM built on what the H60 decisive probe
+// Packed FP16 GEMM geometry 2: built on what the half2 operand-source probe
 // (shaders/ggml_d3d12_half2_ldsprobe.hlsl, elem 30) measured on console:
 //   REG (fragments in registers)      1.354 TFLOPS
 //   LDSH (groupshared half2 -> mad)   1.130 TFLOPS  (83% of REG)
 //   LDSU (groupshared uint + unpack)  0.640 TFLOPS
 // The dressed 4x4 half2 core therefore stays packed when fed from
 // `groupshared half2` (its LDS *storage* accounting is another matter,
-// see the H67 note at point 3): it sustains ~1.13 TFLOPS at
+// see the note at point 3): it sustains ~1.13 TFLOPS at
 // 0.5 LDS loads/mad with zero fill/barrier inside the loop. Slice 1
 // (ggml_d3d12_gemm_f16packed.hlsl, 0.49-0.57 TFLOPS) ran that same core
 // but paid a cooperative global fill (Load4 + f16tof32 pack per pair),
 // two GroupMemory barriers and an F32 reduce every K_TILE=32 slice.
 // This kernel keeps slice 1's core and attacks exactly those three
 // per-slice costs; it does not touch slice 1, slice 2 or the probe.
-// H67: the H65 geometry (K_TILE 64, stride 33) was refused by FXC in
-// CI package .67 (X4586, 33792 B compiled > 32768 B); this file now
-// carries the K_TILE 48 fix. Everything else about H65 is unchanged.
+// The original geometry (K_TILE 64, stride 33) was refused by FXC
+// (X4586, 33792 B compiled > 32768 B); this file carries the K_TILE 48
+// fix. The rest of the geometry is unchanged.
 //
-// Geometry (divergences from slice 1, each justified by the H60 numbers):
+// Geometry (divergences from slice 1, each justified by the numbers):
 //  1. Operand source is `groupshared half2` (LDSH arm), never uint:
 //     the probe's LDSU arm shows unpack-on-read costs 1.130 -> 0.640
 //     TFLOPS (-43%). Packing happens once per cooperative fill, outside
@@ -31,10 +31,10 @@
 //     W global loads+packs per output halve vs slice 1 (see counts).
 //  3. K_TILE 48 (24 k pairs) instead of 32: one fill+barrier pair and
 //     one accH reduce serve 1.5x the work. accH reduces every 24 pairs
-//     per lane (shorter segment than the H65 32 pairs; host simulation
-//     in the H65 report brackets rel ~1e-3 at the 3e-3 gate). The kp
-//     loop is rolled (probe precedent) to keep the code body at one kp
-//     instead of 24. H65 had K_TILE 64 here; FXC cs_5_1 charges 8 B per
+//     per lane (shorter segment than the 32 pairs; host simulation
+//     brackets rel ~1e-3 at the 3e-3 gate). The kp loop is rolled
+//     (probe precedent) to keep the code body at one kp instead of 24.
+//     The earlier geometry had K_TILE 64 here; FXC cs_5_1 charges 8 B per
 //     `groupshared half2` element (the promotion slice 1 flagged: its
 //     declared 8704 B compiled as 17408 B, under the limit, so it
 //     passed silently), and 2 x 64 x 33 x 8 = 33792 B > 32768 B was
@@ -50,37 +50,38 @@
 // Per-thread work over 3072 packed mad (declared counts):
 //   slice1 x12 tiles : Load4 24, packs 96, LDS stores 96,
 //                     barriers 24, reduces 192 outputs, LDS loads 1536
-//   H65 K64 (refused): Load4 18, packs 72, LDS stores 72,
+//   K64 (refused): Load4 18, packs 72, LDS stores 72,
 //                     barriers 12, reduces 96 outputs, LDS loads 1536
 //   this kernel (K48): 12xLoad4 + 12xLoad2, packs 72, LDS stores 72,
 //                     barriers 16, reduces 128 outputs, LDS loads 1536
-// (Fill bytes/packs per mad identical to H65 and -25% vs slice 1;
+// (Fill bytes/packs per mad identical to the earlier geometry and -25% vs slice 1;
 //  barriers and reduces +33% vs the refused K64 geometry, -33% vs
 //  slice 1. W fill per output still halved by the supertile reuse, and
 //  LDS loads/mad are unchanged by design.)
 //
-// Occupancy estimate (declared, porteiro confirms in DXIL):
+// Occupancy estimate (declared; confirm in DXIL):
 //   accF[2][4][4] 32 + accH[4][4] 16 + wr/xc 8 = 56 core registers,
 //   + addresses/indices/fill temps ~14-22 => ~70-78 VGPR total (<=128;
-//   unchanged from H65 - same accumulators/fragments, the Load2 half
-//   of the fill adds at most a couple of temps).
-//   LDS account (H67, in full): FXC cs_5_1 charges 8 B per
+//   unchanged from the earlier geometry - same accumulators/fragments;
+//   the Load2 half of the fill adds at most a couple of temps).
+// LDS account: FXC cs_5_1 charges 8 B per
 //   `groupshared half2` element. Stride = 24 k pairs + 1 anti-conflict
 //   pad = 25, two arrays (sW, sX), 64 rows each:
 //     declared (4 B/elem): 2 x 64 x 25 x 4 = 12800 B
 //     compiled (8 B/elem): 2 x 64 x 25 x 8 = 25600 B
 //   25600 <= 30 KiB (30720): 5120 B under target, 7168 B under the
-//   32768 B hard limit. The refused H65 geometry read declared
+//   32768 B hard limit. The refused geometry read declared
 //   2 x 64 x 33 x 4 = 16896 B / compiled 2 x 64 x 33 x 8 = 33792 B
-//   (X4586). Sequential X reuse was already real in H65 (one sW and
+//   (X4586). Sequential X reuse was already real in the earlier geometry
+//   (one sW and
 //   one sX declaration; sX refilled after a barrier per column tile),
 //   so it is not the cause: two resident X tiles would have compiled
 //   at 3 x 64 x 33 x 8 = 50688 B, not the observed 33792 B.
-//   Occupancy: compiled LDS gives 65536/25600 = 2 WG/CU (the H65
+// Occupancy: compiled LDS gives 65536/25600 = 2 WG/CU (the
 //   design expected 3 by its declared 16896 B; the refused geometry
 //   would have compiled to 1 WG/CU at 33792 B). VGPR still allows 3,
-//   so LDS is now the binding limit at 2 WG/CU - declared risk, the
-//   porteiro reads the real VGPR/LDS in DXIL.
+//   so LDS is now the binding limit at 2 WG/CU - declared risk; check the
+//   real VGPR/LDS in DXIL.
 //   The probe core is accF16+accH16+frag8 ~50 VGPR; the extra accF
 //   tile (16) is the price of holding both column tiles' outputs
 //   while W is reused.
@@ -93,7 +94,7 @@
 // Outside it the result is undefined; the caller guarantees it
 // (direct selftest only, elem 31, no production gate).
 //
-// Root constants b0 (8 dwords), same layout as the slice-1 molde:
+// Root constants b0 (8 dwords), same layout as slice 1:
 //   c[0]=n (rows of W), c[1]=k_dim, c[2]=ncols,
 //   c[3]=w_row_bytes (K*2), c[4]=x_stride (BYTES, K*2: F16 activation),
 //   c[5]=y_stride (floats, N), c[6]=0 (reserved), c[7]=0.
@@ -130,7 +131,7 @@ groupshared half2 sW[TILE][LDS_STRIDE];
 groupshared half2 sX[TILE][LDS_STRIDE];
 
 // One dword of packed F16 (low half = even k, high half = odd k) -> half2.
-// The H27 probe / slice-1 idiom, paid only in the cooperative fill.
+// The probe / slice-1 idiom, paid only in the cooperative fill.
 half2 pack_half2_word(uint w) {
     return (half2)float2(f16tof32(w & 0xffffu), f16tof32(w >> 16u));
 }

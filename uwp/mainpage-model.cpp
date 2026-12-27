@@ -21,7 +21,7 @@ namespace {
 
 // Opt-in only. With no LocalState\startup-progress.flag the preload path below
 // is unchanged: api.flag and the synchronous SessionHub load keep their exact
-// behaviour (docs/10 §4 C3 gate).
+// behaviour.
 bool startup_progress_enabled() {
     std::error_code ec;
     const auto p = std::filesystem::path(local_wpath(L"startup-progress.flag"));
@@ -256,23 +256,20 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
 
         // Check 2: model bundled in InstalledPath (MSIX)? A bundled GGUF dir is
         // loaded in place by resolve_model_path (read-only), so it is ready
-        // without the copy into LocalState that ORT bundles still need.
+        // without the LocalState copy that legacy bundles needed.
         auto pkg = winrt::Windows::ApplicationModel::Package::Current();
         std::wstring installed_model_dir =
             std::wstring(pkg.InstalledPath().c_str()) + L"\\models\\" + model_name;
         {
             std::error_code ec;
-            bool bundled = std::filesystem::exists(
-                std::filesystem::path(installed_model_dir) / L"genai_config.json", ec);
-            if (!bundled) {
-                for (const auto& f : std::filesystem::directory_iterator(installed_model_dir, ec)) {
-                    if (f.is_regular_file(ec) && f.path().extension() == L".gguf") {
-                        log_output("[xllama] EnsureModel: bundled GGUF '" +
-                                   ::xllama::wstring_to_utf8(model_name) +
-                                   "' loads in place; no LocalState copy or download\n");
-                        bundled = true;
-                        break;
-                    }
+            bool bundled = false;
+            for (const auto& f : std::filesystem::directory_iterator(installed_model_dir, ec)) {
+                if (f.is_regular_file(ec) && f.path().extension() == L".gguf") {
+                    log_output("[xllama] EnsureModel: bundled GGUF '" +
+                               ::xllama::wstring_to_utf8(model_name) +
+                               "' loads in place; no LocalState copy or download\n");
+                    bundled = true;
+                    break;
                 }
             }
             if (!interrupted_usb && bundled) {
@@ -299,10 +296,6 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
             using winrt::Windows::Storage::StorageFolder;
             StorageFolder usb_model_folder{nullptr};
             std::wstring usb_root;
-            const bool expects_config =
-                std::any_of(expected_files.begin(), expected_files.end(), [](const auto& file) {
-                    return normalize_model_path(file) == L"genai_config.json";
-                });
             try {
                 auto drives = co_await winrt::Windows::Storage::KnownFolders::RemovableDevices()
                                   .GetFoldersAsync();
@@ -313,13 +306,35 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                         auto app_folder = co_await drive.GetFolderAsync(L"xllama");
                         auto models = co_await app_folder.GetFolderAsync(L"models");
                         auto candidate = co_await models.GetFolderAsync(model_name);
-                        auto config = co_await candidate.TryGetItemAsync(L"genai_config.json");
-                        const bool found_config = config && config.try_as<StorageFile>();
-                        if (found_config || (expects_config && !usb_model_folder)) {
+                        bool found_model_file = false;
+                        if (!expected_files.empty()) {
+                            for (const auto& expected : expected_files) {
+                                auto item = co_await candidate.TryGetItemAsync(
+                                    std::filesystem::path(expected).filename().wstring());
+                                if (item) {
+                                    found_model_file = true;
+                                    break;
+                                }
+                            }
+                        } else {
+                            try {
+                                auto files = co_await candidate.GetFilesAsync();
+                                for (auto const& f : files) {
+                                    auto name = f.Name();
+                                    if (name.size() > 5 &&
+                                        name.substr(name.size() - 5) == L".gguf") {
+                                        found_model_file = true;
+                                        break;
+                                    }
+                                }
+                            } catch (winrt::hresult_error const&) {
+                            }
+                        }
+                        if (found_model_file || !usb_model_folder) {
                             usb_model_folder = candidate;
                             usb_root = drive.Path().c_str();
                         }
-                        if (found_config)
+                        if (found_model_file)
                             break;
                     } catch (winrt::hresult_error const&) {
                         // This drive is inaccessible or has no folder for this model.
@@ -329,9 +344,9 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                 log_output("[xllama] USB probe: RemovableDevices enumeration failed\n");
             }
             if (usb_model_folder) {
-                // ORT GenAI uses Win32 I/O (blocked on USB by AppContainer).
-                // Copy model files from USB to LocalState via WinRT StorageFile.CopyAsync,
-                // then load from LocalState like the bundled model.
+                // Direct Win32 I/O is blocked on USB by AppContainer. Copy model
+                // files from USB to LocalState via WinRT StorageFile.CopyAsync,
+                // then load from LocalState.
                 co_await resume_foreground(dispatcher);
                 self->SetStatus(L"Copying model from USB...", StatusKind::Working);
                 self->m_loadingBar.IsIndeterminate(true);
@@ -410,9 +425,6 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                         for (const auto& dir : std::filesystem::path(name).parent_path())
                             folder = co_await folder.CreateFolderAsync(
                                 dir.wstring(), CreationCollisionOption::OpenIfExists);
-                        if (normalize_model_path(name) == L"adapter.gguf" &&
-                            co_await folder.TryGetItemAsync(file.Name()))
-                            continue; // preserve the owner's existing adapter
                         co_await file.CopyAsync(folder, file.Name(),
                                                 NameCollisionOption::ReplaceExisting);
                     }
@@ -627,8 +639,8 @@ void MainPageController::PreloadSessionAsync() {
                 const ::xllama::SessionParams sp = ::xllama::CatalogueSessionParams(model);
                 startup.set_backend(sp.n_gpu_layers > 0 ? "D3D12" : "CPU");
                 ::xllama::log_output(::xllama::format_startup_log(startup.snapshot()));
-                // The C2 loading view reads startup_snapshot() from its own
-                // DispatcherTimer (c3-ui-contract.md). Publishing here never
+                // The loading view reads startup_snapshot() from its own
+                // DispatcherTimer. Publishing here never
                 // touches XAML, so the UI thread cannot be blocked by the load.
                 std::thread([model]() {
     #ifdef XLLAMA_USE_LLAMA
@@ -660,7 +672,7 @@ bool MainPageController::EnsureSession(const std::string& model, std::string* er
     // resident session only when it was loaded with these parameters.
     // n_threads is 0 (auto) unless LocalState\gguf_n_threads.txt holds a
     // positive count; 0 or invalid stays auto. detect_threads_llama() is
-    // capped at 6 on UWP. ORT reads intra_op_num_threads from genai_config.json.
+    // capped at 6 on UWP.
     const xllama::SessionParams sp = ::xllama::CatalogueSessionParams(model);
     // Every GUI turn, preload and model selection ensures its session here, so
     // this is where the console app takes the session over from a LAN client:

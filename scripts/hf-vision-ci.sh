@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# hf-vision-ci.sh -- Linux build+test harness for the P6 vision branch, meant to
-# run inside a Hugging Face Job (flavor cpu-upgrade), never on the dev machine.
+# hf-vision-ci.sh -- Linux build+test harness, meant to run inside a Hugging
+# Face Job (flavor cpu-upgrade), never on the dev machine.
 #
 # What it does, in order:
 #   1. installs git/cmake/g++/make/python3 with apt (skipped when the tools are
@@ -19,7 +19,7 @@
 #
 # Knobs (all optional, read from the environment):
 #   REPO_URL      default https://github.com/Sco-a/visionpsy2-xbox.git
-#   BRANCH        default feat/ones-gpu-vision-cols2
+#   BRANCH        default main
 #   WORKDIR       default /work/xllama
 #   BUILD_PRESET  default linux-test (CMakePresets.json)
 #   CI_JOBS       default $(nproc)
@@ -35,7 +35,7 @@
 set -uo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/Sco-a/visionpsy2-xbox.git}"
-BRANCH="${BRANCH:-feat/ones-gpu-vision-cols2}"
+BRANCH="${BRANCH:-main}"
 WORKDIR="${WORKDIR:-/work/xllama}"
 BUILD_PRESET="${BUILD_PRESET:-linux-test}"
 CI_JOBS="${CI_JOBS:-$(nproc 2>/dev/null || echo 4)}"

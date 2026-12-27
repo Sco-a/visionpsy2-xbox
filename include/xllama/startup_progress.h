@@ -1,12 +1,12 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// WinRT-free startup phase publication (C3, docs/10 §4). The UWP loading UI
+// WinRT-free startup phase publication. The UWP loading UI
 // polls snapshot() from its own DispatcherTimer; the engine only writes atomic
 // fields, so there is no callback from a worker thread into XAML.
 //
-// Bytes are published at 64 MiB granularity (the Pithos staging-buffer size,
-// r62 §1.5). A phase publishes its own elapsed milliseconds when it completes.
+// Bytes are published at 64 MiB granularity (the Pithos staging-buffer size).
+// A phase publishes its own elapsed milliseconds when it completes.
 #pragma once
 
 #include <atomic>
@@ -45,11 +45,11 @@ inline const char* startup_phase_name(StartupPhase phase) noexcept {
 }
 
 /// One published chunk of the weight upload. The backend should call bytes()
-/// at these boundaries so a UI can show deterministic progress (r62 §1.5).
+/// at these boundaries so a UI can show deterministic progress.
 inline constexpr std::uint64_t kStartupWeightChunkBytes = 64ull << 20;
 
 /// A graph is only "whole forward pass on the GPU" when every graph call needs
-/// at most this many submits (1 submit/token is the target, r62 §1.6). A value
+/// at most this many submits (1 submit/token is the target). A value
 /// <= 0 means "not measured" and always fails the predicate (fail closed).
 inline constexpr double kWholeGpuMaxSubmissionsPerCall = 1.5;
 
@@ -154,7 +154,7 @@ inline StartupProgress& startup_progress() {
     return StartupProgress::instance();
 }
 
-/// The simple accessor the C2 UI contract is built on.
+/// The simple snapshot accessor the TV UI reads.
 inline StartupSnapshot startup_snapshot() {
     return startup_progress().snapshot();
 }

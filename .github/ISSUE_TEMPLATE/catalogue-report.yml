@@ -1,11 +1,11 @@
 name: Model list report
-description: "Report inappropriate generated text or images, or a problem with a model from the built-in model list"
+description: "Report inappropriate generated text or a problem with a model from the built-in model list"
 title: "[catalogue-report] "
 labels: ["catalogue-report"]
 body:
   - type: markdown
     attributes:
-      value: "Use this form for **inappropriate generated text or images**, or a problem with a model from the built-in model list. Do not paste illegal content (including sexual content involving minors). Pick a category and name the model."
+      value: "Use this form for **inappropriate generated text** or a problem with a model from the built-in model list. Do not paste illegal content (including sexual content involving minors). Pick a category and name the model."
   - type: dropdown
     id: category
     attributes:

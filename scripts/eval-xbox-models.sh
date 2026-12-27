@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# eval-xbox-models.sh — deterministic H9 capability checks through the LAN API.
+# eval-xbox-models.sh — deterministic capability checks through the LAN API.
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
@@ -78,7 +78,7 @@ IFS=',' read -r -a model_list <<<"$MODELS"
 for model in "${model_list[@]}"; do
 	model="${model#"${model%%[![:space:]]*}"}"
 	model="${model%"${model##*[![:space:]]}"}"
-	echo "=== H9: $model ==="
+	echo "=== capability: $model ==="
 	while IFS= read -r task; do
 		id=$(jq -r '.id' <<<"$task")
 		request=$(jq -cn --arg model "$model" --argjson task "$task" '{

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bench-paired-knob.sh — matched A/B pairs of bench-xbox-gguf.sh runs that differ
-# only by one knob: a LocalState knob file (the #313 four-column campaign:
+# only by one knob: a LocalState knob file (the #313 four-column A/B layout:
 # d3d12-prefill-columns.txt, absent in arm A, "4" in arm B), or a
 # bench-xbox-gguf.sh option given to one arm only (#582: --flash-attn 0,
 # --ubatch N, --kv-q8 — knobs bench-xbox-gguf.sh writes itself on every run, so
@@ -14,13 +14,13 @@
 #       [--save-arm-logs] [--retries N] [bench-xbox-gguf.sh options for both arms...]
 #
 # --a-arg / --b-arg pass one word to bench-xbox-gguf.sh for that arm only
-# (repeat for an option with a value: --b-arg --ubatch --b-arg 256). A campaign
+# (repeat for an option with a value: --b-arg --ubatch --b-arg 256). A benchmark run
 # needs --knob or at least one per-arm argument.
 #
 # --retries N reruns an arm whose bench-xbox-gguf.sh call failed without writing
 # a row (a Device Portal upload that timed out), up to N times. Each failed
 # attempt is a "retry" line in the ledger. A failure after a row was written,
-# or a log check that fails, still stops the campaign: re-running it would
+# or a log check that fails, still stops the benchmark run: re-running it would
 # replace a measured attempt.
 #
 # Pair i runs A then B when i is odd and B then A when i is even. Each arm is
@@ -29,7 +29,7 @@
 # arm the lines the app log gained during that arm must
 # match every --expect regex of the arm and none of its --forbid regexes (for
 # example the backend's prefill_columns line and its four-column dispatch
-# count); a mismatch, a harness failure or a missing row stops the campaign.
+# count); a mismatch, a harness failure or a missing row stops the benchmark run.
 # The regex options repeat. --save-arm-logs retains the warmup and measured
 # phase counters in pair<N>-<A|B>-app.log.
 # Failed attempts are never replaced: the ledger (ledger.jsonl) records every

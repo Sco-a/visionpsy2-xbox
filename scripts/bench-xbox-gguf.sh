@@ -1,24 +1,20 @@
 #!/usr/bin/env bash
 # bench-xbox-gguf.sh — GGUF benchmark driver for declared Xbox hardware
-# (llama.cpp/D3D12 path; restored from the deleted bench-xbox-ort.sh with
-# the ORT-only surface dropped)
+# (llama.cpp/D3D12 path).
 #
 # Usage:
 #   source ~/.config/xllama/xbox-env
 #   ./scripts/bench-xbox-gguf.sh <model-dir-name> [--threads N] [--runs N] [--prompt file]
 #                                [--out FILE] [--gpu-sample] [--ctx N] [--n-predict N]
-#                                [--max-length N] [--keep-config]
+#                                [--max-length N]
 #
 # Arguments:
 #   model-dir-name   Model directory name in LocalState/models/ (e.g. visionpsy2-490m)
-#   --threads N      Upload genai_config-threads-N.json and tag CSV row with t<N>.
-#                    The device config is backed up and RESTORED on exit (a swap
-#                    left in place would silently affect every later run).
-#   --keep-config    Leave the --threads config on the device (skip the restore)
+#   --threads N      Upload bench_threads.txt and tag CSV row with t<N>.
 #   --runs N         Number of bench runs (default: 4, warmup run 1 is dropped;
 #                    runs 2..N are each appended individually with their run_index
 #                    so the summary can report a spread instead of a pre-averaged
-#                    point — W1.1). Default 4 yields 3 recorded measurement runs.
+#                    point). Default 4 yields 3 recorded measurement runs.
 #   --prompt file    Path to prompt file (default: bench/prompts/standard-512.txt)
 #   --out FILE       Results CSV to append the per-run rows to
 #                    (default: bench/results/phase-gguf.csv)
@@ -29,11 +25,10 @@
 #   --max-length N   Override max_length via bench_maxlen.txt. 0 = derive as
 #                    min(n_ctx, prompt+n_predict); -1 = saturate to n_ctx (what
 #                    the shipping app does since #135); >0 = explicit value.
-#                    On DirectML this is THE variable governing prefill (#130).
 #   --ubatch N       Override llama.cpp n_ubatch (physical prefill chunk) via
-#                    bench_ubatch.txt (#172). 0 = llama default (512). GGUF
-#                    models only; the ORT path ignores it. The device tags the
-#                    CSV host column with -uN so the row carries the variable.
+#                    bench_ubatch.txt (#172). 0 = llama default (512). The device
+#                    tags the CSV host column with -uN so the row carries the
+#                    variable.
 #   --kv-q8          q8_0 KV cache + flash attention via bench_kvq8.txt (#171).
 #                    GGUF models only. Host column tagged -kvq8 (same rationale
 #                    as -uN); the guard fails if the MSIX ignores the knob.
@@ -52,7 +47,7 @@
 #   --timeout S      Harness wait for bench-result.csv.done (default: 300, or
 #                    XLLAMA_BENCH_TIMEOUT_S). A timeout or in-app stall is
 #                    recorded as a CSV row (host suffix -timeout/-stall/-hung)
-#                    and the campaign exits non-zero — a missing run cannot
+#                    and the benchmark run exits non-zero — a missing run cannot
 #                    look like a clean OK (2026-10-11 run 4).
 #   --stall-timeout S
 #                    In-app watchdog, uploaded as bench_stall_timeout.txt
@@ -90,7 +85,7 @@ KVQ8=0          # 1 = q8_0 KV + flash attention; #171 A/B knob, GGUF only
 FLASH_ATTN=-1   # -1 = llama.cpp auto, 0 = off, 1 = on; #582 A/B knob, GGUF only
 GPU_LAYERS=0    # D2b: GGUF layers on the d3d12 backend; 0 = CPU
 IGNORE_EOG=0    # D2b: 1 = decode exactly n_predict tokens
-N_RUNS=4        # warmup run 1 dropped; runs 2..N recorded individually (W1.1) → 3 by default
+N_RUNS=4        # warmup run 1 dropped; runs 2..N recorded individually → 3 by default
 BENCH_TIMEOUT_S="${XLLAMA_BENCH_TIMEOUT_S:-300}"
 STALL_TIMEOUT_S=""          # empty = in-app default (180); 0 = disable
 DECODE_PROGRESS_EVERY=""    # empty = in-app default (64); 0 = disable
@@ -98,7 +93,6 @@ DECODE_PROGRESS_MS=""       # empty = in-app default (15000); 0 = disable
 PROMPT_FILE=""
 OUT_CSV=""
 GPU_SAMPLE=false
-KEEP_CONFIG=false # --keep-config: leave a --threads genai_config.json on the device
 
 shift || true
 while [[ $# -gt 0 ]]; do
@@ -179,10 +173,6 @@ while [[ $# -gt 0 ]]; do
 		GPU_SAMPLE=true
 		shift
 		;;
-	--keep-config)
-		KEEP_CONFIG=true
-		shift
-		;;
 	*)
 		echo "Unknown argument: $1" >&2
 		exit 1
@@ -211,7 +201,7 @@ DEPLOY="${SCRIPT_DIR}/deploy.sh"
 STATUS_PY="${SCRIPT_DIR}/bench_run_status.py"
 BASE_URL="https://${XBOX_IP}:11443"
 
-echo "=== xllama bench-xbox-ort ==="
+echo "=== bench-xbox-gguf ==="
 echo "  Model:   $MODEL_NAME"
 echo "  Hardware: $HARDWARE (operator-declared, not detected)"
 echo "  Threads: ${N_THREADS:-auto}"
@@ -270,22 +260,11 @@ echo "  PFN: $PFN"
 # Helpers
 # ---------------------------------------------------------------------------
 TMPDIR_LOCAL=$(mktemp -d)
-CONFIG_SWAPPED="" # set when --threads overwrites the device genai_config.json
 MODEL_TXT_ORIG="" # "saved" or "absent" once the device model.txt was backed up
 
-# One cleanup path for the whole script. --threads overwrites genai_config.json
-# on the device (models\<name>\); without a restore, the last thread variant
-# stays in force for every later run of the app and every bench that does not
-# pass --threads (observed: a t8 sweep left the console on t8). Mirror the
-# backup/restore that profile-dml-run.sh already does, and run it on ANY exit,
-# so a mid-run failure still restores. --keep-config opts out.
+# One cleanup path for the whole script: restore model.txt and remove this
+# invocation's disposable knobs on any exit.
 cleanup() {
-	if [[ -n "$CONFIG_SWAPPED" && "$KEEP_CONFIG" != "true" ]]; then
-		echo "  Restoring original genai_config.json on the device..." >&2
-		upload_as "${TMPDIR_LOCAL}/genai_config_orig.json" "models\\${MODEL_NAME}" "genai_config.json" >/dev/null 2>&1 || true
-	elif [[ -n "$CONFIG_SWAPPED" ]]; then
-		echo "  --keep-config: t${N_THREADS} genai_config.json left on the device" >&2
-	fi
 	# model.txt also selects the model for the LAN API and the next app launch.
 	# Left pointing at the benched dir, it breaks both once that dir is removed
 	# (observed after the shape gate: model.txt = a deleted shape-* dir).
@@ -439,47 +418,6 @@ wait_for_done() {
 	return 1
 }
 
-# ---------------------------------------------------------------------------
-# Upload genai_config variant for thread tuning (if --threads N specified)
-# ORT GenAI only — skip when the model dir is GGUF (llama.cpp uses
-# bench_threads.txt / params.n_threads; a genai_config.json next to a .gguf
-# is noise and confused earlier campaigns).
-# ---------------------------------------------------------------------------
-model_dir_has_gguf() {
-	local listing
-	listing=$(curl "${CURL_AUTH[@]}" \
-		"${BASE_URL}/api/filesystem/apps/files?knownfolderid=LocalAppData&packagefullname=${PFN}&path=%5CLocalState%5Cmodels%5C${MODEL_NAME}" \
-		2>/dev/null) || true
-	[[ "$listing" == *".gguf"* ]]
-}
-
-if [[ "$N_THREADS" -gt 0 ]] 2>/dev/null; then
-	if model_dir_has_gguf; then
-		echo ""
-		echo "--- Skipping genai_config (GGUF model; threads via bench_threads.txt) ---"
-	else
-		THREADS_CONFIG="${REPO_ROOT}/bench/configs/genai_config-threads-${N_THREADS}.json"
-		if [[ -f "$THREADS_CONFIG" ]]; then
-			echo ""
-			echo "--- Uploading genai_config (intra_op_num_threads=${N_THREADS}) ---"
-			# Back up the device's current config FIRST, so the EXIT trap can put
-			# it back. Without this the swap is permanent (see cleanup()).
-			curl "${CURL_AUTH[@]}" -o "${TMPDIR_LOCAL}/genai_config_orig.json" \
-				"${BASE_URL}/api/filesystem/apps/file?knownfolderid=LocalAppData&packagefullname=${PFN}&path=%5CLocalState%5Cmodels%5C${MODEL_NAME}&filename=genai_config.json" \
-				2>/dev/null || true
-			if [[ -s "${TMPDIR_LOCAL}/genai_config_orig.json" ]]; then
-				CONFIG_SWAPPED=1
-			else
-				echo "Warning: could not back up the device genai_config.json — it will NOT be restored" >&2
-			fi
-			upload_as "$THREADS_CONFIG" "models\\${MODEL_NAME}" "genai_config.json"
-		else
-			echo "Warning: $THREADS_CONFIG not found — using existing genai_config.json on device" >&2
-		fi
-	fi
-fi
-
-# ---------------------------------------------------------------------------
 # Prepare local bench files
 # ---------------------------------------------------------------------------
 PROMPT_SRC="${PROMPT_FILE:-${REPO_ROOT}/bench/prompts/standard-512.txt}"
@@ -566,7 +504,7 @@ for ((run = 1; run <= N_RUNS; run++)); do
 
 	# run_index changes per iteration (unlike the other bench_*.txt knobs), so it
 	# is written inside the loop: the device echoes it into the CSV row so repeats
-	# are individually recoverable rather than pre-averaged here (W1.1).
+	# are individually recoverable rather than pre-averaged here.
 	printf '%d' "$run" >"${TMPDIR_LOCAL}/bench_run_index.txt"
 
 	echo "  Uploading bench artifacts..."
@@ -745,8 +683,8 @@ fi
 # ---------------------------------------------------------------------------
 # Append each recorded run to the results CSV
 # ---------------------------------------------------------------------------
-# W1.1: the driver no longer pre-averages. Every recorded run is appended with the
-# run_index the device wrote, so the spread is recoverable from the committed CSV;
+# Every recorded run is appended with the run_index the device wrote, so the
+# spread is recoverable from the committed CSV;
 # scripts/generate-benchmark-summary.py computes the median and min-max from them.
 echo ""
 echo "--- Appending recorded runs ---"
@@ -793,7 +731,7 @@ for row in "${ROWS_TO_APPEND[@]}"; do
 	check_args+=(--row "$row")
 done
 if ! python3 "${STATUS_PY}" check "${check_args[@]}"; then
-	echo "Error: campaign incomplete — hung/timeout/stall runs were recorded and this is not OK." >&2
+	echo "Error: benchmark run incomplete — hung/timeout/stall runs were recorded and this is not OK." >&2
 	if ((${#FAILED_RUNS[@]} > 0)); then
 		echo "  failed: ${FAILED_RUNS[*]}" >&2
 	fi

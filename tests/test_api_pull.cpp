@@ -10,11 +10,9 @@ TEST_CASE("Ollama pull accepts trusted, pinned inference catalogue entries") {
     CHECK(xllama::api_pull_model_allowed(model));
 }
 
-TEST_CASE("Ollama pull resolves documented embedding model aliases") {
-    CHECK(xllama::resolve_pull_model_name("bge-m3") == "embed-bge-m3");
-    CHECK(xllama::resolve_pull_model_name("nomic-embed-text-v2-moe") == "embed-nomic-v2-moe");
-    CHECK(xllama::resolve_pull_model_name("qwen3-embedding:4b") == "embed-qwen3-4b");
+TEST_CASE("Ollama pull keeps model names as-is (no legacy embedding aliases)") {
     CHECK(xllama::resolve_pull_model_name("my-private-repo/model") == "my-private-repo/model");
+    CHECK(xllama::resolve_pull_model_name("visionpsy2-490m") == "visionpsy2-490m");
 }
 
 TEST_CASE("Ollama pull rejects untrusted, unpinned, unsupported, or unsafe catalogue entries") {

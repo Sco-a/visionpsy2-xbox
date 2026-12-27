@@ -69,7 +69,7 @@
     <!-- removableStorage: required to enumerate KnownFolders.RemovableDevices
          for USB model loading (Exp 3 fallback path). -->
     <uap:Capability Name="removableStorage" />
-    <!-- microphone: Phase 16 WS-F (card H16.6). Declared so run_mic_probe can
+    <!-- microphone: declared so run_mic_probe can
          find out whether GameOS grants audio capture at all — a console with no
          text input is the strongest case in the repo for speech, and the answer
          is unrecorded. Without the capability CreateDeviceInputNodeAsync
@@ -80,7 +80,7 @@
          DEV MANIFEST ONLY, deliberately. AppxManifest.store.xml declares
          internetClient and nothing else (docs/release-readiness.md), and it stays
          that way: shipping speech is a separate decision that has not been
-         taken. If WS-F never ships, this line is removed with the probe. -->
+         taken. If the probe is removed, this line goes with it. -->
     <DeviceCapability Name="microphone" />
   </Capabilities>
 

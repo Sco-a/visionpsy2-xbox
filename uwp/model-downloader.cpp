@@ -472,14 +472,14 @@ IAsyncAction ModelDownloader::DownloadAsync(std::wstring hf_repo_url, std::wstri
                 }
 
                 // --- Open target file ---------------------------------------------
-                // filename may carry a relative subpath (e.g. "unet/model.onnx");
-                // create intermediate folders as needed.
+                // filename may carry a relative subpath (e.g. a vision projector
+                // under a subdirectory); create intermediate folders as needed.
                 //
                 // Download into "<leaf>.part" and rename over the target only after
                 // the full body is written. ReplaceExisting directly on the live file
-                // truncated a good model.onnx first and secured bytes later — any
-                // mid-download failure (or a locked mmap'd model) left a corrupt
-                // 464 MB file that OgaCreateModel then failed to parse.
+                // truncated a good file first and secured bytes later — any
+                // mid-download failure (or a locked file) left a corrupt model that
+                // the loader then failed to parse.
                 StorageFolder folder{nullptr};
                 StorageFile out_file{nullptr};
                 std::wstring leaf;
@@ -796,7 +796,7 @@ std::vector<ManifestEntry> parse_manifest(winrt::hstring const& text) {
         if (e.name.empty())
             continue;
         e.display = obj.GetNamedString(L"display", winrt::hstring(e.name));
-        e.kind = obj.GetNamedString(L"kind", L"ort-genai");
+        e.kind = obj.GetNamedString(L"kind", L"gguf");
         e.hf_base_url = obj.GetNamedString(L"hf_base_url", L"");
         // Vision projector, relative to the model dir. files[].role "mmproj"
         // is the equivalent when this field is absent (manifest_mmproj_file).
@@ -971,11 +971,10 @@ std::vector<std::wstring> list_relative_files(const std::filesystem::path& dir) 
             continue;
         // Lexical relative path — NOT std::filesystem::relative(), which calls
         // weakly_canonical() on both operands and fails inside the Xbox
-        // AppContainer on inaccessible parent segments (same class of failure as
-        // the documented ORT external-data gotcha). When it failed here, every
-        // file was skipped, the list came back empty, and EnsureModel declared a
-        // fully-present GPU model "missing" — triggering a destructive
-        // re-download that truncated a good model.onnx.
+        // AppContainer on inaccessible parent segments. When it failed here,
+        // every file was skipped, the list came back empty, and EnsureModel
+        // declared a fully-present model "missing" — triggering a destructive
+        // re-download that truncated a good file.
         auto rel = ent.path().lexically_relative(dir);
         if (rel.empty())
             continue;
@@ -1084,21 +1083,11 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     const std::wstring installed_path(pkg.InstalledPath().c_str());
     ManifestTrust bundled_trust;
     std::vector<ManifestEntry> entries;
-    const std::string catalog_text = read_text_file(installed_path + L"\\models.tsv");
-    if (!catalog_text.empty()) {
-        const ModelCatalog catalog = parse_models_tsv(catalog_text);
-        if (catalog.ok()) {
-            entries = entries_from_catalog(catalog, installed_path);
-            log_output("[manifest] catalogue: models.tsv (" + std::to_string(entries.size()) +
-                       " entries)\n");
-        } else {
-            log_output("[manifest] WARNING: models.tsv ignored: " + catalog.error + "\n");
-        }
-    }
-    if (entries.empty())
-        entries = read_manifest_file(installed_path + L"\\models\\manifest.json", &bundled_trust);
     #ifdef XLLAMA_STORE_SKU
-    if (!bundled_trust.trusted) {
+    // Store SKU: fail-closed on the signed JSON catalogue. models.tsv is the
+    // dev catalogue and is not trusted here.
+    entries = read_manifest_file(installed_path + L"\\models\\manifest.json", &bundled_trust);
+    if (entries.empty() || !bundled_trust.trusted) {
         if (trust)
             *trust = bundled_trust;
         log_output("[manifest] ERROR: Store requires a signed catalogue\\n");
@@ -1114,7 +1103,24 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     }
     if (trust)
         *trust = bundled_trust;
+    log_output("[manifest] catalogue: manifest.json (signed, " + std::to_string(entries.size()) +
+               " entries)\n");
     #else
+    // Dev SKU: models.tsv is the catalogue; manifest.json is the legacy
+    // fallback for builds without the TSV.
+    const std::string catalog_text = read_text_file(installed_path + L"\\models.tsv");
+    if (!catalog_text.empty()) {
+        const ModelCatalog catalog = parse_models_tsv(catalog_text);
+        if (catalog.ok()) {
+            entries = entries_from_catalog(catalog, installed_path);
+            log_output("[manifest] catalogue: models.tsv (" + std::to_string(entries.size()) +
+                       " entries)\n");
+        } else {
+            log_output("[manifest] WARNING: models.tsv ignored: " + catalog.error + "\n");
+        }
+    }
+    if (entries.empty())
+        entries = read_manifest_file(installed_path + L"\\models\\manifest.json", &bundled_trust);
     if (trust)
         *trust = bundled_trust;
     #endif

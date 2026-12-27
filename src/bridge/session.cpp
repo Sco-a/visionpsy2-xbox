@@ -1,7 +1,7 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 // xllama::Session — persistent model session for multi-turn applications.
-// ORT GenAI path (UWP): model + tokenizer loaded once, reused per generate().
+// llama.cpp path (UWP): model + tokenizer loaded once, reused per generate().
 // llama.cpp path (Linux): model kept alive; context rebuilt per generate().
 
 #include <cstdint>
@@ -61,7 +61,7 @@ inline uint64_t fnv1a_hash(const std::string& text) {
 } // namespace xllama
 
 // ---------------------------------------------------------------------------
-// ONNX Runtime GenAI path (UWP / Xbox Series S)
+// llama.cpp path (UWP / Xbox One S)
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -116,7 +116,7 @@ llama_context_params make_context_params(int n_ctx, int n_threads, int n_batch, 
     // GGML_DEFAULT_N_THREADS (4) regardless of n_threads — left unset it caps
     // prefill at 4 threads while decode gets 6 (#168).
     cparams.n_threads_batch = n_threads;
-    // C4: the D3D12 flash-attention path is the only one that can sustain a
+    // The D3D12 flash-attention path is the only one that can sustain a
     // larger tile. kv_q8 forces FA; the no-FA flag and the opt-in FA flag come
     // from LocalState. Resolve both sizes here so this function and the load
     // estimate always size the same context.
@@ -215,12 +215,11 @@ class LlamaSession final : public Session {
     // the whole conversation. Created lazily on the first generate().
     GgufCpuThreadpools m_cpu_pools; // declared before m_ctx: must outlive it
     LlamaContextPtr m_ctx;
-    // #175 decision: sampler state follows the KV lifecycle, mirroring the ORT
-    // persistent generator — the penalty window (and the dist RNG) live as long
-    // as the conversation, so the tail of the previous reply stays penalized at
-    // the start of the next turn. Rebuilt on reset_kv or a sampling change
-    // (same_chain guard). The 64-token window itself is a deliberate divergence
-    // from ORT's whole-sequence penalty — see sampling.h.
+    // #175 decision: sampler state follows the KV lifecycle — the penalty
+    // window and the dist RNG live as long as the conversation, so the tail of
+    // the previous reply stays penalized at the start of the next turn.
+    // Rebuilt on reset_kv or a sampling change (same_chain guard). The
+    // 64-token window is deliberate — see sampling.h.
     LlamaSamplerPtr m_sampler;
     SamplingConfig m_sampler_cfg;
     // #170a: the tokens whose KV is currently resident (prefilled + generated,
@@ -255,7 +254,7 @@ class LlamaSession final : public Session {
     bool m_kv_q8 = false;           // #171: q8_0 KV + forced flash attention
     bool m_prefix_snapshots = true; // hybrid prefix snapshots; false = opt out
     int m_gpu_layers = 0;           // layers on the d3d12 backend (llama_gpu.h)
-    // C4: the dry-run numbers already charged at load, logged when the lazy
+    // The dry-run numbers already charged at load, logged when the lazy
     // context is actually created (no second no_alloc model load).
     std::size_t m_admitted_context_mb = 0;
     std::size_t m_admitted_device_mb = 0;
@@ -1039,7 +1038,7 @@ class LlamaSession final : public Session {
         // Append EOS if the GGUF requests it and the sequence does not already end
         // in SEP or EOS. llama.cpp/examples/embedding/embedding.cpp warns when the
         // last token is neither. The tokenizer.ggml.add_eos_token flag is
-        // authoritative; we append only when the tokenizer didn't already.
+        // authoritative; append only when the tokenizer didn't already.
         const llama_token sep_token = llama_vocab_sep(vocab);
         const llama_token eos_token = llama_vocab_eos(vocab);
         if (llama_vocab_get_add_eos(vocab) && !tokens.empty()) {
@@ -1249,11 +1248,10 @@ class LlamaSession final : public Session {
     static constexpr int kStateVersion = 1;
     // Optional trailer after the state blob (format unchanged for old readers).
     static constexpr const char* kCheckpointMagic = "xllama-ckpt";
-    // AppContainer dislikes very large single reads: ORT's 1 GB
-    // ReadFileIntoBuffer had to come down to 16 MB before errcode 1450
-    // (ERROR_NO_SYSTEM_RESOURCES) stopped appearing (uwp-constraints §9), and
-    // llama_file's own path would move this blob in 64 MB slices. Stay well
-    // under the known-good bound.
+    // AppContainer dislikes very large single reads: a 1 GB read had to come
+    // down to 16 MB before errcode 1450 (ERROR_NO_SYSTEM_RESOURCES) stopped
+    // appearing (uwp-constraints §9), and llama_file's own path moves this
+    // blob in 64 MB slices. Stay well under the known-good bound.
     static constexpr size_t kIoChunk = 8u << 20;
     // A sane ceiling for a declared blob size: refuse to allocate for a
     // corrupt or hostile header instead of trying and dying.
@@ -1294,7 +1292,7 @@ class LlamaSession final : public Session {
         return buf;
     }
 
-    // C6: a sidecar, when present, rejects a missing/corrupt blob before the
+    // A sidecar, when present, rejects a missing/corrupt blob before the
     // multi-MB read. A legacy v1 file with no sidecar keeps the old path.
     bool c6_snapshot_usable(const std::string& path, std::string* err = nullptr) const {
         const std::filesystem::path p(path);
@@ -1319,7 +1317,7 @@ class LlamaSession final : public Session {
         return true;
     }
 
-    // C6: a small sidecar next to the v1 blob. The chat id is the snapshot's
+    // A small sidecar next to the v1 blob. The chat id is the snapshot's
     // filename stem, which the UI already derives from a validated conversation
     // id; nothing user-supplied reaches a path. Every step is fail-soft: a
     // refused sidecar never invalidates the .kv that was just committed.

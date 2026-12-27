@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2024 Gianluca Mazza
 # SPDX-License-Identifier: MIT
-"""Host-only DC-0 sensitivity model. Write hypothetical steady-state decode cases to CSV."""
+"""Host-only planning sensitivity model. Write hypothetical steady-state decode cases to CSV."""
 
 import argparse
 import csv

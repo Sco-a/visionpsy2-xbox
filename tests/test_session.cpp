@@ -119,8 +119,8 @@ TEST_CASE("first_gguf_in_dir prefers model.gguf over adapter.gguf") {
 }
 
 TEST_CASE("Session::create Auto with explicit Backend::LlamaCpp on GGUF layout") {
-    // Even without real weights the dispatch must select the llama path.
-    // We only assert that it does not succeed via the ORT path and that an error is produced.
+    // Even without real weights the dispatch must select the llama path, which
+    // fails to load the dummy file and reports an error.
     auto tmp = std::filesystem::temp_directory_path() / "xllama-session-gguf-auto";
     std::filesystem::create_directories(tmp);
     {
@@ -1314,7 +1314,7 @@ TEST_CASE("Session: a zero-token engine failure never requests a full-prompt ret
     CHECK(result.completed_reply(true)); // Cancel raced with an already finished turn.
     result.success = false;
     result.termination = xllama::DecodeTermination::Unspecified;
-    CHECK_FALSE(result.user_cancelled(true)); // An ORT exception.
+    CHECK_FALSE(result.user_cancelled(true)); // Unspecified failure.
 
     result.termination = xllama::DecodeTermination::BackendAbort;
     CHECK(result.user_cancelled(true));

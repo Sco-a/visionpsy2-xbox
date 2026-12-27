@@ -1,4 +1,4 @@
-// Phase 15 H6.3 (#228): multi-row Q4_K GEMV — X in registers, reused across rows.
+// Multi-row Q4_K GEMV (#228): X in registers, reused across rows.
 // Layout matches ggml block_q4_K (144 B). Lane mapping mirrors
 // gpugemv_rows_lane() in include/xllama/gpugemv.h (llama.cpp Vulkan
 // mul_mat_vec_q4_k shape):

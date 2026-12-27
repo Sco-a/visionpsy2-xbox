@@ -44,10 +44,6 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Legacy spike paths (shim only)
-scripts/lora-spike/out/
-scripts/lora-spike/.venv/
-
 # macOS
 .DS_Store
 
@@ -77,13 +73,6 @@ build-uwp-test/
 # HuggingFace model cache and local test artifacts
 cache_dir/
 testdir/
-
-# validate-console.sh VAE cache (full_vae.onnx / taesd_vae.onnx)
-.cache-validate/
-
-# Downloaded ORT profiling runs (can be tens of MB each)
-bench/results/profiles/*
-!bench/results/profiles/.gitkeep
 
 # Internal agent workdirs (not part of the public repo)
 Plano/

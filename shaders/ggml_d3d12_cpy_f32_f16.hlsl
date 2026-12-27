@@ -1,4 +1,4 @@
-// H5 candidate (not integrated): GGML_OP_CPY with a type change, F32 -> F16,
+// Candidate (not integrated): GGML_OP_CPY with a type change, F32 -> F16,
 // for the CLIP tower FLASH_ATTN branch (clip.cpp casts permuted K/V views to
 // F16 before ggml_flash_attn_ext). Shape and element order are preserved; the
 // source may be a permuted view (the tower K/V after ggml_permute), the
@@ -77,7 +77,7 @@ void CSMain(uint tid : SV_DispatchThreadID) {
     // loads take byte offsets, so scale by 4 only at the load (the copy3d
     // precedent). The original candidate clamped in bytes against a float
     // index and loaded at the unscaled offset, scrambling every element past
-    // the first few (H15 root cause of the dk64 FA corruption).
+    // the first few (root cause of the dk64 FA corruption).
     const uint coff = min(off, src_last);
     const float x0 = asfloat(Src.Load(coff * 4u));
     const float x1 = asfloat(Src.Load(min(off + nb0, src_last) * 4u));

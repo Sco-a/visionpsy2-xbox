@@ -1,5 +1,5 @@
 #!/ usr / bin / env python3
-"""Tests for scripts/bench_run_status.py — hung/timeout campaign contract."""
+"""Tests for scripts/bench_run_status.py — hung/timeout benchmark contract."""
 
 import importlib.util
 import subprocess
@@ -55,7 +55,7 @@ class BenchRunStatusTests(unittest.TestCase):
             n_ctx=2048,
             n_threads=6,
         )
-#Old harness : 2 of 3 measurement rows, exit 0. Must now fail.
+# Old harness: 2 of 3 measurement rows, exit 0. Must now fail.
         self.assertEqual(
             MODULE.campaign_exit_code(n_runs=4, rows=[ok2, ok3], failed_runs=1),
             1,

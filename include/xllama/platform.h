@@ -35,8 +35,8 @@ std::size_t peak_working_set_mb() noexcept;
 std::size_t working_set_mb() noexcept;
 
 // The app's memory ceiling in MB: MemoryManager.AppMemoryUsageLimit on UWP
-// (5120 for the Game designation on Series S, 1024 for App;
-// docs/uwp-constraints.md). 0 when the platform sets none (Linux).
+// (5120 for the Game designation, 1024 for App; docs/uwp-constraints.md).
+// 0 when the platform sets none (Linux).
 std::size_t app_memory_limit_mb() noexcept;
 
 // Physical memory still available to the process, in MB (0 if unavailable).
@@ -46,11 +46,11 @@ std::size_t app_memory_limit_mb() noexcept;
 // CreateFileMappingFromApp measured zero benefit; uwp-constraints.md §1).
 std::size_t avail_phys_mb() noexcept;
 
-// Per-process video memory (DXGI LOCAL segment). Measured Budget on Series S
-// with the package designated Game is 3801 MB (in-app QueryVideoMemoryInfo,
-// 2026-07-07 — uwp-constraints.md §7; the older "~768 MB" figure was inferred
-// from OOM bracketing and is superseded). CurrentUsage climbing toward the
-// model size is direct evidence the DML EP resides on the GPU.
+// Per-process video memory (DXGI LOCAL segment). Measured Budget on the
+// console with the package designated Game is 3801 MB (in-app
+// QueryVideoMemoryInfo, 2026-07-07 — uwp-constraints.md §7; the older
+// "~768 MB" figure was inferred from OOM bracketing and is superseded).
+// CurrentUsage climbing toward the model size shows GPU allocations are real.
 struct GpuMemInfo {
     std::size_t current_mb = 0; // IDXGIAdapter3::QueryVideoMemoryInfo CurrentUsage
     std::size_t budget_mb = 0;  // OS-granted budget for this process
@@ -59,8 +59,8 @@ struct GpuMemInfo {
 GpuMemInfo gpu_mem_info() noexcept;
 
 // Pin the process CWD to ApplicationData LocalFolder (UWP only, no-op elsewhere).
-// Relative paths — e.g. the ORT enable_profiling prefix — then land in LocalState
-// instead of the read-only install root.
+// Relative paths from the process CWD then land in LocalState instead of the
+// read-only install root.
 void set_cwd_to_local_folder() noexcept;
 
 } // namespace xllama

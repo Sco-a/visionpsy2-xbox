@@ -1,33 +1,33 @@
-// H36 iteration 2: F16 x F16 GEMM with packed half2 fragments held in
+// Iteration 2: F16 x F16 GEMM with packed half2 fragments held in
 // REGISTERS end to end - no groupshared operand passing at all. Slice 1
 // (ggml_d3d12_gemm_f16packed.hlsl, elem 28) measured 0.49-0.57 TFLOPS on
 // the 7 tower shapes with a correct packed kernel: the signature of FXC
-// expanding half2 operands read back from LDS to float. The H27 probe
+// expanding half2 operands read back from LDS to float. The probe
 // measured packed throughput (ratio 1.742) only for half2 arithmetic in
 // registers, never through LDS. Hypothesis under test here: `mad(half2)`
 // stays packed when both operands are register fragments loaded straight
 // from the global buffers, so this kernel deliberately pays redundant
 // global loads (served by L1/L2 across the workgroup) instead of an LDS
-// round trip. Abort criterion (H36): < 0.9 TFLOPS on the @1024 shapes
+// round trip. Abort criterion: < 0.9 TFLOPS on the @1024 shapes
 // kills FP16 GEMM on this toolchain; >= 1.0 TFLOPS unlocks slice 2
 // (repack + production gate).
 //
-// Geometry (deviation from the H36 sketch's 8x2 micro-tile, justified in
-// h36-fp16-gemm-reg.md sec.1): 256 threads [16x16 thread groups], each
-// thread owns an 8 rows x 4 cols = 32-output micro-tile; workgroup tile
+// Geometry (deviation from the earlier 8x2 micro-tile): 256 threads
+// [16x16 thread groups], each thread owns an 8 rows x 4 cols = 32-output
+// micro-tile; workgroup tile
 // 128x64. The wider micro-tile reuses each packed A fragment 4x and each
 // B fragment 8x, which is what amortizes the per-thread pack conversion
 // (the cost slice 1 paid once per LDS tile, here paid per thread and
 // therefore the dominant overhead - see the register/instruction
-// accounting in the H36 report). Register estimate per thread: accF
+// accounting). Register estimate per thread: accF
 // 32 float + accH 32 half2 + fragments A 8x2 half2 + B 4x2 half2 = 88,
 // plus ~20-30 addresses/indices/load-pack temps = ~108-118 VGPR, i.e.
 // the <=128 target that keeps 2 workgroups resident per CU.
 //
 // Loop structure (two decoupled chunk sizes):
 //   - fragment chunk: 2 K pairs (4 k) preloaded per thread via Load2
-//     (4 F16 = 8 B per row/col), packed once on entry with the H27/slice-1
-//     idiom, then a pure block of 64 packed MADs (8x4 outputs x 2 pairs)
+//     (4 F16 = 8 B per row/col), packed once on entry with the probe /
+//     slice-1 idiom, then a pure block of 64 packed MADs (8x4 x 2 pairs)
 //     with independent accumulator chains, probe-style.
 //   - accumulation chunk: 16 K pairs (32 k) in half2 `accH`, then the
 //     slice-1 reduce (float)accH.x + (float)accH.y into the F32 `accF`.
@@ -43,7 +43,7 @@
 // the price of the 128-row tile). Outside it the result is undefined;
 // the caller guarantees it (direct selftest only, no production gate).
 //
-// Root constants b0 (8 dwords), same layout as the slice-1/gemm_f16 molde:
+// Root constants b0 (8 dwords), same layout as slice 1 / `gemm_f16`:
 //   c[0]=n (rows of W), c[1]=k_dim, c[2]=ncols,
 //   c[3]=w_row_bytes (K*2), c[4]=x_stride (BYTES, K*2: F16 activation),
 //   c[5]=y_stride (floats, N), c[6]=0 (reserved), c[7]=0.
@@ -80,7 +80,7 @@ RWStructuredBuffer<float> Y : register(u0);
 #define ACC_K 32u        // ACC_PAIRS * 2
 
 // One dword of packed F16 (low half = even k, high half = odd k) -> half2.
-// The H27 probe / slice-1 D1 idiom: exact (f16<->f32 is exact in both
+// The probe / slice-1 idiom: exact (f16<->f32 is exact in both
 // directions, no arithmetic on the values); cs_5_1 has no uint->half2
 // bitcast (min16float is SM6.2 only). Paid once per fragment load, never
 // inside the MAD block.

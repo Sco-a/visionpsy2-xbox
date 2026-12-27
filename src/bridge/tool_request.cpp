@@ -514,7 +514,7 @@ PlainChatRequest parse_plain_chat(const std::string& body) {
         }
     }
     if (have_user)
-        out.final_user = cur_user; // trailing user turn is the one we answer
+        out.final_user = cur_user; // trailing user turn is the one answered
     return out;
 }
 

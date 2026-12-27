@@ -35,7 +35,7 @@ InferenceResult run_inference_llama(const InferenceParams& params);
 } // namespace xllama
 
 // ---------------------------------------------------------------------------
-// ONNX Runtime GenAI path (UWP + DirectML GPU)
+// llama.cpp path (UWP + D3D12 GPU)
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -269,7 +269,7 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
 
     install_llama_log();
     // Upstream t_load_ms is revised after the first evaluation and can include
-    // prefill. Time the same boundary as the ORT path: model creation itself.
+    // prefill. Time model creation itself so load time excludes prefill.
     const auto load_start = std::chrono::steady_clock::now();
     llama_model* raw_model = llama_model_load_from_file(abs_model_path.c_str(), mparams);
     res.t_load_ms =

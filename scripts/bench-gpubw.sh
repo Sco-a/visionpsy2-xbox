@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# bench-gpubw.sh — deploy gpubw.flag, fetch gpubw-result.csv (Phase 15 W3 #211).
+# bench-gpubw.sh — deploy gpubw.flag, fetch gpubw-result.csv (#211).
 #
-# Prerequisites: CI MSVC package installed on Series S (crossbuild may not launch).
+# Prerequisites: CI MSVC package installed on the target console (crossbuild may not launch).
 # Usage:
 #   source ~/.config/xllama/xbox-env
 #   ./scripts/bench-gpubw.sh [--out bench/results/phase15-gpubw.csv]

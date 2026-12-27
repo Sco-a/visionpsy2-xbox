@@ -1,7 +1,7 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// Pithos-style TV shell (r61/r66). The hierarchy, palette and focus pattern
+// Pithos-style TV shell. The hierarchy, palette and focus pattern
 // follow the Pithos.X server screen; the data sources stay xllama's. The mark
 // is an inline Path literal so no asset, XamlReader file I/O or package change
 // is needed. MIT credit for the design: Copyright (c) 2026 benmaster82.
@@ -302,7 +302,7 @@ void PithosTvView::Build(bool show_stop_server) {
     m_input.AcceptsReturn(true);
     m_input.IsSpellCheckEnabled(false);
     // A is still a deliberate user interaction; programmatic focus must never
-    // slide the on-screen keyboard over the answer (r61 §2, xllama #keyboard).
+    // slide the on-screen keyboard over the answer (xllama #keyboard).
     m_input.PreventKeyboardDisplayOnProgrammaticFocus(true);
     {
         namespace Input = winrt::Windows::UI::Xaml::Input;
@@ -388,7 +388,7 @@ void PithosTvView::Build(bool show_stop_server) {
     log.RowSpacing(8);
     Rows(log, {Fit(), Star()});
     Place(log, MakeText(L"Server log", 17, kText, true), 0);
-    // 14 px instead of Pithos' 11: r66 flagged 11 px as too small at 10 feet.
+    // 14 px instead of Pithos' 11: 11 px is too small at 10 feet.
     m_logText = MakeText(L"", 14, kLogText);
     m_logText.FontFamily(FontFamily(L"Consolas, Courier New"));
     m_logScroll = ScrollViewer();

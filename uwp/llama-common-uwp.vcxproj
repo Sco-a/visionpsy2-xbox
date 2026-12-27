@@ -111,7 +111,7 @@
     </ClCompile>
   </ItemDefinitionGroup>
 
-  <!-- C7: the Pithos-reuse TUs (api_auth, startup_progress, pithos-tv-view)
+  <!-- The Pithos-reuse TUs (api_auth, startup_progress, pithos-tv-view)
        are xllama bridge/UI sources and belong in xllama.vcxproj, never here.
        This static lib stays the llama.cpp common chat link closure; adding an
        upstream file here also requires updating scripts/check-uwp-sources.py

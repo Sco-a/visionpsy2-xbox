@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Shared D3D12 compute plumbing for the GPU probes (gpugemv, gpustep) and the
-// future GGUF GPU backend (docs/gguf-gpu-decode.md). Windows/UWP only; the
+// GGUF D3D12 backend. Windows/UWP only; the
 // system D3D12 runtime via d3d12_dyn, never the Agility device factory
 // (docs/uwp-constraints.md §7).
 #pragma once

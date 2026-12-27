@@ -2,8 +2,8 @@
 
 Status: Accepted (2026-10-14)
 
-Accepted by the owner's delegation after the best-practice review below. It
-supersedes the "No grammar constraint" sentence of
+Accepted after the best-practice review below. It supersedes the "No grammar
+constraint" sentence of
 [ADR 0004](0004-tool-proposals.md); the rest of 0004 stands.
 
 ## Context

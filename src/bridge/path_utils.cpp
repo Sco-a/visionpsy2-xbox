@@ -69,7 +69,7 @@ static std::string local_folder_path(const std::string& filename, const wchar_t*
     return result;
 }
 
-// Dual-sentinel helpers for both ORT GenAI models and GGUF models (catalogue).
+// GGUF discovery helpers for catalogue and USB model directories.
 static bool dir_contains_any_gguf(const std::wstring& dir_w) {
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW((dir_w + L"\\*.gguf").c_str(), &fd);
@@ -80,10 +80,7 @@ static bool dir_contains_any_gguf(const std::wstring& dir_w) {
 }
 
 static bool dir_is_valid_model(const std::wstring& dir_w) {
-    // ORT GenAI sentinel
-    if (GetFileAttributesW((dir_w + L"\\genai_config.json").c_str()) != INVALID_FILE_ATTRIBUTES)
-        return true;
-    // GGUF layout (catalogue entry or USB provisioned .gguf)
+    // This fork ships llama.cpp/GGUF models only.
     return dir_contains_any_gguf(dir_w);
 }
 
@@ -104,8 +101,8 @@ std::string resolve_model_path(const std::string& filename) {
     // Primary: LocalFolder\models\<filename>  (user-placed or WDP-uploaded or catalogue download)
     std::string primary = local_folder_path(filename, L"models");
 
-    // Accept a directory if it contains either genai_config.json (ORT GenAI)
-    // or at least one *.gguf (llama.cpp / GGUF catalogue entries).
+    // Accept a directory if it contains at least one *.gguf (llama.cpp / GGUF
+    // catalogue entries).
     std::wstring primary_w_for_check;
     {
         int sz = MultiByteToWideChar(CP_UTF8, 0, primary.c_str(), -1, nullptr, 0);
@@ -118,7 +115,7 @@ std::string resolve_model_path(const std::string& filename) {
     }
 
     if (!primary_w_for_check.empty() && dir_is_valid_model(primary_w_for_check))
-        return primary; // model found in LocalFolder (ORT or GGUF)
+        return primary; // model found in LocalFolder
 
     try {
         using winrt::Windows::ApplicationModel::Package;
@@ -148,10 +145,10 @@ std::string resolve_model_path(const std::string& filename) {
             return wstring_to_utf8(installed_dir);
         }
 
-        // Verify bundle exists — only for legacy ORT GenAI bundles (genai_config.json).
+        // Legacy bundled-copy fallback (pre-GGUF packages only).
         DWORD a = GetFileAttributesW((installed_dir + L"\\genai_config.json").c_str());
         if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY))
-            return primary; // no bundled (ORT) model to copy
+            return primary; // no legacy bundled model to copy
 
         // Convert primary (LocalState\models\<name>) to wide for Win32 calls.
         int psz = MultiByteToWideChar(CP_UTF8, 0, primary.c_str(), -1, nullptr, 0);
@@ -204,7 +201,7 @@ std::string resolve_model_path(const std::string& filename) {
         if (!usb_root.empty()) {
             const std::wstring usb_dir =
                 usb_root + L"\\xllama\\models\\" + utf8_to_wstring(filename);
-            // Accept either classic ORT or GGUF layout on USB.
+            // Accept a valid GGUF layout on USB.
             if (dir_is_valid_model(usb_dir)) {
                 log_output("[xllama] model found via USB cache\n");
                 return wstring_to_utf8(usb_dir);
@@ -213,7 +210,7 @@ std::string resolve_model_path(const std::string& filename) {
     }
     #endif // !XLLAMA_STORE_SKU
 
-    return primary; // return primary even if not found (ORT will emit a clear error)
+    return primary; // return primary even if not found (the loader reports the error)
 }
 
 std::string resolve_local_path(const std::string& filename) {
@@ -233,7 +230,7 @@ std::string resolve_local_path(const std::string& filename) {
 #endif
 
 // ---------------------------------------------------------------------------
-// GGUF vs ORT layout detection (used by Auto dispatch in unified builds).
+// GGUF layout detection (every surface uses the llama.cpp backend).
 // ---------------------------------------------------------------------------
 
 bool model_uses_llama_backend(const std::string& model_id) {

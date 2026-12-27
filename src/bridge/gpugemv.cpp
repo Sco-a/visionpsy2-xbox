@@ -206,7 +206,7 @@ void gpugemv_dequant_x_q8(const std::int8_t* qx, const float* dx, int k, float* 
 
 namespace {
 
-// One H6.3 thread's view of a block: the two sub-block scales/mins it needs.
+// One thread's view of a block: the two sub-block scales/mins it needs.
 struct RowsScales {
     float d1, m1, d2, m2;
 };

@@ -35,7 +35,7 @@
 #include <vector>
 
 #ifdef XLLAMA_UWP
-    // WS-F microphone probe (run_mic_probe). Universal contract, so no
+    // Microphone probe (run_mic_probe). Universal contract, so no
     // SDKReference is needed — but per uwp-constraints.md §10b that says
     // nothing about activation, which is what the probe measures.
     //
@@ -67,8 +67,7 @@ namespace {
 void run_kv_bench(const std::string& model_name, const std::string& sys, const std::string& u1,
                   const std::string& u2, int n_threads, int n_ctx, const char* host, int run_index,
                   int n_gpu_layers) {
-    // KV-reuse now works on both backends: ORT-GenAI (persistent generator) and
-    // GGUF/llama.cpp (persistent llama_context in LlamaSession). No early skip.
+    // KV reuse works through the persistent llama_context in LlamaSession.
     std::string err;
     ::xllama::SessionParams sp;
     sp.model_path = model_name;
@@ -116,7 +115,7 @@ void run_kv_bench(const std::string& model_name, const std::string& sys, const s
         time_t now = time(nullptr);
         char date_buf[32];
         strftime(date_buf, sizeof(date_buf), "%Y-%m-%dT%H:%M:%SZ", gmtime(&now));
-        // run_index appended last (W1.1), same as the single-turn CSV: repeats are
+        // run_index appended last, same as the single-turn CSV: repeats are
         // recoverable rather than pre-averaged. 0 = single-run / legacy.
         fputs("model,prefill1_ms,n_p1,prefill2_reuse_ms,n_p2_reuse,prefill2_cold_ms,n_p2_cold,"
               "speedup,decode_tok_s,n_ctx,host,date,run_index\n",
@@ -167,8 +166,8 @@ int kv_q8_knob() {
 
 void main_loop() {
 #ifdef XLLAMA_UWP
-    // Pin CWD to LocalState so relative paths from genai_config.json (e.g. the
-    // ORT enable_profiling prefix) land in a writable, WDP-fetchable location.
+    // Pin CWD to LocalState so relative paths opened by the workload land in a
+    // writable, WDP-fetchable location.
     set_cwd_to_local_folder();
 
     // model.txt and prompt.txt are REQUIRED, and their absence aborts the run.
@@ -202,20 +201,17 @@ void main_loop() {
 
     // Optional numeric knobs from LocalState, written by the bench scripts.
     // bench_threads.txt also labels the host column; bench_ctx.txt and
-    // bench_npredict.txt exist because #130 needs to vary n_ctx and n_predict:
-    // the DirectML prefill band's edges sit near n_ctx/2 and n_ctx - n_predict,
-    // and that hypothesis is only falsifiable if both are controllable here.
+    // bench_npredict.txt let a sweep vary n_ctx and n_predict independently.
     const int bench_threads = ::xllama::read_local_int("bench_threads.txt", 0);
     const int bench_ctx = ::xllama::read_local_int("bench_ctx.txt", 0);
     const int bench_npredict = ::xllama::read_local_int("bench_npredict.txt", 0);
-    // #130: max_length is the variable that governs DirectML prefill, and it is
-    // normally derived from n_predict. This decouples them. 0 = derive,
-    // -1 = saturate to n_ctx (what the shipping app does).
+    // max_length is normally derived from n_predict. This decouples them.
+    // 0 = derive, -1 = saturate to n_ctx (what the shipping app does).
     const int bench_maxlen = ::xllama::read_local_int("bench_maxlen.txt", 0);
     // #172: llama.cpp physical prefill chunk (n_ubatch). 0 = llama default
     // (512). Labeled in the host column (-uN) because the CSV has no ubatch
     // column — a row that does not carry the variable under study is not
-    // interpretable (the Phase 12 lesson, twice).
+    // interpretable.
     const int bench_ubatch = ::xllama::read_local_int("bench_ubatch.txt", 0);
     // #171: q8_0 KV cache + flash attention A/B. Host-column tag -kvq8, same
     // rationale as -uN (the CSV schema carries no cache-type column).
@@ -227,10 +223,10 @@ void main_loop() {
     const int bench_gpu_layers = ::xllama::read_local_int("bench_gpu_layers.txt", 0);
     // D2b: decode exactly n_predict tokens (no EOG / stop sequence). Host tag -noeog.
     const int bench_ignore_eog = ::xllama::read_local_int("bench_ignore_eog.txt", 0);
-    // Operator campaigns can hold the decode trajectory fixed across arms.
+    // Bench runs can hold the decode trajectory fixed across arms.
     // Missing/invalid values preserve the normal sampler defaults.
     const bool bench_greedy = ::xllama::read_local_int("bench_greedy.txt", 0) == 1;
-    // W1.1: which repetition this run is, written by the bench driver before each
+    // Which repetition this run is, written by the bench driver before each
     // iteration. Echoed into the CSV run_index column so the driver can append
     // every repeat and the summary generator can report a spread. 0 = single run.
     const int bench_run_index = ::xllama::read_local_int("bench_run_index.txt", 0);
@@ -277,14 +273,14 @@ void main_loop() {
     if (bench_ctx > 0)
         params.n_ctx = bench_ctx;
     params.max_length_override = bench_maxlen;
-    params.n_threads = bench_threads; // 0 = auto; set by bench-xbox-ort.sh
+    params.n_threads = bench_threads; // 0 = auto; set by bench-xbox-gguf.sh
     params.n_ubatch = bench_ubatch;   // #172: 0 = llama default (512)
     params.kv_q8 = bench_kvq8 != 0;   // #171: q8_0 KV + flash attention
     params.flash_attn = (bench_flash_attn == 0 || bench_flash_attn == 1) ? bench_flash_attn : -1;
     params.n_gpu_layers = bench_gpu_layers; // D2b: 0 = CPU
     params.greedy = bench_greedy;
     params.stop_sequences = fmt.stop_sequences; // clean stop for Gemma's <end_of_turn>
-    params.run_index = bench_run_index;         // W1.1: echo into CSV (0 = single-run)
+    params.run_index = bench_run_index;         // echo into CSV (0 = single-run)
     if (bench_ignore_eog != 0) { // after stop_sequences is set, or the stops come back
         params.ignore_eog = true;
         params.stop_sequences.clear();
@@ -339,13 +335,13 @@ void run_logits() {
 #ifdef XLLAMA_UWP
     set_cwd_to_local_folder();
 
-    // Raw prompt (NOT chat-templated): parity feeds the identical string to both
-    // backends so scripts/compare-logits.py can diff the resulting distributions.
+    // Raw prompt (NOT chat-templated): parity feeds the identical string to the
+    // compare script so the resulting distributions can be diffed.
     std::string prompt = ::xllama::read_local_text("prompt.txt");
     if (prompt.empty())
-        prompt = "Hello from Xbox Series S. Tell me about your architecture.";
-    // An operator can probe an already provisioned research model without
-    // selecting or downloading it through the chat catalogue.
+        prompt = "Hello from Xbox. Tell me about your architecture.";
+    // An operator can probe an already provisioned model without selecting or
+    // downloading it through the chat catalogue.
     std::string model_name = ::xllama::read_local_text("logits_model.txt");
     if (model_name.empty())
         model_name = ::xllama::read_local_text("model.txt");
@@ -792,7 +788,7 @@ void run_ramceil() {
 // ---------------------------------------------------------------------------
 // run_mic_probe (called from UWP mic.flag mode background thread)
 //
-// Phase 16 WS-F / card H16.6. The question is not "does the API exist" — the
+// The question is not "does the API exist" — the
 // [mic] line in App.cpp already answers that, and per uwp-constraints.md §10b a
 // present type says nothing about whether it can be activated. The question is
 // whether an AppContainer app on GameOS can actually capture audio.
@@ -802,7 +798,7 @@ void run_ramceil() {
 // carries them by name rather than as a derived verdict:
 //
 //   AudioDeviceNodeCreationStatus::AccessDenied      -> the sandbox refuses.
-//                                                       WS-F FAIL, and a
+//                                                       probe FAIL, and a
 //                                                       permanent constraint.
 //   AudioDeviceNodeCreationStatus::DeviceNotAvailable-> NO MIC IS PLUGGED IN.
 //                                                       This is NOT a verdict
@@ -875,9 +871,9 @@ void run_mic_probe() {
     using winrt::Windows::Media::Capture::MediaCategory;
     using winrt::Windows::Media::Render::AudioRenderCategory;
 
-    log_output("[xllama] mic: probing AppContainer audio capture (WS-F / H16.6)\n");
+    log_output("[xllama] mic: probing AppContainer audio capture\n");
 
-    // Capture duration. Three seconds is the card's number; long enough that a
+    // Capture duration. Three seconds; long enough that a
     // hum or a breath clears the silence floor, short enough to keep the whole
     // probe inside one app launch.
     const int capture_ms = 3000;

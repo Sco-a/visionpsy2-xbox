@@ -18,7 +18,7 @@ The weather data is fictional and stays in this process; nothing is sent
 to a weather service. Exit 0 = every check passed, 1 = a check failed.
 
 Usage:
-  scripts/validate-api-tools.py http://192.168.0.107:11434/v1 <model-id>
+  scripts/validate-api-tools.py http://<console-ip>:11434/v1 <model-id>
 """
 
 import argparse

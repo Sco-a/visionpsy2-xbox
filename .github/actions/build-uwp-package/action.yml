@@ -21,7 +21,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Verify vcxproj source inventory (C7 placeholders and landed TUs)
+    - name: Verify vcxproj source inventory
       # A missing ClCompile/ClInclude silently vanishes from a UWP build. Every
       # literal path must exist or carry an Exists() guard; wildcards and $(...)
       # generated paths are owned by scripts/check-uwp-sources.py instead.

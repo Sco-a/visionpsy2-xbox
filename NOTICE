@@ -2,16 +2,19 @@
 
 This file is an attribution list for the packages this project distributes.
 It is **not** legal advice. Verify licence texts against the versions
-actually shipped in each release (`uwp/packages.config`, `vendor/*/SHA256SUMS`,
-submodule pin). Redistributed runtime licence texts also ship in the MSIX
-under `licenses/`.
+actually shipped in each release (`uwp/packages.config`,
+`LICENSES/SOURCES.md`, submodule pin). Redistributed runtime licence texts also
+ship in the MSIX under `licenses/`.
 
 ## xllama
 
 Copyright (c) Gianluca Mazza and contributors.
 Licensed under the MIT License — see `LICENSE`.
 
-## Pithos.X (MIT — selected contract and visual design, adapted)
+## Pithos.X (MIT — frontend and selected contract/design)
+
+The Pithos web frontend is imported under `uwp/web/index.html` and embedded
+into the UWP binary by `tools/embed-web.py` (MIT, upstream commit `39f9b6f`).
 
 Copyright (c) 2026 benmaster82.
 Licensed under the MIT License (upstream commit `39f9b6f`, 25/11/2026).
@@ -32,7 +35,7 @@ becomes a local dispatcher over the existing `SessionHub`; the `PCache`
 conversation cache maps onto `KvStore` + `prefix_snapshot`; `--api-key` becomes
 `LocalState\api-key.txt` (never argv or log); `--reasoning` becomes
 `ReasoningDecision`; the persistent-state UAV, causal gather and two-pass
-prefill idea informed the fused shortconv in the ggml/D3D12 path (C8), whose
+prefill idea informed the fused shortconv in the ggml/D3D12 path, whose
 state layout stays ggml's `[canal][k]`.
 
 **Not copied:** Pithos's Winsock listener and blocking mutex, its permissive

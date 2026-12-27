@@ -1,4 +1,4 @@
-// Phase 15 H6.3 (#228): multi-row Q4_K × q8 GEMV with packed int8 dot (SM 6.4).
+// Multi-row Q4_K × q8 GEMV with packed int8 dot (SM 6.4, #228).
 // Same lane mapping as gpugemv_q4k_rows.hlsl. X is pre-quantized on the host
 // (gpugemv_quantize_x_q8): int8 per element, one fp32 scale per 32 elements —
 // the same activation-quant idea llama.cpp's CPU vec_dot_q4_K_q8_K uses.

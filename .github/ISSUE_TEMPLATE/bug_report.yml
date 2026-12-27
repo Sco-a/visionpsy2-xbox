@@ -20,8 +20,7 @@ body:
     attributes:
       label: Where
       options:
-        - Xbox Series S console (UWP / Dev Mode)
-        - Xbox Series X console (UWP / Dev Mode)
+        - Xbox One S console (UWP / Dev Mode)
         - Linux CLI / build
         - CI (GitHub Actions)
         - Docs

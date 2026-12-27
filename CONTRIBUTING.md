@@ -37,7 +37,8 @@ python3 scripts/check-coherence.py
 - **Formatting** is enforced for both C++ and Markdown, with the formatter
   version pinned in CI: `.clang-format` + `clang-format==22.1.5`, and
   `.prettierrc` + `prettier@3.9.6` over every tracked `*.md` and `*.markdown`
-  (`.prettierignore` keeps `llama.cpp/` and `vendor/` out). `proseWrap` is
+  (`.prettierignore` skips `llama.cpp/`, build trees and `bench/results/`).
+  `proseWrap` is
   `preserve`, so prettier normalises structure and leaves your prose line
   breaks alone. Regenerating `docs/benchmarks.md` is a two-step: run
   `generate-benchmark-summary.py`, then prettier.
@@ -72,9 +73,10 @@ logic when the behaviour is not WinRT-specific.
 - **UWP code compiles only on the Windows CI** (`build-uwp`) — you usually can't
   build `uwp/` locally on Linux. Say so in the PR if you couldn't.
 - **Inference backend**: llama.cpp only, on Linux and UWP alike (the ORT
-  lane was removed). Keep both UWP variants and the Linux build working.
-- **Adding a model**: usually just a `models.tsv` row (regenerate with
-  `tools/gen-models-tsv.py`) — check the size/RAM/per-file limits in
+  lane was removed). Keep the unified UWP variant and the Linux build working.
+- **Adding a model**: add the entry to `uwp/models/manifest.json` (the
+  catalogue source) and regenerate `models.tsv` with `tools/gen-models-tsv.py`
+  — check the size/RAM/per-file limits in
   [`docs/model-selection.md`](docs/model-selection.md) and the design limits below.
 
 ## Model catalogue design limits

@@ -23,7 +23,7 @@ bool json_object(const std::string& text) {
 }
 
 // OpenAI's `arguments` field is a string whose contents are JSON. An object
-// the parser handed us as text is re-serialized so the field is that string.
+// the parser received as text is re-serialized so the field is that string.
 std::string arguments_json_string(const std::string& raw) {
     if (raw.empty())
         return "{}";

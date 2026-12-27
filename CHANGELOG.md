@@ -7,7 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- **No default system prompt is injected.** Chat requests without a `system` message no longer receive the built-in "Sarah" persona and language instruction; an empty system string renders no system turn. Explicit system prompts still render, and a `settings.json` that stored the retired default verbatim is migrated to an empty prompt. The bundled Pithos web chat no longer fails when the optional `/v1/tools` route is absent and defaults agent mode off, so it sends plain chat with no system turn unless the user configures one.
+- **No default system prompt is injected.** Chat requests without a `system` message no longer receive the retired built-in persona and language instruction; an empty system string renders no system turn. Explicit system prompts still render, and a `settings.json` that stored the retired default is migrated to an empty prompt. The bundled Pithos web chat no longer fails when the optional `/v1/tools` route is absent and defaults agent mode off, so it sends plain chat with no system turn unless the user configures one.
 - **VisionPsy2 reasoning stays selectable with off recommended.** `/v1/models` keeps `capabilities.reasoning_control: true` and `reasoning: false`; `/props.reasoning` reports `default`/`recommended` level names, `levels` and a warning that upstream marks reasoning untested and it can break the answer. The Pithos selector shows the levels and warning, and the llama.cpp web UI advertises the same levels, so reasoning remains opt-in per request.
 - **Streamed API metrics match llama-server.** JSON and SSE replies carry `timings` with `cache_n`, processed `prompt_n`, `prompt_ms`, `prompt_per_token_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_token_ms`, `predicted_per_second` and `ttft_ms`; vision turns report the same fields. `return_progress: true` emits `prompt_progress` chunks during prefill and `timings_per_token: true` attaches running timings to token chunks. The Pithos web chat displays TTFT, prefill (including cached tokens) and decode tokens/time/speed; the llama.cpp web UI gets the standard fields and progress it already consumes.
 - **The legacy-model lanes are removed.** This repository is now the VisionPsy2
@@ -30,12 +30,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Faster CI.** UWP caches prebuilt ggml/llama-common static libs alongside the DXIL shader headers, skips prebuilds on an exact cache hit, and runs the two library prebuilds concurrently; the Linux workflow installs dependencies, lints, and runs independent Python test suites concurrently.
 - **Qwen35 fused shortconv.** The qwen35/qwen35moe builders mark both shortconv reads with `ggml_set_output` (`pin_state_out` on `build_conv_state`), preventing allocator reuse through SSM_CONV. `d3d12-shortconv-fused.txt` is default-on for qwen35/qwen35moe with exact `0` opt-out and opt-in for other architectures via `d3d12-shortconv-fused.txt=1`.
 - **Pipelined Q4_K/Q6_K GEMM is default-on on Xbox One S.** The software-pipelined 64x64 path applies by default on Shader Model 5.1; exact `0` in `d3d12-gemm-pipe.txt` opts out, other shader models keep the opt-in behavior, and a missing or failed PSO blob falls back to the shipping GEMM.
-- **F32X is the default Q4 path on Xbox One S (SM 5.1).** A fresh LocalState had
-  no `d3d12-f32x.txt`, so the Q4_K/Q4_0 matmuls fell back to per-column MMV and
-  prefill measured 14.81 tok/s. The default is now on when the shader model is
-  5.1 (the knob file still overrides both ways; SM 6.x keeps q8_K, which its
-  dot4 intrinsic accelerates). Measured on console with the knob absent: prefill
-  14.81 → 73.40 tok/s, decode 6.30 → 7.71 tok/s.
+- **F32X is the default Q4 path on Xbox One S (SM 5.1).** The Q4_K/Q4_0
+  matmuls now default to the F32X path when the shader model is 5.1; the
+  `d3d12-f32x.txt` knob still overrides both ways, and SM 6.x keeps q8_K,
+  which its dot4 intrinsic accelerates.
 
 ## [1.12.1]
 
@@ -337,7 +335,7 @@ User-facing notes: [docs/releases/v1.10.0.md](docs/releases/v1.10.0.md).
   `base64 -w0`, a GNU-only flag that fails on macOS. They strip the line
   breaks with `tr` instead; the encoded value is the same.
 
-- **Series X is supported.** Accepted by the owner on 2026-11-15 from an
+- **Series X is supported.** Recorded on 2026-11-15 from an
   independent tester's runs of package 1.7.0.1495 on a Series X: text
   generation with `lfm25-350m` and `lfm25-1.2b-instruct` through the LAN API
   (143 timed runs, imported as `bench/results/series-x-2026-11-13.csv` and

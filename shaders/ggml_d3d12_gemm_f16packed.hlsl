@@ -1,15 +1,15 @@
-// H34 slice 1: tiled F16 x F16 GEMM with a packed half2 core, for the ViT
-// tower shapes. Geometric molde of `gemm_f16.hlsl` (64x64 tile, K_TILE=32,
+// Slice 1: tiled F16 x F16 GEMM with a packed half2 core, for the ViT
+// tower shapes. Same geometry as `gemm_f16.hlsl` (64x64 tile, K_TILE=32,
 // 256 threads, 4x4 output sub-tile per thread), swapping the scalar F32 core
 // for `mad(half2)` with half2 accumulation per K tile and an F32 reduce at
-// the end of each tile (H34 sec.2.3): each lane of `accH[r][c]` sums at most
+// the end of each tile: each lane of `accH[r][c]` sums at most
 // 16 products of the tile (even/odd k), never the whole K in half (precision).
 //
 // Contract (no tail, no clamp): n % 64 == 0, ncols % 64 == 0 and
 // k_dim % 32 == 0. Outside it the result is undefined; the caller guarantees
 // it (slice 1 dispatches only via the direct selftest, no production gate).
 //
-// Root constants b0 (8 dwords), same layout as the molde:
+// Root constants b0 (8 dwords), same layout as `gemm_f16.hlsl`:
 //   c[0]=n (rows of W), c[1]=k_dim, c[2]=ncols,
 //   c[3]=w_row_bytes (K*2), c[4]=x_stride (BYTES, K*2: F16 activation),
 //   c[5]=y_stride (floats, N), c[6]=0 (reserved), c[7]=0.
@@ -20,14 +20,14 @@
 // embed stays on the live swapped kernel).
 //
 // LDS in half2: sW/sX[64][17] (16 K pairs + 1 anti-conflict pad pair, stride
-// 17 dwords) = 2 x 64 x 17 x 4 B = 8704 B against the molde's 16896 B.
-// Known risk (H34 sec.2.3/5-R1): if FXC at cs_5_1 promotes `groupshared
+// 17 dwords) = 2 x 64 x 17 x 4 B = 8704 B against `gemm_f16.hlsl`'s 16896 B.
+// Known risk: if FXC at cs_5_1 promotes `groupshared
 // half2` to float, the LDS doubles and the `mad` goes scalar - the gatekeeper
 // inspects the DXIL (/Fc) and the TFLOPS ratio; the documented fallback is
 // LDS as `uint` with unpacking on read.
 //
 // Packed fill: 1x Load4 per operand/thread/tile (8 halves = 4 half2), with no
-// zero-fill tail branch. Each half2 pair is built with the H27 probe idiom
+// zero-fill tail branch. Each half2 pair is built with the probe idiom
 // (`(half2)float2(f16tof32(lo), f16tof32(hi))`): exact (f16<->f32 is exact in
 // both directions here) and with no arithmetic on the values; cs_5_1 has no
 // uint->half2 bitcast (min16float is SM6.2 only), so there is no
@@ -112,7 +112,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         // Thread map of the sibling `gemm_q4_k_f32x` core: the thread's rows
         // are fixed (hoisted, no min()) and columns are interleaved
         // (tx + 16*lc) instead of contiguous - with stride 17 the interleaved
-        // form lands on distinct LDS banks (the contiguous molde conflicts
+        // form lands on distinct LDS banks (the contiguous layout conflicts
         // two ways).
         const uint wr0 = ty * 4u;
         const uint xc0 = tx;

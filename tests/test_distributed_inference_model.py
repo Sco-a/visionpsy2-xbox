@@ -1,6 +1,10 @@
 # Copyright (c) 2024 Gianluca Mazza
 # SPDX-License-Identifier: MIT
-"""Regression checks for DC-0 dimensions, placement, topology and CSV contracts."""
+"""Host-only planning-sensitivity checks for the distributed-inference model.
+
+These checks exercise the analytic model in scripts/model-distributed-inference.py
+on the host. They are NOT a console validation: no Xbox hardware is involved and
+no inference runs on device. They guard the planning math only."""
 
 import csv
 import io

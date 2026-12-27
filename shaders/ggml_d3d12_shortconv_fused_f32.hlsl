@@ -1,4 +1,4 @@
-// C8: fused shortconv (ggml path; LFM2 taps=3, qwen35 taps=4). Reads b*x and
+// Fused shortconv (ggml path; LFM2 taps=3, qwen35 taps=4). Reads b*x and
 // the recurrent state directly: no CONCAT and no state CPY in the hot path.
 // State stays in the ggml [channel][k] layout (k + ch*(taps-1)), with taps-1
 // state rows; Pithos' [k][D] layout is deliberately NOT used here.

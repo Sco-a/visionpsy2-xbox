@@ -43,12 +43,12 @@ const char* quant_token_in(const std::string& haystack_lower) {
     return nullptr;
 }
 
-// Canonical CSV quant label (uppercase GGUF-style; ORT uses lowercase fp16/int4).
+// Canonical CSV quant label (uppercase GGUF-style; fp16/int4 stay lowercase).
 std::string format_quant_label(const char* token_lower) {
     if (!token_lower)
         return {};
     std::string s(token_lower);
-    // ORT EP-style labels stay lowercase.
+    // Legacy fp16/int4 labels stay lowercase.
     if (s == "fp16" || s == "int4")
         return s;
     std::transform(s.begin(), s.end(), s.begin(),
@@ -84,7 +84,7 @@ std::string detect_quant_label(const std::string& model_path, bool is_llama) {
     // quant whose 5156 MB would not even fit the measured heap ceiling.
     if (is_llama)
         return "unknown";
-    // ORT: dir-name convention <model>-{cpu|dml}-{int4|fp16}
+    // Legacy non-GGUF fallback: dir-name convention <model>-{cpu|dml}-{int4|fp16}
     if (lower_path.find("fp16") != std::string::npos)
         return "fp16";
     return "int4";
@@ -100,7 +100,7 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
                      const char* host_label) {
     // Generic failures stay silent (the harness treats a missing CSV as an
     // error). A stall is a measured outcome: write a tagged row + .done so the
-    // campaign records the hung run instead of exiting OK with missing rows.
+    // benchmark run records the hung run instead of exiting OK with missing rows.
     if (!res.success && !res.stalled)
         return;
 
@@ -128,7 +128,7 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
     // at the cap, and n_gen_tok can fall below it on EOG. Kept before `host`
     // for positional compatibility with older consumers; the summary
     // generator reads columns by name.
-    // run_index (W1.1/#F1) is appended LAST, after date: every earlier column
+    // run_index is appended LAST, after date: every earlier column
     // is parsed positionally somewhere (shell consumers read $3 backend, $7
     // decode_tok_s, $14 max_length), so a new field can only go on the end
     // without shifting them. 0 = single-run / legacy; a repeated bench writes
@@ -155,8 +155,8 @@ void write_bench_csv(const InferenceParams& params, const InferenceResult& res,
     // Model label = the basename. Do NOT blind-strip at the last '.': model dir
     // names contain dots (e.g. "model-1.7b-cpu-int4" was truncated to
     // "model-1"). Take the basename and strip only a trailing *known model*
-    // extension (.gguf for llama.cpp, .onnx if a file path is passed) — the ORT
-    // path passes a directory with no extension, which is left intact.
+    // extension (.gguf, or .onnx for legacy file paths); directories without
+    // an extension stay intact.
     std::string model_name = params.model_path;
     auto slash = model_name.find_last_of("/\\");
     if (slash != std::string::npos)

@@ -106,7 +106,7 @@ class StandardSummaryTests(unittest.TestCase):
         self.assertIn("| _chance_ | — | 25 | |", text)
 
     def test_committed_policy_is_valid_and_empty_until_product_runs(self):
-        # The legacy-model rows and the H9 quality gate were purged with their
+        # The legacy-model rows and the quality gate were purged with their
         # models. The policy stays schema-valid and empty until the product
         # model earns a console bench; adding a row is a deliberate change
         # that updates this pin (AGENTS.md: measured is not shipped).

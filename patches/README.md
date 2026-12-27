@@ -2,9 +2,8 @@
 
 Patches against the pinned `llama.cpp` submodule. Every build that compiles
 llama.cpp applies all of `patches/0*-*.patch`: the Linux CMake build (CLI and
-host tests) and both UWP variants that compile ggml (`uwp/ggml-uwp.vcxproj`):
-the shipping `unified` variant (`XLLAMA_USE_ORT=1` + `XLLAMA_USE_LLAMA=1`) and
-the bench-only `llamacpp` variant. So host tests run the source the console
+host tests) and the UWP build (`uwp/ggml-uwp.vcxproj`, shipping `unified`
+variant, `XLLAMA_USE_LLAMA=1`). So host tests run the source the console
 ships. `scripts/apply-llama-patches.sh` applies them in order and is idempotent
 per patch; CMake configure runs it with `--check` and stops if one is missing.
 
@@ -104,7 +103,7 @@ before the first graph; `process_ubatch` reads it once
 line per ubatch where `!reused || n_tokens > 1` (rebuild or prefill; 1-token
 decode reuse stays silent). The `h20-` substring in the bridge log allowlist
 (`src/bridge/llama_gpu.h`) lets the `LLAMA_LOG_INFO` line reach `xllama.log`.
-Purpose: separate LM graph build/reuse from compute in the H20 profile, so a
+Purpose: separate LM graph build/reuse from compute in the timing profile, so a
 rep answers "did the LM rebuild?" without the commented-out upstream timers.
 `build_ms` covers only `model.build_graph`, not `ggml_backend_sched_alloc_graph`
 (split+alloc); the reuse branch reports `reused=1` with `build_ms=0`. With the

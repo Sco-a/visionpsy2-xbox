@@ -6,7 +6,7 @@ multiple-choice (ARC, MMLU) modes over the datasets pinned in
 bench/eval/standard-datasets.json and appends one JSONL row per task.
 
 The lane is informational: it measures the weights and the quant, not the
-console. H9 (bench/eval/phase7-h9.json) stays the promotion gate. The LAN API
+console. The capability suite (bench/eval/phase7-h9.json) stays the promotion gate. The LAN API
 returns no logprobs, so these tasks cannot run on the console.
 
 Usage:

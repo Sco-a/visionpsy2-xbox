@@ -1,15 +1,15 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// Phase 15 H6.2/H6.3 (#228) — Q4_K GEMV density probe (own compute shader).
+// Q4_K GEMV density probe (own compute shader, issue #228).
 //
-// Still a *measurement*, not a GGUF GPU backend. H6.1 naive is A/B only.
-// Denser candidates: wave32 (H6.2, one wave = one row, LDS-red), rows and
-// dot4 (H6.3, 64 threads × kGpugemvRowsPerGroup rows, X held in registers;
+// Still a *measurement*, not a GGUF GPU backend. The naive kernel is A/B only.
+// Denser candidates: wave32 (one wave = one row, LDS-red), rows and
+// dot4 (64 threads × kGpugemvRowsPerGroup rows, X held in registers;
 // dot4 multiplies against host-quantized q8 activations with SM 6.4
 // dot4add_i8packed).
 //
-// Soft density gate (predeclared, SSOT docs/phase15-re-opt.md):
+// Soft density gate (predeclared):
 //   G1 correctness: max_abs_err vs CPU ref below threshold + checksum match
 //   G2 density:     packed_gbs >= kGpugemvSoftPackedGbs (40 GB/s) when G1 holds
 //   K1 kill:        G1 on all 3 recorded runs and median packed_gbs < 8
@@ -28,7 +28,7 @@
 namespace xllama {
 
 // Soft density gate (decimal GB/s of *packed* Q4_K bytes read). Not a product
-// kill — documents whether 4-bit density beats ~34 GB/s DML-class BW. G2 = 40.
+// kill — documents whether 4-bit density beats the ~34 GB/s GPU memory class. G2 = 40.
 inline constexpr double kGpugemvSoftPackedGbs = 40.0;
 // K1: G1 PASS on all 3 recorded runs and median packed_gbs < 8 at N=K=8192.
 inline constexpr double kGpugemvKillPackedGbs = 8.0;
@@ -59,15 +59,15 @@ static_assert(sizeof(GpugemvQ4KBlock) == 144, "must match ggml block_q4_K");
 enum class GpugemvKernel : int {
     Naive = 0,
     Wave32 = 1,
-    Rows = 2, // H6.3, cs_6_0
-    Dot4 = 3, // H6.3, cs_6_4 (needs D3D_SHADER_MODEL_6_4)
+    Rows = 2, // cs_6_0
+    Dot4 = 3, // cs_6_4 (needs D3D_SHADER_MODEL_6_4)
 };
 
 inline bool gpugemv_kernel_needs_sm64(GpugemvKernel k) {
     return k == GpugemvKernel::Dot4;
 }
 
-// H6.3 kernels: rows per group (NUM_ROWS in the HLSL) and threads per group.
+// Kernel layout: rows per group (NUM_ROWS in the HLSL) and threads per group.
 inline constexpr int kGpugemvRowsPerGroup = 4;
 inline constexpr int kGpugemvRowsThreads = 64;
 // q8 activation block for dot4: one fp32 scale per 32 int8 values.
@@ -135,7 +135,7 @@ void gpugemv_quantize_x_q8(const float* x, int k, std::int8_t* qx, float* dx);
 // gpugemv_cpu_ref(W, x_q) — G1 measures the kernel, not the activation quant.
 void gpugemv_dequant_x_q8(const std::int8_t* qx, const float* dx, int k, float* x_q);
 
-// Host emulation of the H6.3 shaders' per-thread algebra and lane mapping
+// Host emulation of the shaders' per-thread algebra and lane mapping
 // (shaders/gpugemv_q4k_rows.hlsl, gpugemv_q4k_dot4.hlsl). Tests compare them
 // with gpugemv_cpu_ref; the console run compares the GPU with the same ref.
 void gpugemv_rows_emulate(const GpugemvQ4KBlock* blocks, const float* x, float* y, int n, int k);
@@ -192,7 +192,7 @@ struct GpugemvKernelSummary {
 };
 
 // Denser kernels only (not naive). Best G1-passing median wins.
-// If none G1-pass: NotAVerdict (do not close H6 as K1 on a broken shader).
+// If none G1-pass: NotAVerdict (do not close the decision as K1 on a broken shader).
 inline GpugemvLadder gpugemv_campaign_verdict(const GpugemvKernelSummary* denser, std::size_t n) {
     if (!denser || n == 0)
         return GpugemvLadder::NotAVerdict;
@@ -253,7 +253,7 @@ inline std::uint32_t gpugemv_lds_load_byte(std::uint32_t chunk_byte, std::uint32
     return chunk_byte + pass * (nload * 16u) + lane * 16u;
 }
 
-// H6.3 lane mapping — must match the rows/dot4 HLSL. Thread tid (0..63) works
+// Lane mapping — must match the rows/dot4 HLSL. Thread tid (0..63) works
 // on blocks ix, ix+4, ... of each row; inside a block it reads 8 qs bytes at
 // qs_byte and covers elements [e_lo, e_lo+8) (lo nibbles, sub-block sub_lo)
 // and [e_lo+32, e_lo+40) (hi nibbles, sub-block sub_lo+1).
@@ -277,7 +277,7 @@ inline GpugemvRowsLane gpugemv_rows_lane(std::uint32_t tid) {
 }
 
 // Windows/UWP: D3D12 system device GEMV. Non-Windows: d3d12_ran=false.
-// Default kernel is wave32 (H6.2 candidate). Pass Naive explicitly for A/B.
+// Default kernel is wave32. Pass Naive explicitly for A/B.
 GpugemvResult measure_gpugemv(int n = kGpugemvDefaultN, int k = kGpugemvDefaultK,
                               int iterations = 3, GpugemvKernel kernel = GpugemvKernel::Wave32);
 

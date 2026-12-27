@@ -1,213 +1,99 @@
-# Recommended configurations (Xbox One S, this fork)
+# Recommended configurations (Xbox One S)
 
-Fork settings for the Xbox One S: VisionPsy2-490M is the default model
-(Q4_K_M main LM, ~0.24 GB, plus a ~0.11 GB Q8_0 vision projector) and
-inference is llama.cpp only (no ORT/DirectML package). Upstream Series
-S measurements quoted below are historical where they conflict with this.
-Every workload verdict is **measured** unless marked "host-only" or
-"pending console".
+Settings for Pithos.Xbox on the Xbox One S: VisionPsy2-490M is the default
+model and inference is llama.cpp on the D3D12 ggml backend. The former
+upstream ORT / DirectML lane is not built or shipped here.
 
 ## Runtime pins (do not drift)
 
-| Package      | Version     | File                                  |
-| ------------ | ----------- | ------------------------------------- |
-| ORT/DirectML | not shipped | `uwp/packages.config` (CppWinRT only) |
-
-Chat GPU inside XAML historically required the **#2280** patched
-`onnxruntime-genai.dll`. This fork ships no ORT/DirectML runtime at all:
-the `-PatchedGenAI`/`-PatchedOrt` build switches and the vendor patch
-scripts were removed with the lane, and plain
-`./scripts/build-uwp.ps1 -Backend unified` is the whole recipe.
-
-Upstream: [microsoft/onnxruntime-genai#2280](https://github.com/microsoft/onnxruntime-genai/pull/2280) (historical).
+| Package / dependency       | Version                   | Source                                     |
+| -------------------------- | ------------------------- | ------------------------------------------ |
+| Microsoft.Windows.CppWinRT | `2.0.240405.15`           | `uwp/packages.config`                      |
+| Microsoft.VCLibs framework | `Microsoft.VCLibs.140.00` | `uwp/AppxManifest.xml` `PackageDependency` |
+| ORT / DirectML / GenAI     | not shipped               | removed from this fork                     |
 
 ## UWP build variants
 
-| Variant                | CI artifact / command              | When to use                                       |
-| ---------------------- | ---------------------------------- | ------------------------------------------------- |
-| **unified** (shipping) | `xllama-appx` from `build-uwp.yml` | GGUF via llama.cpp on D3D12 (no ORT in this fork) |
-| **llamacpp**           | `xllama-appx-llamacpp`             | Bench A/B only — not for end users                |
+`build-uwp.ps1 -Backend llamacpp|unified` accepts both names. Both link the
+same single llama.cpp backend; `unified` is the shipping lane and CI produces
+the `xllama-appx` artifact. The Linux host build is llama.cpp only as well
+(`XLLAMA_USE_LLAMA`).
 
-Both UWP lanes compile ggml with `GGML_USE_CPU_REPACK` since PR #155 (the
-repacked-weight GEMM path was silently dead code before — enabling it raised
-GGUF prefill ~62%). On Linux, `XLLAMA_NATIVE_OPT=ON` opts into host-tuned
-`-march=native` builds; default is portable AVX2.
+On Linux, `XLLAMA_NATIVE_OPT=ON` opts into host-tuned `-march=native` builds;
+the default is portable AVX2. On UWP, `build-uwp.ps1 -StoreSku` selects
+`XLLAMA_STORE_SKU` and `AppxManifest.store.xml` (compile/dispatch path only).
 
-## Chat models
+## Product model
 
-The decode figures below are upstream xllama Series S measurements, historical
-in this fork and not VisionPsy2-490M numbers; the authoritative, disambiguated
-tables are in [benchmarks.md](benchmarks.md) (the perf SSOT).
+| Catalogue id             | Files                                                 | Backend                            | Context        | GPU layers             |
+| ------------------------ | ----------------------------------------------------- | ---------------------------------- | -------------- | ---------------------- |
+| `visionpsy2-490m`        | Q4_K_M main model (~0.24 GB) + Q8_0 mmproj (~0.11 GB) | llama.cpp (`d3d12` when available) | 4096 (`n_ctx`) | 99 (catalogue default) |
+| `visionpsy2-490m.mmproj` | vision projector                                      | attached to `visionpsy2-490m`      | —              | —                      |
 
-| Use case                     | Catalogue `name`           | Backend                   | Measured decode                                                                                                                                                                                                                                                                                                                |
-| ---------------------------- | -------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Upstream unified default** | `lfm25-350m`               | llama.cpp (`unified`)     | **97.3 tok/s** median (97.3–97.5; QAD Q4_0, fixed 512-token decode, build 1.11.0.2203, recommended)                                                                                                                                                                                                                            |
-| **Balanced chat**            | `lfm25-1.2b-instruct`      | llama.cpp (`unified`)     | **39.7 tok/s**, 786 MiB peak; H9 6/8 (QAD Q4_0, fixed 256-token decode, build 1.11.0.2203)                                                                                                                                                                                                                                     |
-| **Quality chat**             | `lfm2-2.6b`                | llama.cpp (`unified`)     | **18.1 tok/s** median (18.07–18.10; fixed 512-token decode, 3 runs, build 1.11.0.2203), 1629 MiB peak; H9 7/8. July 2026 single-run was **18.4** tok/s (`phase7-lfm.csv`)                                                                                                                                                      |
-| **Upstream ORT default**     | `smollm2-360m-cpu-int4`    | ORT CPU int4              | **74.8** tok/s (262.4 prefill — shipped t6 asset, `t6-shipped-confirm.csv`)                                                                                                                                                                                                                                                    |
-| **Upstream routing GPU**     | `smollm2-360m-dml-fp16-v2` | ORT DML fp16              | 41.2 tok/s decode; 231.3 tok/s prefill (cold-process **bench** figure — in-app turns run warm since the load warm-up + pre-load, §5e: first request ~873 tok/s prefill) — RMSNorm-decomposed graph, #91 parity-validated (`dml-rmsnorm-fix-runbook.md`). July 2026 `-v2` single-run was 44.4 decode / 236.7 prefill / 1268 MiB |
-| **Upstream larger chat**     | `smollm2-1.7b-cpu-int4`    | ORT CPU int4              | **21.0** tok/s (in-app `models-v1` download)                                                                                                                                                                                                                                                                                   |
-| **Modern GGUF**              | `qwen35-0.8b`              | llama.cpp (`unified`)     | 34.3 tok/s (174.6 prefill, t6; 3-run median, build 1.7.0.1533)                                                                                                                                                                                                                                                                 |
-| **Coding**                   | `qwen25-coder-1.5b`        | llama.cpp CPU (`unified`) | **26.1** tok/s (CPU, 6 threads, `n_ctx=4096`, median of 3; 26.1–26.2; Q4_K_M, fixed 512-token decode, build 1.11.0.2203), 1176 MiB peak                                                                                                                                                                                        |
-| **Fast modern GGUF**         | `lfm25-350m`               | llama.cpp (`unified`)     | 97.3 tok/s median (371.6 prefill, t6, `n_ctx=2048`; 3 recorded runs in `2026-11-27-v1110-remeasure`)                                                                                                                                                                                                                           |
+The catalogue has one model entry (plus its projector row); see
+[model-selection.md](model-selection.md) and [model-matrix.md](model-matrix.md).
 
-GGUF thread default: llama.cpp auto-detect is capped at **6** on console
-(`detect_threads_llama` — t6 measured optimum, t7/t8 livelock); explicit
-`--threads` on `bench-xbox-gguf.sh` still wins. Since PR #177 the cap applies
-to prefill too (#168): before it the app never set `n_threads_batch`, so
-every GGUF prefill figure published up to build 698 ran on llama.cpp's
-default of 4 prefill threads — measured cost on-console: −12.1% / −10.5% at
-P=298/1000 (`phase13b-threadsbatch-{before,after}.csv`,
-`uwp-constraints.md` §5f).
+### Console knobs and overrides
 
-### Do not use
+| Knob in `LocalState`                                  | Effect                                                                                                                      |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `gguf_gpu_layers.txt`                                 | Overrides the catalogue `gpu_layers`; `0` forces CPU, absent uses catalogue default                                         |
+| `gguf_n_threads.txt`                                  | Interactive thread count for GUI and LAN API; absent/`0`/invalid keeps auto (capped at 6 on UWP); values above 512 rejected |
+| `bench_threads.txt`                                   | Headless bench thread count and CSV host label                                                                              |
+| `hybrid-prefix-snapshots.txt`                         | `0` opts out of hybrid prefix snapshots (on by default)                                                                     |
+| `kv_q8.txt`                                           | `1` enables q8_0 KV cache with forced Flash Attention; default off                                                          |
+| `d3d12-*.txt`, `api-key.txt`, `startup-progress.flag` | See the knob table in [api-endpoint.md](api-endpoint.md)                                                                    |
 
-- DML **int4** for decode (~8.8 tok/s — DirectML kernel limit)
-- CPU-int4 SmolLM graph with DML `genai_config` (`80070057`)
-- Qwen2.5-0.5B ONNX CPU (~822 MB vocab embedding)
-- llama.cpp for a model that also has an ORT build (same-model A/B: decode
-  parity, worse prefill vs ORT) — the `unified` lane is for GGUF-only models
-  (Qwen3.5, LFM2.5), where it earns its keep (LFM2.5 beats the ORT 360M
-  baseline by ~42%)
-- llama.cpp auto threads above 6 on console (ggml spin-wait livelock)
+The legacy `routing` and `gpu_model` settings are not used by this build;
+unknown keys in `settings.json` are ignored and the schema is owned by
+`include/xllama/app_settings.h`.
 
-## `genai_config.json` (on-device model dir)
-
-**CPU (bundled default)** — copy from [`bench/configs/genai_config-threads-6.json`](../bench/configs/genai_config-threads-6.json):
-
-- `provider_options: []`
-- `intra_op_num_threads: 6` — **corrected 2026-07-21** (§5f). The previous 4 came
-  from a decode-only sweep; measuring prefill as well puts 6 ahead by **+8.5%**
-  on prefill at 1380 tokens with no decode cost (46.5 vs 47.3, inside noise).
-  Under a streaming UI prefill is what the user waits for, so 6 wins.
-  **t=8 is a trap**: it collapses decode to ~10 tok/s _and_ prefill to ~87 tok/s
-  — not the bandwidth saturation it was recorded as.
-  ✅ **SHIPPED 2026-07-25.** The ship condition (≥3-length sweep, 3 runs,
-  closing control) was met by `bench/results/phase12b-threads-sweep.csv` — t6
-  prefill **+4.4/+4.7/+6.1%** at P=39/285/960, decode neutral within the
-  closing-control drift, t4 ≈ unset — and the 1.5.0.0 identity migration
-  forced a full re-provision, i.e. exactly the "next models-v1 republish"
-  the condition asked to bundle with. The `models-v1` release's
-  `genai_config.json` now matches
-  [`genai_config-threads-6.json`](../bench/configs/genai_config-threads-6.json)
-  (pristine + the one key); any device provisions it from now on. Note the
-  gain is the multi-length +4-6%, smaller than §5f's single-length +8.5%.
-  **On-device confirmation** (1.5.0.0 migration, 3 recorded runs,
-  `bench/results/t6-shipped-confirm.csv`): prefill 262.4 median vs 244.8
-  unset (+7.2% at P=285), decode 74.7 vs 74.3 (parity) — the shipped config
-  is live and performs as measured.
-- `past_present_share_buffer: true` (required for KV reuse)
-
-**DML fp16 (routing)** — [`bench/configs/genai_config-dml-test.json`](../bench/configs/genai_config-dml-test.json):
-
-```json
-"provider_options": [{ "dml": {
-  "enable_cpu_mem_arena": "0",
-  "enable_mem_pattern": "0"
-}}]
-```
-
-Swap without MSIX rebuild: `test-dml-config.sh (upstream)` (upstream).
-
-Models must be **self-contained** `model.onnx` (< 2 GB merged) — run
-[`scripts/merge_onnx_external_data.py`](../scripts/merge_onnx_external_data.py) before upload.
-
-## App settings (`LocalState/settings.json`)
+## App settings (`LocalState\settings.json`)
 
 Defaults live in code (`DefaultChatModelId` = first validated `models.tsv`
-row); `bench/configs/settings-modern.json` is an upstream Series S config
-and does not apply to this fork.
+row). Schema 3 stores sampling and context fields:
 
-| Key                    | Recommended       | Notes                                                         |
-| ---------------------- | ----------------- | ------------------------------------------------------------- |
-| `model`                | `visionpsy2-490m` | First-launch default (first validated `models.tsv` row)       |
-| `kv_reuse`             | `true`            | GGUF turn-2 prefill reuse (upstream GGUF measured)            |
-| `routing`              | `0` (CPU)         | No DML text asset in this fork; chat always runs the CPU GGUF |
-| `gpu_model`            | `(unused)`        | No DirectML asset ships or downloads in this fork             |
-| `sampling.temperature` | `0.8`             | UI default                                                    |
-| `sampling.n_predict`   | `512`             | UI default                                                    |
-
-Factory defaults are in code: `DefaultChatModelId()` returns the first
-validated `models.tsv` row (`visionpsy2-490m`, Q4_K_M ~0.24 GB plus its
-~0.11 GB vision projector). The
-upstream `settings-modern.json` defaults (`lfm25-350m`, ORT assets) do
-not apply to this fork.
-
-Upstream Routing Auto used **1550 tokens** (real tokenizer count), sticky per conversation
-— the `dml_text_model_ok` allowlist (#91 postmortem) precedes the threshold: a
-non-validated `gpu_model` resolves every text turn to the CPU model regardless
-of length.
-
-Two caveats on that number, both live:
-
-- It sits under the routing ceiling by design (#133). Routing never sees more
-  than `max_prompt_tokens_for_n_ctx` (`routing_prompt_tokens`), because that is
-  what `fit_prompt` will prefill, so a threshold above that ceiling makes auto
-  routing unreachable for every input — which is what happened
-  between the 600 → 1550 retune and its fix. The usable band is roughly 1550 to
-  1685 real tokens, about 135 wide.
-- It was calibrated against a DirectML slowdown believed to track prompt length.
-  It tracks `max_length` instead (#130, `docs/uwp-constraints.md` §5c). The
-  re-derivation (§5d) concluded there is **no correct single prompt-length
-  threshold** — see the next point — so 1550 is left as-is with its rationale
-  corrected, not swept for a better number.
-- It optimizes the **first turn only** (§5d). The GPU buys a faster first token
-  on a long prompt; from the second turn the CPU wins at every reachable length,
-  because DirectML cannot reuse a KV cache. So the value is a product judgement —
-  whether Auto is worth leaving on depends on how single-turn your long-prompt
-  conversations are, which is not measurable from a bench.
-
-## Image generation
-
-Not applicable in this fork: the diffusion lane was removed — no Image dialog,
-no `diffuse.flag` / `diffuse-inproc.flag`, no `sd-turbo-fp16` model and no
-TAESD asset. The host-side TAESD export helper was removed with the diffusion
-toolchain.
-
-## Linux development
-
-```bash
-./scripts/apply-llama-patches.sh   # once per submodule checkout
-cmake --preset linux-test
-cmake --build build/linux-test -j$(nproc)
-ctest --test-dir build/linux-test --output-on-failure
-```
+| Key                                    | Default           | Notes                                                                                                                                                      |
+| -------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`                                | `visionpsy2-490m` | First validated row of `models.tsv`                                                                                                                        |
+| `system_prompt`                        | `""`              | Empty by default; no built-in persona or system prompt is injected                                                                                         |
+| `kv_reuse`                             | `true`            | Persistent llama.cpp context across turns                                                                                                                  |
+| `debug_dashboard`                      | `false`           | Optional debug panel; also `debug-dashboard.flag`                                                                                                          |
+| `sampling.*`                           | unset             | Only user-chosen overrides are saved; unset follows the model, then global defaults (`temperature` 0.8, `top_p` 0.9, `top_k` 40, `repetition_penalty` 1.1) |
+| `n_predict`                            | `512`             | Maximum new tokens (16–2048 in the dialog)                                                                                                                 |
+| `context.n_ctx`                        | `0` (auto)        | Choices `2048`, `4096`, `8192`, `16384`; capped by the model's trained context                                                                             |
+| `context.n_batch` / `context.n_ubatch` | `0` (auto)        | Choices `64`, `128`, `256`, `512`; effective limits depend on Flash Attention                                                                              |
 
 ## Bench protocol
 
-- Prompts: `bench/prompts/standard-512.txt`, `long-1k.txt`
-- 2+ runs; drop run 1; median runs 2–3
-- DML truth: `profile-dml-run.sh (upstream) --gpu-sample` → `VERDICT: GPU`
-
-## Obsolete assumptions (do not reuse)
-
-| Myth                                | Reality                                                   |
-| ----------------------------------- | --------------------------------------------------------- |
-| GPU pool ~768 MB                    | **3801 MB** (Game designation)                            |
-| Developer Mode disk ~2.5 GB cap     | Raised to **90 GB** (Dev Home)                            |
-| Diffusion needs headless (887A0036) | Conflict is **ORT GenAI** only; plain ORT DML in-proc OK  |
-| MSIX bundles model                  | **~5 MB** MSIX (no model inside); catalogue download      |
-| `intra_op_num_threads: 8`           | Collapses BOTH decode (~10 tok/s) and prefill (~87) — §5f |
+Follow [bench/README.md](../bench/README.md). On console, pass an explicit
+hardware declaration (`--hardware xbox-one-s` or `XLLAMA_BENCH_HARDWARE`);
+the label is an operator statement, not hardware detection. Record repeats
+individually (`run_index`) and let `scripts/generate-benchmark-summary.py`
+derive medians and spreads. Publish numbers only through
+`bench/benchmark-summary.json` and [benchmarks.md](benchmarks.md). Do not use
+the removed DirectML profiling tooling.
 
 ## Validation checklist
 
-1. Deploy the default **`xllama-appx`** CI artifact (unified, llama.cpp only; version is `Major.Minor.Build` from `uwp/AppxManifest.xml` with the **Revision** auto-stamped from the CI run number — see `CHANGELOG.md`).
-   ⚠️ **Coming from an upstream xllama build**: the package identity differs
-   (`Pithos.Xbox` here; upstream xllama used `GianlucaMazza.xllama`, and older
-   releases `VenereLabs.xllama`) — it installs as a NEW app,
-   LocalState does not carry over, and the old app should be uninstalled
-   (see [install-release.md](./install-release.md)). Launch the new app once
-   before provisioning (LocalState does not exist until first launch —
-   runbook preflight).
-2. Provision models AFTER the install — `install-latest-build.sh` always
-   uninstalls first, wiping LocalState: `./scripts/provision-models.sh --all-test`
-   (seeds `visionpsy2-490m`).
-3. Remove `bench.flag` from LocalState if `install-latest-build.sh --bench` left it behind
-4. Run the automated gate:
+1. Deploy the default **`xllama-appx`** CI artifact (unified, llama.cpp only;
+   version is `Major.Minor.Build` from `uwp/AppxManifest.xml` with the
+   **Revision** auto-stamped from the CI run number; see `CHANGELOG.md`).
+   A package identity change (for example upstream xllama identities vs
+   `Pithos.Xbox`) installs as a new app; LocalState does not carry over. Launch
+   the new app once before provisioning, because LocalState does not exist
+   until first launch.
+2. Provision models after an install that wipes LocalState:
+   `./scripts/provision-models.sh --all-test` seeds `visionpsy2-490m`.
+3. Remove `bench.flag` from LocalState if `install-latest-build.sh --bench`
+   left it behind.
+4. Confirm **Game** designation in Dev Home (tile → View details → App type).
+5. Run the automated gates:
 
    ```bash
    source ~/.config/xllama/xbox-env
-   ./scripts/validate-console.sh all   # the full gate suite; contracts and the current gate list live in console-validation-runbook.md
+   ./scripts/validate-console.sh all
    ```
 
-5. Manual/debug path: [console-validation-runbook.md](./console-validation-runbook.md) per §
+   Gate contracts and the current list live in
+   [console-validation-runbook.md](console-validation-runbook.md).

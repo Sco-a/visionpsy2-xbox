@@ -1,6 +1,6 @@
 # xllama core library
 
-The xllama core is a C++ library for running large language models on Xbox Series S/X consoles, Linux, and Windows. The project measures on Series S; the Series X runs come from an independent tester. It provides a unified C++ interface for inference and embeddings through llama.cpp.
+The xllama core is a C++17 library for running large language models on Xbox One S (Developer Mode), Linux, and Windows/UWP. It provides a unified interface for inference and embeddings through llama.cpp.
 
 > **Historical note:** an ONNX Runtime / DirectML lane existed upstream but was removed from this fork. The shipping build is llama.cpp only; see `docs/architecture.md` and `docs/uwp-constraints.md`.
 

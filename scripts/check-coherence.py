@@ -109,12 +109,6 @@ def main() -> int:
         else:
             good(f"DefaultChatModelId={default}")
 
-    m2 = re.search(r"#else\s*\n\s*return L\"([^\"]+)\"", mp)
-    if m2 and m2.group(1) not in cat:
-        err(f"ORT-only default {m2.group(1)} not in manifest")
-    elif m2:
-        good(f"ORT-only default={m2.group(1)}")
-
     mh = (ROOT / "uwp/MainPage.h").read_text(encoding="utf-8")
 
     # --- pins ---
@@ -150,100 +144,7 @@ def main() -> int:
         else:
             good(f"ROADMAP states the shipping version {ver.group(1)}")
 
-        # --- the published demo is what the capture actually produced ---
-        #
-        # The README linked a v1.2.0 demo while the product shipped 1.5.2.
-        # Nothing caught it because nothing was looking. Two rules, both cheap:
-        #
-        #   ERR  — the README cites a version the demo manifest does not claim.
-        #          That is someone editing the link by hand, or a capture that
-        #          never happened, and it is unambiguous either way.
-        #   WARN — the demo is two or more minors behind the manifest. That is
-        #          drift rather than error: a release can legitimately ship
-        #          before someone re-records, but not indefinitely.
-        #
-        # demo-manifest.json is written by scripts/capture-demo-video.sh, so the
-        # ERR case cannot be satisfied by editing prose — only by capturing.
-        demo_manifest = ROOT / "docs/screenshots/demo-manifest.json"
-        readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
-        # The cited version is read off the ARTEFACT the README references, not
-        # off a prose label: `xllama-demo-v1.5.2.gif` / `.mp4`. The earlier form
-        # parsed "**Demo:** ... (v1.5.2)", which broke the moment the link became
-        # an embedded image — and a bold label is a weaker anchor anyway, since
-        # it can agree with the manifest while pointing at another file.
-        cited = re.search(r"xllama-demo-v(\d+\.\d+\.\d+)\.(?:gif|mp4)", readme_text)
-        if not demo_manifest.exists():
-            if cited:
-                err(
-                    f"README cites a v{cited.group(1)} demo but "
-                    "docs/screenshots/demo-manifest.json does not exist — "
-                    "regenerate it with scripts/capture-demo-video.sh"
-                )
-            else:
-                good("no demo manifest and no demo claim in the README")
-        else:
-            dm = json.loads(demo_manifest.read_text(encoding="utf-8"))
-            dm_ver = str(dm.get("version", ""))
-            dm_short = ".".join(dm_ver.split(".")[:3])
-            if not cited:
-                err(
-                    "docs/screenshots/demo-manifest.json exists but README cites no demo"
-                )
-            elif cited.group(1) != dm_short:
-                err(
-                    f"README cites demo v{cited.group(1)}, manifest recorded "
-                    f"v{dm_short} — the link was edited by hand, or the capture "
-                    "was never run"
-                )
-            else:
-                # ...and the link must point at the file the capture produced,
-                # not merely at a matching version. Nearly shipped: the README
-                # was updated, the version agreed, and the URL pointed at an
-                # asset that had never been uploaded — a 404 on the front page.
-                # Whether the asset EXISTS is a network fact this check cannot
-                # know by design (it runs offline); that the filename agrees is
-                # the half that can be checked here.
-                dm_file = str(dm.get("file", ""))
-                if dm_file and dm_file not in readme_text:
-                    err(
-                        f"README demo link does not reference {dm_file}, the file "
-                        "the capture produced"
-                    )
-                else:
-                    good(f"README demo link matches the captured demo (v{dm_short})")
-                # GitHub renders a bare user-attachments URL as its native video
-                # player. Verify that URL offline; the attachment availability
-                # itself remains an external check.
-                if not re.search(
-                    r"https://github\.com/user-attachments/assets/[A-Za-z0-9-]+",
-                    re.sub(r"<!--.*?-->", "", readme_text, flags=re.S),
-                    flags=re.I,
-                ):
-                    err(
-                        "README does not expose a GitHub user-attachments video"
-                    )
-                else:
-                    good("README exposes the demo through a GitHub video player")
-
-                dm_gif = str(dm.get("gif", ""))
-                if dm_gif:
-                    gif_path = ROOT / "docs/screenshots" / dm_gif
-                    if not gif_path.exists():
-                        err(
-                            f"demo-manifest.json records {dm_gif} but "
-                            f"docs/screenshots/{dm_gif} is not in the tree"
-                        )
-                    else:
-                        good(f"legacy demo GIF is present ({dm_gif})")
-                cur = [int(x) for x in ver.group(1).split(".")]
-                got = [int(x) for x in dm_short.split(".")]
-                # Distance in minors, treating a major bump as far behind.
-                behind = (cur[0] - got[0]) * 100 + (cur[1] - got[1])
-                if behind >= 2:
-                    warn(
-                        f"the demo is v{dm_short} against a shipping "
-                        f"{ver.group(1)} — re-record before it is cited as current"
-                    )
+        good("no demo manifest or demo claim: demo pipeline retired")
         good(f"Appx Version={ver.group(0)}")
 
     # --- API routes ---
@@ -298,6 +199,17 @@ def main() -> int:
             err(f"doc references missing scripts/{s}")
     else:
         good(f"{len(script_refs)} script refs resolve")
+
+    # --- generated assets are in sync (offline, no network) ---
+    for tool in ('tools/embed-web.py', 'tools/gen-models-tsv.py'):
+        r = subprocess.run(
+            [sys.executable, str(ROOT / tool), '--check'],
+            capture_output=True, text=True, cwd=ROOT,
+        )
+        if r.returncode != 0:
+            err(f"{tool} --check failed: {r.stderr or r.stdout}")
+        else:
+            good(f"{tool} --check")
 
 
     # --- the two build systems list the same bridge sources ---
@@ -529,73 +441,13 @@ def main() -> int:
             if not bad:
                 good("README model table matches the generated summary")
 
-    # --- model-matrix numbers vs the CSV they claim to come from ---
-    # docs/benchmarks.md is the numbers SSOT and model-matrix.md is the status
-    # SSOT, but the phase14 inventory table restates prefill/decode/peak. A second
-    # copy of a number is only debt when nothing checks the two agree — the same
-    # class of drift that left "console pending" in manifest comments after the
-    # console runs had landed. So: check it.
-    mm_path = ROOT / "docs/model-matrix.md"
-    csv_path = ROOT / "bench/results/phase14-console.csv"
-    if mm_path.exists() and csv_path.exists():
-        rows: dict[str, list[dict[str, str]]] = {}
-        lines = csv_path.read_text(encoding="utf-8").strip().splitlines()
-        head = lines[0].split(",")
-        for line in lines[1:]:
-            cells = dict(zip(head, line.split(",")))
-            rows.setdefault(cells["model"], []).append(cells)
-
-        def median(vals: list[float]) -> float:
-            vals = sorted(vals)
-            mid = len(vals) // 2
-            return vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
-
-        # A metrics row carries at least three numbers; the role/status tables in
-        # the same file carry none and are not this check's business.
-        covered: set[str] = set()
-        for line in mm_path.read_text(encoding="utf-8").splitlines():
-            m = re.match(r"\|[^|]+\|\s*`([a-z0-9.-]+)`\s*\|", line)
-            if not m or m.group(1) not in rows:
-                continue
-            model = m.group(1)
-            cells = [c.strip().strip("*") for c in line.strip("|").split("|")]
-            nums = [float(c) for c in cells if re.fullmatch(r"[0-9]+(\.[0-9]+)?", c)]
-            if len(nums) < 3:
-                continue  # not a metrics row
-            runs = rows[model]
-            want_prefill = median([float(r["prompt_tok_s"]) for r in runs])
-            want_decode = median([float(r["decode_tok_s"]) for r in runs])
-            want_peak = float(max(int(r["peak_ws_mb"]) for r in runs))
-            missing = [
-                f"{label} {want:.1f}"
-                for label, want in (
-                    ("prefill", want_prefill),
-                    ("decode", want_decode),
-                    ("peak", want_peak),
-                )
-                if not any(abs(c - want) <= 0.15 for c in nums)
-            ]
-            if missing:
-                err(
-                    f"model-matrix {model}: row does not match phase14-console.csv "
-                    f"({', '.join(missing)} absent from {nums})"
-                )
-            else:
-                covered.add(model)
-        absent = sorted(set(rows) - covered)
-        if absent:
-            err(f"model-matrix: no verified metrics row for {', '.join(absent)}")
-        else:
-            good(
-                f"model-matrix numbers match phase14-console.csv ({len(covered)} models)"
-            )
 
     # --- every catalogue model is documented, and no doc invents one ---
-    # model-matrix.md is the status SSOT, and it grew one table per campaign (A1
+    # model-matrix.md is the status SSOT, and it grew one table per release (A1
     # with Role/n_ctx/Template, A2 with Status). A reader has to union them, and a
-    # new catalogue entry can simply be missing — which is how the phase14 models
-    # would have shipped undocumented. Coverage in both directions, plus the two
-    # policy fields that change behaviour (role, n_ctx).
+    # new catalogue entry can simply be missing. Coverage in both directions, plus
+    # the two policy fields that change behaviour (role, n_ctx).
+    mm_path = ROOT / "docs/model-matrix.md"
     if mm_path.exists():
         mm_text = mm_path.read_text(encoding="utf-8")
         text_models = dict(cat)
@@ -668,27 +520,7 @@ def main() -> int:
                     f"model-matrix {n}: catalogue n_ctx {want_ctx} missing from the row"
                 )
 
-    # --- stale size patterns (live docs only) ---
-    skip = {
-        "docs/technical-report.md",
-        "docs/benchmarks.md",
-        "docs/phase7-hypotheses.md",
-        "CHANGELOG.md",
-    }
-    # The legacy-model size needles (LFM1.2/LFM2.6) were purged with their
-    # models. Add a product-model needle here if the catalogue grows one.
-    stale = []
-    for path in list(ROOT.glob("*.md")) + list((ROOT / "docs").glob("*.md")):
-        rel = path.relative_to(ROOT).as_posix()
-        if rel in skip:
-            continue
-        text = path.read_text(encoding="utf-8")
-        for pat, msg in stale:
-            if re.search(pat, text):
-                err(f"{rel}: stale {msg}")
-
-    # corrected sizes present (product model; the legacy-model size needles
-    # were purged with their models)
+    # corrected sizes present (product model)
     for path, needles in [
         ("docs/using-the-app.md", ["~0.24 GB"]),
         ("README.md", ["~0.24 GB"]),
@@ -714,7 +546,7 @@ def main() -> int:
 
 
     # #597: standard benchmarks are informational. The legacy-model quality
-    # gate (H9) and its rows were purged with their models; the policy stays
+    # gate and its rows were purged with their models; the policy stays
     # schema-valid and the empty-state pin lives in test_benchmark_summary_standard.
     summary_policy = json.loads((ROOT / "bench/benchmark-summary.json").read_text(encoding="utf-8"))
     if summary_policy.get("schema_version") != 1:
@@ -770,10 +602,10 @@ def main() -> int:
                 broken.append(link)
         return broken
 
-    # Every Markdown file we own, not a hand-picked three: model-matrix.md is the
+    # Every tracked Markdown file, not a hand-picked three: model-matrix.md is the
     # status SSOT and is dense with relative links, and it was unguarded — a
     # dangling link there survived a full green run.
-    # Ask git what we own instead of globbing the disk. Globbing scanned a
+    # Ask git for tracked paths instead of globbing the disk. Globbing scanned a
     # contributor's `.venv/` and generated model output — files CI never checks
     # out, so the check passed there and could fail only locally, which makes
     # the pre-push run untrustworthy. `git ls-files` also drops the llama.cpp

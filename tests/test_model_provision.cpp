@@ -31,12 +31,6 @@ TEST_CASE("provision: old + new both present, expects new -> true (extra ignored
     CHECK(dir_satisfies_expected_files(present, expected));
 }
 
-TEST_CASE("provision: ort-genai full set present -> true") {
-    WS present{L"genai_config.json", L"tokenizer.json", L"tokenizer_config.json", L"model.onnx"};
-    WS expected{L"genai_config.json", L"tokenizer.json", L"tokenizer_config.json", L"model.onnx"};
-    CHECK(dir_satisfies_expected_files(present, expected));
-}
-
 TEST_CASE("provision: a missing expected file -> false") {
     WS present{L"config.json", L"tokenizer.json", L"tokenizer_config.json"};
     WS expected{L"config.json", L"tokenizer.json", L"tokenizer_config.json", L"weights.gguf"};
@@ -87,17 +81,11 @@ TEST_CASE("provision: normalize_model_path lowercases and unifies separators") {
     CHECK(normalize_model_path(L"MMproj\\Model.GGUF") == L"mmproj/model.gguf");
 }
 
-TEST_CASE("model_dir_files_ready: base GGUF counts, bare adapter does not") {
+TEST_CASE("model_dir_files_ready: base GGUF counts") {
     CHECK(model_dir_files_ready({"model.gguf"}));
     CHECK(model_dir_files_ready({"Model.GGUF", "adapter.gguf"}));
-    CHECK_FALSE(model_dir_files_ready({"adapter.gguf"}));
-    CHECK_FALSE(model_dir_files_ready({"ADAPTER.GGUF"}));
-}
-
-TEST_CASE("model_dir_files_ready: ORT layouts count") {
-    CHECK(model_dir_files_ready({"genai_config.json", "model.onnx.data"}));
-    CHECK(model_dir_files_ready({"model.onnx"}));
-    CHECK(model_dir_files_ready({"GenAI_Config.JSON"}));
+    CHECK(model_dir_files_ready({"adapter.gguf"}));
+    CHECK(model_dir_files_ready({"ADAPTER.GGUF"}));
 }
 
 TEST_CASE("model_dir_files_ready: junk-only directories are not servable") {
@@ -123,18 +111,22 @@ TEST_CASE("provision: a NOTICE entry in files[] is required like LICENSE") {
     CHECK(dir_satisfies_expected_files(present, expected));
 }
 
-TEST_CASE("USB inventory identifies the missing catalogue path before publication") {
-    const std::vector<std::wstring> expected{L"genai_config.json", L"decoder/model.onnx"};
-    CHECK(xllama::missing_usb_model_file({L"genai_config.json"}, expected) ==
-          L"decoder/model.onnx");
-    CHECK(xllama::missing_usb_model_file({L"GENAI_CONFIG.JSON", L"decoder\\model.onnx"}, expected)
+TEST_CASE("USB inventory identifies the missing GGUF path before publication") {
+    const std::vector<std::wstring> expected{L"VisionPsy2-490M-Q4_K_M.gguf", L"mmproj/model.gguf"};
+    CHECK(xllama::missing_usb_model_file({L"VisionPsy2-490M-Q4_K_M.gguf"}, expected) ==
+          L"mmproj/model.gguf");
+    CHECK(xllama::missing_usb_model_file({L"visionpsy2-490m-q4_k_m.gguf", L"mmproj\\model.gguf"},
+                                         expected)
               .empty());
 }
 
-TEST_CASE("uncatalogued ORT USB imports require a graph beside the config") {
-    CHECK(xllama::missing_usb_model_file({L"decoder.ONNX"}, {}) == L"genai_config.json");
-    CHECK_FALSE(xllama::missing_usb_model_file({L"genai_config.json"}, {}).empty());
-    CHECK(xllama::missing_usb_model_file({L"genai_config.json", L"decoder.ONNX"}, {}).empty());
+TEST_CASE("uncatalogued GGUF USB imports need a GGUF beside the directory") {
+    CHECK(xllama::missing_usb_model_file({}, {L"VisionPsy2-490M-Q4_K_M.gguf"}) ==
+          L"VisionPsy2-490M-Q4_K_M.gguf");
+    CHECK(xllama::missing_usb_model_file({L"VisionPsy2-490M-Q4_K_M.gguf"}, {}).empty() == false);
+    CHECK(xllama::missing_usb_model_file({L"VisionPsy2-490M-Q4_K_M.gguf"},
+                                         {L"VisionPsy2-490M-Q4_K_M.gguf"})
+              .empty());
 }
 
 TEST_CASE("catalogued GGUF USB imports need no ORT config") {

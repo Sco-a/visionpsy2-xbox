@@ -95,7 +95,7 @@ void MainPageController::SaveKvSnapshotAsync() {
     const std::string routed =
         ::xllama::wstring_to_utf8(m_active_model.empty() ? m_model_filename : m_active_model);
     if (!::xllama::model_uses_llama_backend(routed))
-        return; // ORT keeps no serialisable per-sequence state
+        return; // only llama.cpp sessions hold serialisable KV state
     CreateDirectoryW(local_wpath(L"kv").c_str(), nullptr);
     const auto store = kv_store();
     const std::string path = store.path_for(m_current.id);
@@ -188,9 +188,9 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     const PromptPlan plan = BuildPromptPlan(user_text);
     std::string full_prompt = plan.prompt;
 
-    // The active model for this conversation. This fork ships no DML backend,
-    // so there is no EP routing to decide: the catalogue model runs directly
-    // (GGUF on the D3D12 backend). m_active_model is cleared on new/loaded
+    // The active model for this conversation. With one backend there is no
+    // per-conversation routing: the catalogue model runs directly (GGUF on the
+    // D3D12 backend). m_active_model is cleared on new/loaded
     // chat, so this assignment fires on the first turn and stays fixed after.
     if (m_active_model.empty())
         m_active_model = m_model_filename;

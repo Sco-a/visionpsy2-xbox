@@ -9,7 +9,7 @@
 This fork ships **llama.cpp only** (GGUF). The ONNX Runtime GenAI (CPU/DirectML)
 lane, the diffusion lane, runtime LoRA and the training lane were removed; the
 catalogue holds a single product model. Models are made by their authors and
-used under their own licences — xllama doesn't sell models or apps. Design
+used under their own licences; Pithos.Xbox does not sell models or apps. Design
 limits for what the catalogue may contain are in
 [CONTRIBUTING.md](../CONTRIBUTING.md#model-catalogue-design-limits).
 
@@ -28,23 +28,23 @@ Status and history live in [model-matrix.md](./model-matrix.md).
 
 The limits derive from the UWP sandbox on Xbox in Developer Mode. This document
 records only observed behavior at the application boundary; see
-`uwp-constraints.md` §7 (GPU pool) and §9 (disk budget) for what we measure. Do
+`uwp-constraints.md` §7 (GPU pool) and §9 (disk budget) for the measurement rules. Do
 not treat any claim about the internal Xbox OS partition layout as authoritative
 unless backed by a Microsoft source.
 
-| Constraint     | Limit                                                                 | Source                  |
-| -------------- | --------------------------------------------------------------------- | ----------------------- |
-| Format         | GGUF (llama.cpp); no ONNX/GenAI runtime in this fork                  | `architecture.md`       |
-| On-disk size   | ~2.2–2.5 GB free by default (**expandable to 90 GB**, rarely binding) | `uwp-constraints.md §9` |
-| Resident model | One session fits the console budget; two models do not                | `architecture.md`       |
+| Constraint     | Limit                                                         | Source                  |
+| -------------- | ------------------------------------------------------------- | ----------------------- |
+| Format         | GGUF (llama.cpp)                                              | `architecture.md`       |
+| On-disk size   | Fits the shared 30 GiB `LocalState` volume; free space varies | `uwp-constraints.md §9` |
+| Resident model | One session fits the console budget; two models do not        | `architecture.md`       |
 
 ## Selection sequence
 
 1. Identify a candidate GGUF (Hugging Face, a community quantizer). Confirm it
    is a `.gguf` file whose architecture is on the vendored `llama.cpp` pin.
 
-2. Check the on-disk size against the Developer Mode disk budget
-   (~2.2–2.5 GB free by default, expandable to 90 GB — `uwp-constraints.md §9`).
+2. Check the on-disk size against the free space in the shared 30 GiB
+   `LocalState` volume (`uwp-constraints.md §9`).
 
 3. Provision it on the console — either add a catalogue entry (see "Add your own
    model" below) and let the app download it, or upload directly:
@@ -70,7 +70,7 @@ unless backed by a Microsoft source.
 ## Add your own model (manifest override, no reinstall)
 
 Downloaded catalogue files may declare a lowercase `sha256` value alongside
-`filename`, `remote`, and `approx_bytes`. xllama verifies that digest against
+`filename`, `remote`, and `approx_bytes`. The app verifies that digest against
 the staged file before replacing an existing model and before writing the
 `.complete` marker. Missing hashes remain supported only for legacy/custom
 Developer Mode provisioning. The signed-catalogue build (`XLLAMA_STORE_SKU`)
@@ -106,8 +106,9 @@ your model is enough, and it keeps working when the bundled catalogue grows:
    for each file on selection. Without it, the entry expects the directory at
    `LocalState\models\<name>` (Device Portal upload) or USB
    `E:\xllama\models\<name>`. Optional fields: `n_ctx` (session context size,
-   `0`/omit = shipping default 2048); `role` (`""` or `"coding"` — a denser
-   prompt-token estimate + coding system default on the LAN API); per-file
+   `0`/omit = shipping default 2048); `role` (`""` or `"coding"`/`"embedding"`;
+   `"coding"` selects a denser prompt-token estimate; no system prompt is
+   injected); per-file
    `remote` (the flat asset name in the release when `filename` carries a
    subpath). Per-file `role` marks a pin as `weight` / `data` (counts for
    installed-model verification) or `licence` / `notice` / `sidecar` (fetched on
@@ -135,11 +136,11 @@ second catalogue entry is a product decision, not just a measurement.
 ### Best practices before shipping a new GGUF
 
 1. Host **Release** smoke (`xllama-cli --chat --greedy`) — coherent output, peak RSS.
-2. Console headless bench (`scripts/bench-xbox-gguf.sh`, set `--ctx` if
-   non-default) → `bench/results/`.
-3. Only then: a `models.tsv` row + inventory line in
-   [model-matrix.md](./model-matrix.md). Regenerate the TSV with
-   `tools/gen-models-tsv.py` after editing the catalogue source.
+2. Console headless bench (`scripts/bench-xbox-gguf.sh --hardware xbox-one-s`,
+   set `--ctx` if non-default) → `bench/results/`.
+3. Only then: an entry in `uwp/models/manifest.json` and an inventory line in
+   [model-matrix.md](./model-matrix.md); regenerate `models.tsv` with
+   `tools/gen-models-tsv.py` after editing the manifest.
 4. Numbers go only through `bench/benchmark-summary.json` →
    `scripts/generate-benchmark-summary.py` (**measured is not shipped**).
 5. Prefer small Q3/Q4 GGUFs on the console; reject 7B+ interactive for bandwidth

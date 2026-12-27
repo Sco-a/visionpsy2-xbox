@@ -4,7 +4,7 @@
 // One group covers ROWS_TILE rows x 64 columns; 256 threads, tx = tid%16,
 // ty = tid/16 (0..15), each thread owns a (ROWS_TILE/16)x4 output sub-tile:
 // 4x4 at ROWS_TILE=64 (default), 8x4 = 32 accumulators at ROWS_TILE=128
-// (the H47 section 5.4 variant, dispatched only where the host wave
+// (the 128-row variant, dispatched only where the host wave
 // predicate in ggml_d3d12.h admits it, otherwise this same file compiles
 // the 64-row kernel -- the _n8/_n16 define precedent). The 128-row tile
 // halves the barriers and the X fill per output row; its W tile is filled

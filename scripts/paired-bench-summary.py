@@ -2,8 +2,7 @@
 # Copyright (c) 2024 Gianluca Mazza
 # SPDX-License-Identifier: MIT
 #
-# Verdict for one cell of the preregistered #313 paired campaign
-# (docs/gguf-gpu-decode.md, "Preregistered #313 experiment"): matched A/B bench
+# Verdict for one cell of a preregistered paired benchmark: matched A/B bench
 # rows written by scripts/bench-paired-knob.sh, A = baseline, B = experiment.
 #
 #   scripts/paired-bench-summary.py <cell_dir> --gates prefill,decode,ttft,peak
@@ -141,7 +140,7 @@ def ok_pairs(cell: Path, expected_count=None):
             if e["status"] == "retry":
                 if expected_count is not None and (len(entries) >= len(expected)
                         or expected[len(entries)][:3] != (pair, e["order"], arm)):
-                    raise Invalid(f"retry outside the pending campaign arm: pair {pair}, arm {arm}")
+                    raise Invalid(f"retry outside the pending paired-run arm: pair {pair}, arm {arm}")
                 continue
             if e["status"] not in ("ok", "failed"):
                 raise Invalid(f"unknown status in pair {pair}")
@@ -183,7 +182,7 @@ def validate_cell_rows(rows, models, host):
     fields = {"model": model, "n_prompt_tok": prompt_length}
     if models is not None:
         if model not in models:
-            raise Invalid(f"model {model!r} does not match the campaign")
+            raise Invalid(f"model {model!r} does not match the paired run")
         # #313 specifies t6. The other profiles fix the host tag and hold
         # n_threads constant across both arms.
         threads = "6" if host == C4_HOST else rows[0].get("n_threads")
@@ -234,7 +233,7 @@ def judge(direction, margin, lo, hi):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Paired A/B bench verdict for one campaign cell.")
+    ap = argparse.ArgumentParser(description="Paired A/B bench verdict for one cell.")
     ap.add_argument("cell", type=Path, help="directory with A.csv, B.csv and ledger.jsonl")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--gates", help="comma-separated: prefill,decode,ttft,peak for #313")

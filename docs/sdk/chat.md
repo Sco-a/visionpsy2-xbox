@@ -14,7 +14,7 @@ prompt pass it explicitly.
 Chat template format detection and rendering.
 
 ```cpp
-enum class ChatFormatKind { ChatML, Gemma, Llama3, Phi3, Granite };
+enum class ChatFormatKind { ChatML, Gemma, Llama3, Phi3, Granite, Olmoe, SmolLM3, SmolVLM };
 
 enum class SystemStyle { DedicatedTurn, MergeIntoFirstUser };
 
@@ -38,6 +38,9 @@ struct ChatFormat {
     std::string bos;
     bool strip_thinking_content = false;
     bool reasoning_opened = false; // the prefill opens <think> (Qwen3.5, MiniCPM5 on)
+    std::string reasoning_open_tag;
+    std::string reasoning_close_tag;
+    std::vector<std::string> preserved_tokens;
     std::string_view reasoning_prefill() const;
 
     std::string render_prompt(const std::string& system,
@@ -69,12 +72,19 @@ caller sends none.
 bool model_is_qwen(const std::string& model_id);
 bool model_is_qwen3(const std::string& model_id);
 bool model_is_qwen35(const std::string& model_id);
+bool model_is_visionpsy2(const std::string& model_id);
 bool model_is_gemma(const std::string& model_id);
+bool model_is_gemma4(const std::string& model_id);
 bool model_is_llama(const std::string& model_id);
 bool model_is_phi(const std::string& model_id);
 bool model_is_granite(const std::string& model_id);
+bool model_is_olmoe(const std::string& model_id);
+bool model_is_smollm3(const std::string& model_id);
+bool model_is_smolvlm(const std::string& model_id);
 bool model_is_thinking(const std::string& model_id);
 bool model_is_minicpm5(const std::string& model_id);
+std::string default_system_for(const std::string& model_id, bool coding,
+                               bool reasoning = true);
 ```
 
 ## Thinking Model Helpers

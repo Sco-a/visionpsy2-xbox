@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-// The bench CSV is parsed positionally by scripts/bench-xbox-ort.sh ($3 backend,
+// The bench CSV is parsed positionally by scripts/bench-xbox-gguf.sh ($3 backend,
 // $7 decode_tok_s) and by column name elsewhere, so both the field order and the
 // arity are a contract. Split rather than substring-match: find() would still
 // pass if a column were inserted or shifted somewhere else in the row.
@@ -154,7 +154,7 @@ TEST_CASE("Bench CSV writer: quant from GGUF filename") {
 
 TEST_CASE("Bench CSV writer: gpu memory columns") {
     auto params = make_params();
-    // W1.1: run_index must reach the CSV from params, not be hardcoded. Assert a
+    // run_index must reach the CSV from params, not be hardcoded. Assert a
     // non-zero value here so a writer that ignored the field would fail (the basic
     // case above only proves the default 0 is emitted).
     params.run_index = 2;
@@ -167,9 +167,9 @@ TEST_CASE("Bench CSV writer: gpu memory columns") {
     res.peak_ws_mb = 512;
     res.gpu_mem_mb = 300;
     res.gpu_budget_mb = 768;
-    // #130: max_length governs DirectML prefill throughput, so a row without it
+    // #130: max_length bounds the generated token window, so a row without it
     // cannot be interpreted. Assert a non-zero value reaches the CSV — asserting
-    // only the GGUF-path 0 above would pass even if the field were never wired.
+    // only the default 0 above would pass even if the field were never wired.
     res.max_length = 1801;
 
     xllama::write_bench_csv(params, res, "linux-test");

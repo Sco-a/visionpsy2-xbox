@@ -2,17 +2,16 @@
 
 Status: Accepted (2026-09-29)
 
-Accepted by the owner ("sei autorizzato, completa tu"; sole maintainer).
-Applied as ruleset `24213666` (#264).
+Accepted for the upstream repository; applied as ruleset `24213666` (#264).
 
 ## Context
 
 Read-only inspection on 2026-09-29, before the change:
 
-- Rulesets: none (`gh api repos/gianlucamazza/xllama/rulesets` returns `[]`).
+- Rulesets: none (`gh api repos/<organization>/<repo>/rulesets` returned `[]`).
 - Legacy branch protection on `main`: 1 approving review, `enforce_admins`
   false, force pushes and deletions blocked, required status checks **not
-  enabled**. The owner therefore merges through the admin exemption, and a red
+  enabled**. Maintainers therefore merge through the admin exemption, and a red
   or missing check does not block a merge.
 - The repository now takes external contributions (#261), so the manual merge
   gate carries real risk.
@@ -87,7 +86,7 @@ Add one active ruleset on the default branch:
   up-to-date head. `integration_id` 15368 (GitHub Actions) pins each context to
   its producer.
 - The approval count stays 0 for now: a sole maintainer cannot approve their
-  own PR. External PRs still get an explicit owner review before merge.
+  own PR. External PRs still get an explicit maintainer review before merge.
 - Admins may bypass only through a PR (`bypass_mode: pull_request`), which
   leaves an audit record. Direct pushes stay blocked.
 - UWP/runtime PRs record the exact SHA, CI package identity and live Xbox
@@ -111,8 +110,28 @@ ruleset went straight to `active`:
    checks ran, and merged without `--admin` once they were green.
 
 Emergency rollback: set `enforcement` to `disabled` via
-`gh api -X PUT repos/gianlucamazza/xllama/rulesets/<id>`. The owner (repo
-admin) is the only authority. Record the reason in the next PR.
+`gh api -X PUT repos/<organization>/<repo>/rulesets/<id>`. Repository admins
+are the only authority. Record the reason in the next PR.
+
+## Amendment 2026-12-25 (VisionPsy2-Xbox)
+
+The original ruleset `24213666` belonged to the upstream `gianlucamazza/xllama`
+repository. `gh api repos/Sco-a/visionpsy2-xbox/rulesets` returns `[]`: this
+repository has no active ruleset today, and the required-context names in the
+table above are inherited and stale.
+
+Current state of this repository:
+
+- `build-uwp` runs a single `unified` lane (`build (unified, xllama-appx)`).
+  The `llamacpp` lane was collapsed into it because both compiled identical
+  code after the ORT/DirectML lane was removed.
+- `sanitizers` runs on pull requests and pushes to `main`, not only on manual
+  dispatch.
+- A compile-only `store-compile` job runs on pull requests without the
+  catalogue signing secret.
+
+Update this ADR (as an amendment, not a rewrite) and the repository settings
+together if a ruleset is reintroduced. Historical text above stays.
 
 ## Consequences
 

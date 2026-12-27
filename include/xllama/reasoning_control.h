@@ -1,7 +1,7 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// Per-request reasoning control (#648, extended by C5): whether a request may
+// Per-request reasoning control (#648): whether a request may
 // turn a model's reasoning on or off, how many thinking tokens it may spend,
 // and the one effective decision that plain chat (chat_format_for_decision)
 // and a tool proposal (the template's enable_thinking) both render. The
@@ -41,11 +41,11 @@ enum class ReasoningSwitch {
 
 // reasoning_effort: "none" is Off; "low", "medium" and "high" are On (the
 // level itself is not modelled by this legacy parser: an On model reasons as
-// its template does). Anything else is Invalid. C5 callers should use
-// reasoning_budget_from_effort to keep the level as a token budget.
+// its template does). Anything else is Invalid. Callers that need the level
+// should use reasoning_budget_from_effort to keep it as a token budget.
 ReasoningSwitch reasoning_effort_switch(std::string_view value);
 
-// C5 token budgets for the thinking phase. The count is reasoning tokens: 0
+// Token budgets for the thinking phase. The count is reasoning tokens: 0
 // means off, 512 is "low", 2048 is "medium", -1 is "high" (unlimited).
 // kReasoningBudgetUnset means no level was requested and the model has no
 // catalogue default, so the historical template and model_is_thinking decide.
@@ -97,7 +97,7 @@ struct ReasoningFields {
     bool kwargs_not_object = false; // chat_template_kwargs present, not null, not an object
     std::string kwargs_unknown_key; // first chat_template_kwargs key other than enable_thinking
 
-    // C5 additive fields. Legacy read_reasoning_fields leaves them at their
+    // Additive fields. Legacy read_reasoning_fields leaves them at their
     // defaults: existing callers see no change. The API layer fills them from
     // the request body before calling decide_reasoning_with_budget.
     std::string effort_value;             // raw reasoning_effort, including new aliases
@@ -107,8 +107,8 @@ struct ReasoningFields {
 
 // Reads the fields from an OpenAI-shaped chat body (the canonical body for
 // the Ollama routes too). A body that is not a JSON object yields no fields:
-// the chat handler reports it. C5 additive fields are filled by the API layer,
-// not here, so this parser and every existing decision stay unchanged.
+// the chat handler reports it. The additive fields are filled by the API
+// layer, not here, so this parser and every existing decision stay unchanged.
 ReasoningFields read_reasoning_fields(std::string_view body);
 
 inline constexpr const char* kReasoningUnsupportedCode = "reasoning_control_unsupported";
@@ -119,7 +119,7 @@ struct ReasoningDecision {
     const char* code = ""; // OpenAI error code
     const char* param = "";
 
-    // C5 additive: effective thinking-token budget, appended last so existing
+    // Additive: effective thinking-token budget, appended last so existing
     // readers of thinking/error/code/param keep their source and behaviour.
     // Unlimited matches today's uncapped replies; unset means "keep the
     // model's own template" (see chat_format_for_decision).
@@ -134,13 +134,15 @@ struct ReasoningDecision {
 // together must agree. Checked before compute admission.
 ReasoningDecision decide_reasoning(const std::string& model_id, const ReasoningFields& fields);
 
-// C5 additive decision for the API layer (header-only, WinRT-free). Mirrors
+// Additive decision for the API layer (header-only, WinRT-free). Mirrors
 // decide_reasoning's validation so existing 400s keep their code, param and
 // message, and adds the budget with priority:
-//   thinking_budget > enable_thinking:false > reasoning_effort > model_default
-// |model_default| is reasoning.default from the catalogue (kReasoningBudgetUnset
-// when the model has no declaration). A model whose template has no switch keeps
-// the legacy capability refusal. Call before compute admission.
+// thinking_budget > enable_thinking:false > reasoning_effort > model_default
+// |model_default| is the model's default reasoning level. This fork derives it
+// from the model family (kReasoningBudgetUnset when there is no default);
+// the catalogue no longer declares a reasoning.default field. A model whose
+// template has no switch keeps the legacy capability refusal. Call before
+// compute admission.
 inline ReasoningDecision decide_reasoning_with_budget(const std::string& model_id,
                                                       const ReasoningFields& fields,
                                                       int model_default) {

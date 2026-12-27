@@ -21,6 +21,8 @@ on:
       - "scripts/check-sanitizer-build.py"
       - "scripts/apply-llama-patches.sh"
       - "uwp/models/manifest.json"
+      - "uwp/chat-history.cpp"
+      - "uwp/chat-history.h"
       - "patches/**"
       - "llama.cpp"
       - ".gitmodules"
@@ -57,7 +59,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential libcurl4-openssl-dev
-          python -m pip install 'numpy==2.3.5' 'pyyaml==6.0.2'
+          python -m pip install --require-hashes -r .github/requirements/sanitizers.txt
 
       - name: Configure patched CPU build
         run: |

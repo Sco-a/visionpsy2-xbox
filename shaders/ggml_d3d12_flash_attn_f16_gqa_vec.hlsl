@@ -142,8 +142,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 #endif
         }
 
-        // V slice staged in LDS with the same vectorized loads as K
-        // (PerfGPU2 H1): slot = KV position, sub = dim slice. Tail
+        // V slice staged in LDS with the same vectorized loads as K:
+        // slot = KV position, sub = dim slice. Tail
         // positions past kv_end stage 0.0f, matching the old guard.
         {
             float vv[DSUB];

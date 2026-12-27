@@ -2,7 +2,7 @@
 
 Benchmark suite for this repository. Results are stored as CSV files in
 `results/`. The product is measured on Xbox One S Developer Mode; the harnesses
-also run on Series S/X and on the Linux host.
+also run on other declared Xbox hardware and on the Linux host.
 
 This fork ships llama.cpp only (GGUF), so the `backend` column is `cpu` or
 `d3d12`; the ONNX Runtime / DirectML backend was removed with its lane.
@@ -12,23 +12,23 @@ This fork ships llama.cpp only (GGUF), so the `backend` column is `cpu` or
 Headless tok/s is the model bench (`bench.flag` / `xllama-cli`). The platform
 probes are:
 
-| Probe                  | Flag / CLI                   | What it measures                                |
-| ---------------------- | ---------------------------- | ----------------------------------------------- |
-| tok/s                  | `bench.flag`                 | Model prefill and decode throughput             |
-| membw                  | `membw.flag` / `--membw`     | CPU STREAM DRAM ceiling                         |
-| diskbw                 | `diskbw.flag` / `--diskbw`   | NVMe sequential and random read                 |
-| ramceil                | `ramceil.flag` / `--ramceil` | Heap commit ceiling                             |
-| gpubw                  | `gpubw.flag` / `--gpubw`     | D3D12 STREAM over VRAM                          |
-| gpugemv                | `gpugemv.flag` / `--gpugemv` | Q4_K GEMV density                               |
-| gpustep                | `gpustep.flag` / `--gpustep` | GGUF GPU decode step probe                      |
-| d3d12 backend selftest | `d3d12be.flag`               | MUL_MAT, GET_ROWS, ADD, ROPE vs the CPU backend |
+| Probe                  | Flag / CLI                   | What it measures                                                        |
+| ---------------------- | ---------------------------- | ----------------------------------------------------------------------- |
+| tok/s                  | `bench.flag`                 | Model prefill and decode throughput                                     |
+| membw                  | `membw.flag` / `--membw`     | CPU STREAM DRAM ceiling                                                 |
+| diskbw                 | `diskbw.flag` / `--diskbw`   | NVMe sequential and random read                                         |
+| ramceil                | `ramceil.flag` / `--ramceil` | Heap commit ceiling                                                     |
+| gpubw                  | `gpubw.flag` / `--gpubw`     | D3D12 STREAM over VRAM                                                  |
+| gpugemv                | `gpugemv.flag` / `--gpugemv` | Q4_K GEMV density                                                       |
+| gpustep                | `gpustep.flag` / `--gpustep` | GGUF GPU decode step probe                                              |
+| d3d12 backend selftest | `d3d12be.flag`               | D3D12 kernels (matmul, norm, GDN, vision, attention) vs the CPU backend |
 
 Headers, kill gates and schemas: [architecture.md § Probe suite](../docs/architecture.md#probe-suite-bandwidth-heap-disk-gpu).
 
 ## Single source of truth
 
 - `results/*.csv` and `results/*.jsonl` are the immutable measured evidence.
-  A selector `source` may be a top-level file or a campaign path.
+  A selector `source` may be a top-level file or a dated subdirectory.
 - `benchmark-summary.json` declares which atomic run represents each comparison
   row; it contains metadata and selectors, never copied metric values. Its
   `rows`, `quality`, `standard` and `kv_reuse_sources` sections are empty until
@@ -118,16 +118,17 @@ does not verify provenance or reproduce a measurement.
 
 ## App settings (console validation)
 
-Modern Xbox settings: [`configs/settings-modern.json`](configs/settings-modern.json).
-Upload via Device Portal or see [`docs/recommended-config.md`](../docs/recommended-config.md).
+Xbox settings are managed in-app (Settings dialog); see [`docs/recommended-config.md`](../docs/recommended-config.md).
 
 ## Running benchmarks
 
 ### Xbox AI Benchmark (XAB)
 
-Use the XAB wrapper to run the standard Developer Mode profile across one or
-more provisioned models. It composes the existing console harness and keeps one
-raw CSV per model; it does not publish a headline without a valid sidecar.
+Use the XAB wrapper to run the Developer Mode profile across one or more
+provisioned models. It composes the existing console harness and keeps one raw
+CSV per model; it does not publish a headline without a valid sidecar. The
+default profile is `one-s-devmode` (`xbox-one-s`); `series-s-devmode` and
+`series-x-devmode` are also accepted.
 
 ```bash
 source ~/.config/xllama/xbox-env
@@ -137,26 +138,27 @@ source ~/.config/xllama/xbox-env
 Use `--dry-run` to inspect the exact commands without contacting the console.
 The output manifest records the profile, prompt and requested repetitions.
 
-### Hardware identity for new text campaigns
+### Hardware identity for new text benchmarks
 
-The text harness requires `--hardware xbox-series-s` or `--hardware xbox-series-x`
-(or `XLLAMA_BENCH_HARDWARE`). This is an explicit operator declaration, not
-hardware detection. New text rows carry `xbox-series-s-declared` or
-`xbox-series-x-declared`, followed by the existing configuration tags. The
+The text harness requires `--hardware xbox-one-s`, `--hardware xbox-series-s`
+or `--hardware xbox-series-x` (or `XLLAMA_BENCH_HARDWARE`). This is an explicit
+operator declaration, not hardware detection. New text rows carry
+`xbox-one-s-declared`, `xbox-series-s-declared` or `xbox-series-x-declared`,
+followed by the existing configuration tags. The
 package reads `bench_hardware.txt`; absent or invalid values produce
 `xbox-unknown`. The harness rejects a missing/mismatched echo. It removes the
 declaration on normal exit; after a killed harness, remove the knob before a
 manual run. This knob is disposable invocation state. New labels alone do not
 establish console validation or admit results as a device's evidence.
 
-### Xbox One S / Series S (automated)
+### Xbox (automated)
 
 ```bash
 source ~/.config/xllama/xbox-env
-./scripts/bench-xbox-gguf.sh visionpsy2-490m --hardware xbox-series-s --runs 3 --out bench/results/<date>.csv
+./scripts/bench-xbox-gguf.sh visionpsy2-490m --hardware xbox-one-s --runs 3 --out bench/results/<date>.csv
 ```
 
-`--threads N` swaps in `bench/configs/genai_config-threads-N.json`; `--ctx N`
+`--threads N` writes `bench_threads.txt` and tags the CSV row with `-tN`; `--ctx N`
 and `--n-predict N` override the engine defaults (2048 / 512) via
 `bench_ctx.txt` / `bench_npredict.txt`; 0 keeps the default. `--prompt FILE`
 and `--out FILE` select the prompt and the results CSV. `--timeout S` (or
@@ -185,11 +187,11 @@ restart, poll, fetch):
 ```bash
 source ~/.config/xllama/xbox-env
 ./scripts/bench-xbox-kv.sh visionpsy2-490m \
-  --hardware xbox-series-s --prompt bench/prompts/standard-512.txt \
+  --hardware xbox-one-s --prompt bench/prompts/standard-512.txt \
   --runs 2 --out bench/results/<date>-kv.csv
 ```
 
-The driver requires `--hardware xbox-series-s|xbox-series-x` (or
+The driver requires `--hardware xbox-one-s|xbox-series-s|xbox-series-x` (or
 `XLLAMA_BENCH_HARDWARE`). It uploads `bench_hardware.txt` and
 `bench_gpu_layers.txt`; `--gpu-layers N` requests GGUF offload (default `0`,
 CPU). Schema:
@@ -199,29 +201,29 @@ CPU). Schema:
 Note `bench-xbox-gguf.sh` deletes `bench_turns.txt` before every run, so a stale
 one cannot hijack a single-turn bench into multi-turn mode.
 
-### Xbox — paired A/B campaigns
+### Xbox — paired A/B benchmarks
 
 For a change that one LocalState knob switches on or off,
 `scripts/bench-paired-knob.sh` runs matched pairs of `bench-xbox-gguf.sh`
 invocations: arm A without the knob, arm B with it, AB for odd pairs and BA for
 even ones, one dropped warmup per arm. After each arm it checks the lines the
 app log gained during that arm against `--expect-a/-b` and `--forbid-a/-b`
-regexes, so an arm that ran the wrong code path stops the campaign. Failed arms
+regexes, so an arm that ran the wrong code path stops the benchmark. Failed arms
 go to `ledger.jsonl` and are never replaced.
 
 ```bash
 ./scripts/bench-paired-knob.sh --model visionpsy2-490m --prompt bench/prompts/long-1k.txt \
-  --pairs 20 --knob <knob-file> --value <n> --out-dir bench/results/<campaign>/<cell> \
+  --pairs 20 --knob <knob-file> --value <n> --out-dir bench/results/<run>/<cell> \
   --expect-a '...' --expect-b '...' \
-  --hardware xbox-series-s --gpu-layers 99 --ignore-eog --n-predict 128
-python3 scripts/paired-bench-summary.py bench/results/<campaign>/<cell> --gates prefill,decode,ttft,peak
+  --hardware xbox-one-s --gpu-layers 99 --ignore-eog --n-predict 128
+python3 scripts/paired-bench-summary.py bench/results/<run>/<cell> --gates prefill,decode,ttft,peak
 ```
 
 The summary gives each gate's median paired ratio (or memory delta) with a
 paired percentile bootstrap 95 % interval and the preregistered margins. A gate
 whose interval crosses its margin is inconclusive. For a verdict, the ledger
 must identify all complete pairs in alternating order, with the expected number
-of measured CSV rows per arm, the campaign model, hardware tag and fixed run
+of measured CSV rows per arm, the paired-run model, hardware tag and fixed run
 settings. An estimate with no preregistered margin uses
 `paired-bench-summary.py --report <gates>`: the same medians and intervals,
 without a verdict. Freeze the manifest before the first cell runs.
@@ -266,7 +268,7 @@ llama-server -m <model>.gguf --port 8080 --jinja &
 # console (LAN API on, console free)
 source ~/.config/xllama/xbox-env
 ./scripts/eval-standard-generative.py --base-url "http://${XBOX_IP}:11434" --model visionpsy2-490m \
-  --hardware xbox-series-s --endpoint-label "xllama <version>" \
+  --hardware xbox-one-s --endpoint-label "xllama <version>" \
   --out bench/results/<date>-std-gen.jsonl
 ```
 
@@ -277,7 +279,7 @@ writes summary rows marked `"partial": true`; it is a smoke test, not a result.
 
 #### Publishing standard results
 
-A campaign directory under `results/` holds the JSONL files of both lanes.
+A benchmark directory under `results/` holds the JSONL files of both lanes.
 `benchmark-summary.json` names them under `standard` (with each model's label,
 GGUF filename and SHA256), and `generate-benchmark-summary.py` renders the
 informational section of `docs/benchmarks.md` from them. The generator fails on
@@ -346,5 +348,10 @@ a row exists where the _provenance_ needs explaining (an A/B whose two halves
 are only comparable under a stated condition, a measurement whose units are easy
 to misread, a negative result). Everything else is reachable through
 `benchmark-summary.json`, which declares which run backs which published row.
-The legacy-model campaign CSVs that used to fill this directory were purged with
+The legacy-model benchmark CSVs that used to fill this directory were purged with
 their models; the product-model receipts (`vpsy2-*`) are the current evidence.
+`vpsy2-selftest-s11.csv` is the D3D12 kernel selftest receipt; replay it with
+`python3 scripts/verify-d3d12-selftest.py bench/results/vpsy2-selftest-s11.csv --device one-s --allow-rope`
+(its `host` column keeps the older `xbox-series-s` label). Other
+`vpsy2-selftest-*` files are dated intermediate runs and are not current
+claims.

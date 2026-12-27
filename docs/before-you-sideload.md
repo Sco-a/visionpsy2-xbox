@@ -1,17 +1,16 @@
 # Read before sideloading
 
-Pithos (the VisionPsy2 product frontend, repository
-[`Sco-a/visionpsy2-xbox`](https://github.com/Sco-a/visionpsy2-xbox)) runs only
-on an Xbox console in **Developer Mode**. These notes are the full list that
-used to live on the README. The README keeps a short checklist and links here.
+Pithos.Xbox (VisionPsy2 on Xbox, repository
+[`Sco-a/visionpsy2-xbox`](https://github.com/Sco-a/visionpsy2-xbox)) runs on an
+Xbox One console in **Developer Mode**. The README keeps a short checklist and
+links here for the full notes.
 
-- **Developer Mode only.** Pithos runs only on an Xbox console in Developer
-  Mode, Microsoft's program for developing and testing apps. To activate it,
-  you need your own Partner Center developer account, and you must accept
-  Microsoft's
+- **Developer Mode only.** Pithos.Xbox runs only on an Xbox console in
+  Developer Mode, Microsoft's program for developing and testing apps. To
+  activate it, you need your own Partner Center developer account, and you must
+  accept Microsoft's
   [Xbox Developer Mode Activation terms](https://learn.microsoft.com/en-us/legal/windows/agreements/xbox-one-developer-mode-activation)
-  yourself. This is a developer and research project, not a consumer
-  product.
+  yourself. This is a developer-focused project, not a consumer product.
 - **Retail games and apps don't run in Developer Mode.** You need to switch
   back to Retail Mode to play. Microsoft notes that required updates may cause
   "diminished or lost functionality" on a Developer Mode console, and a
@@ -26,16 +25,16 @@ used to live on the README. The README keeps a short checklist and links here.
   check what you downloaded. This repository does not publish app packages to
   GitHub Releases. The package is signed with a test certificate
   (`xllama-test.cer`); trust it only if you downloaded it from here.
-- **The LAN API is off by default and has no authentication.** When it is on,
-  any device on your network, and any web page open in a browser on it, can
-  send it requests. Enable it only on a network you trust.
-- **Models are third-party.** Models are downloaded separately (from Hugging
-  Face, or the `models-v1` GitHub release some catalogue rows pin) and each one
-  is under its
-  own licence, not under this project's MIT licence. Some licences are
-  non-commercial or carry attribution requirements. Check each model's
-  licence on its upstream model card (LFM models also download their LICENSE
-  file alongside the weights) before using it.
+- **The LAN API is off by default.** Without `LocalState\api-key.txt` it has no
+  authentication and runs without TLS; any device on your network can send it
+  requests. Enable it only on a network you trust, or set
+  `LocalState\api-key.txt` to require `Authorization: Bearer <key>` on the API
+  routes.
+- **Models are third-party.** Models are downloaded separately from Hugging
+  Face and each one is under its own licence, not under this project's MIT
+  licence. The catalogue's product model (VisionPsy2-490M) is Apache-2.0; a
+  model you add by catalogue override carries its own licence. Check each
+  model's licence on its upstream model card before using it.
 - The app is provided "AS IS", without warranty, under the MIT licence.
 
 Sideload steps: [install-release.md](install-release.md). Product intent and

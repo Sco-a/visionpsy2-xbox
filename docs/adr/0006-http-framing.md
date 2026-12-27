@@ -2,7 +2,7 @@
 
 Status: Accepted (2026-10-14)
 
-Accepted by the owner's delegation. Promotes audit Proposal B for finding F02.
+Accepted after the review of the framing findings.
 
 ## Context
 
@@ -38,7 +38,7 @@ tested); the UWP transport only moves bytes and enforces deadlines.
 
 Malformed clients that used to get 200 now get 4xx. The limits are part of the
 LAN contract in [api-endpoint.md](../api-endpoint.md).
-`validate-api.sh framing` reproduces the audit cases on the console and checks
+`validate-api.sh framing` reproduces the framing cases on the console and checks
 that a refused POST leaves no sample. On a build without this ADR the gate
 itself appends probe samples.
 

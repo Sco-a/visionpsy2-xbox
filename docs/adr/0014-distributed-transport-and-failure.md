@@ -2,6 +2,9 @@
 
 Status: Proposed for maintainer review.
 
+> **Historical research proposal.** Not implemented and not part of the current
+> roadmap; kept as a decision record of the distributed-inference investigation.
+
 ## Context
 
 The existing opt-in HTTP service assumes a trusted LAN. Pinned GGML RPC has process-fatal peer error paths and no authenticated encrypted peer transport. Model buffers, prompts, KV, routing and intermediate tensors carry sensitive data. AppContainer capabilities determine network access, not peer identity. [Repository security policy](../../SECURITY.md).

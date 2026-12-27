@@ -246,7 +246,7 @@ TEST_CASE("chat format selection") {
 }
 
 TEST_CASE("minicpm5 needs both renderer halves, and nothing else gets them") {
-    // Phase 16 H16.1d. Measured on the vendor GGUF: without <s> the model closes
+    // Measured on the vendor GGUF: without <s> the model closes
     // the turn immediately; with <s> alone it opens <think>; with both it answers
     // cleanly. So both halves are load-bearing and neither is cosmetic.
     const ChatFormat m = chat_format_for("minicpm5-1b-Q4_K_M.gguf");

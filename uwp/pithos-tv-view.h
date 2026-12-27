@@ -1,7 +1,7 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// Pithos-style TV shell, rebuilt from the r61/r66 description in native
+// Pithos-style TV shell, rebuilt from the Pithos design in native
 // C++/WinRT XAML. No markup compiler, no WebView2, no new NuGet package.
 // Additive: instantiated only when LocalState\pithos-tv.flag opts in.
 //

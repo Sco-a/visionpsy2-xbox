@@ -1,10 +1,9 @@
 # Routing Policy Helpers
 
-The per-turn execution-provider routing policy was removed with the DML lane.
-This fork ships llama.cpp on D3D12 only. `xllama/routing_policy.h` now owns the
-prompt-budget constants, context-size resolution, catalogue role checks and the
-chars-per-token estimate shared by the UI prompt plan and the KV-reuse overflow
-guess.
+This fork ships llama.cpp on D3D12 only and has no per-turn execution-provider
+routing policy. `xllama/routing_policy.h` owns the prompt-budget constants,
+context-size resolution, catalogue role checks and the chars-per-token estimate
+shared by the UI prompt plan and the KV-reuse overflow guess.
 
 ## Prompt budget and context size
 

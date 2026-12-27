@@ -1,14 +1,14 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// GGUF GPU decode — probe D1 (docs/gguf-gpu-decode.md). Measures the three
-// unknowns that decide the D2 architecture before any backend exists:
+// GGUF GPU decode probe. Measures the three unknowns that decide the backend
+// architecture:
 //   rt    CPU<->GPU round trip per scheduler split (upload X, dispatch,
 //         fence, readback Y)
 //   step  one simulated decode token of a real model shape: every split's
 //         matmuls on the GPU, CPU sync per split (and a no-sync lower bound)
 //   heap  GEMV bandwidth with weights in DEFAULT vs CPU-visible heaps (UMA)
-// plus the in-XAML run (D1d). Matmuls use the H6.3 `rows` Q4_K kernel.
+// plus the in-XAML run. Matmuls use the `rows` Q4_K kernel.
 //
 // Pure helpers (shape tables, split list, bytes, cost model, CSV, gates,
 // ladder) are host-testable on Linux. measure_gpustep() runs D3D12 on
@@ -22,18 +22,17 @@
 
 namespace xllama {
 
-// --- Predeclared D1 gates (SSOT docs/gguf-gpu-decode.md §Gates) ---
+// --- Predeclared D1 gates ---
 
 // D1a: median round trip, best wait mode.
 inline constexpr double kGpustepRtGateUs = 100.0;
 // D1b: simulated qwen25-coder-3b token with a CPU sync per split. 40 ms of
 // matmul+sync plus <= 11 ms of CPU-side ops is 51 ms = 1.4x the CPU t6
-// decode of 14.0 tok/s (bench/results/phase14-console.csv).
+// decode of 14.0 tok/s.
 inline constexpr double kGpustepStepGateMs = 40.0;
-// D1c: a CPU-visible heap must keep this fraction of DEFAULT-heap GEMV BW.
+// A CPU-visible heap must keep this fraction of DEFAULT-heap GEMV BW.
 inline constexpr double kGpustepHostHeapMinRatio = 0.9;
-// Cost-model bandwidth: H6.3 `rows` console median, packed GB/s
-// (bench/results/phase15-gpugemv-h63.csv).
+// Cost-model bandwidth: `rows` console median, packed GB/s.
 inline constexpr double kGpustepRowsBwGbs = 143.06;
 
 // --- Model shapes ---

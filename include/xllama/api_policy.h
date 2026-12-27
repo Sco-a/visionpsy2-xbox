@@ -12,7 +12,7 @@
 namespace xllama {
 
 // ---------------------------------------------------------------------------
-// Optional Bearer auth for the LAN API (r60/r65, C1).
+// Optional Bearer auth for the LAN API.
 //
 // The key lives ONLY in LocalState\api-key.txt: never in argv (the console
 // echoes arguments into its log), never in a response, never in a log line.

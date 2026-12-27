@@ -6,7 +6,7 @@ The current Developer Mode package is **1.12.1.x** (manifest version; release
 notes for 1.12 are still pending). Its package uses the
 `Pithos.Xbox` identity. It targets the Xbox One S; upstream Series S/X
 results are historical context in the
-[positioning guide](docs/positioning.md#series-x).
+[positioning guide](docs/positioning.md#historical-upstream-hardware).
 See the [last release notes](docs/releases/v1.11.0.md) (1.12 notes pending),
 [installation guide](docs/install-release.md), and [changelog](CHANGELOG.md)
 for released and unreleased changes.
@@ -23,8 +23,9 @@ Xbox One S, llama.cpp on D3D12 only. The ONNX Runtime/DirectML lane, the
 training pillar and the image/diffusion surface are gone; the priorities below
 are this repository's, not the upstream project's.
 
-1. **Performance toward the console targets.** The measured One S state is in
-   [docs/benchmarks.md](docs/benchmarks.md) and the raw receipts in
+1. **Performance toward the console targets.** Published benchmark rows live in
+   [docs/benchmarks.md](docs/benchmarks.md) (empty until the product model has a
+   selected console row) and the raw receipts in
    [`bench/results/`](bench/results/). The D3D12 kernels default to the
    validated row-major GEMM, aligned Q6_K repack, split GDN v4 and default-on
    vision fusions. Remaining levers are model-level (weight reduction,
@@ -33,7 +34,7 @@ are this repository's, not the upstream project's.
    failure.
 2. **Release notes for 1.12.** The Developer Mode line is 1.12.1.x but has no
    curated release notes yet. Write them from the [changelog](CHANGELOG.md)
-   before the next sideload wave; see
+   before the next release; see
    [docs/install-release.md](docs/install-release.md).
 3. **Catalogue hygiene.** Keep [`models.tsv`](models.tsv) in sync with
    `uwp/models/manifest.json` (`tools/gen-models-tsv.py`), every row pinned by

@@ -114,7 +114,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 #if DIM == 128
     float acc4 = 0.0f, acc5 = 0.0f, acc6 = 0.0f, acc7 = 0.0f;
 #endif
-    // PV output remap (PerfGPU2 H3): acc_j owns output o_j = tid +
+    // PV output remap: acc_j owns output o_j = tid +
     // j*NUM_THREADS over the QT*DIM tile outputs, i.e. (row, dim) =
     // (o_j / DIM, o_j % DIM). NUM_THREADS is a multiple of DIM (256 over
     // 64/128), so row_j = orow0 + j*(NUM_THREADS/DIM) exactly.

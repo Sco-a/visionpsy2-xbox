@@ -1,4 +1,4 @@
-// C8: strided F32 copies that used to split the ggml graph: GGML_OP_CPY (state
+// Strided F32 copies that used to split the ggml graph: GGML_OP_CPY (state
 // snapshots) and GGML_OP_CONCAT(dim 0) (shortconv state + bx). One thread copies
 // one F32; ne[2]/ne[3] == 1 on the One S LFM2.5 path. All loads are clamped to
 // valid addresses: fxc flattens branches and executes loads in untaken ones.

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# probe-mic.sh — deploy mic.flag, fetch mic-result.json (Phase 16 WS-F, H16.6).
+# probe-mic.sh — deploy mic.flag, fetch mic-result.json.
 #
 # Answers one question: can an AppContainer app on GameOS actually capture
 # audio? Speak or make noise near the console while this runs — a silent room
 # and a muted sandbox produce the same RMS, and only one of them is a verdict.
 #
-# Prerequisites: CI MSVC package installed on Series S (crossbuild may not launch).
+# Prerequisites: CI MSVC package installed on the target console (crossbuild may not launch).
 # Usage:
 #   source ~/.config/xllama/xbox-env
 #   ./scripts/probe-mic.sh [--out bench/results/phase16-mic.json]
@@ -84,7 +84,7 @@ done
 	# threw. So a missing marker means the process died before finishing, which
 	# per docs/uwp-constraints.md §10c is what an uncaught throw looks like from
 	# here — NOT "the answer was no". Say so, because the difference decides
-	# whether WS-F closes.
+	# whether the probe closes as a failure.
 	echo "timeout waiting for mic-result.json.done" >&2
 	echo "  The probe writes its marker even on failure, so this is a dead" >&2
 	echo "  process, not a FAIL verdict. Check the tail below for the last" >&2
@@ -111,16 +111,16 @@ node = d.get("input_node_status")
 rms = float(d.get("rms", -1))
 err = d.get("error") or ""
 
-print("--- WS-F gate (H16.6: mic present AND 3 s capture with RMS > 1e-3) ---")
+print("--- microphone probe gate (mic present AND 3 s capture with RMS > 1e-3) ---")
 if err:
     verdict = f"INCONCLUSIVE — the probe threw: {err}"
 elif not d.get("audiograph_type_present"):
     verdict = "FAIL — AudioGraph type absent; the API is not on this GameOS"
 elif node == "AccessDenied":
-    verdict = "FAIL — AppContainer refuses capture. Close WS-F; record in uwp-constraints.md"
+    verdict = "FAIL — AppContainer refuses capture. Record in uwp-constraints.md"
 elif "DeviceNotAvailable" in (graph, node):
     verdict = ("NOT A VERDICT — no capture device attached. Plug in a headset "
-               "and rerun; do NOT close WS-F on this")
+               "and rerun; this is not a sandbox verdict")
 elif node != "Success":
     verdict = f"INCONCLUSIVE — input node status {node!r}"
 elif rms > 1e-3:

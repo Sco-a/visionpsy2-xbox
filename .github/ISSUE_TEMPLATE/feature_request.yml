@@ -6,7 +6,7 @@ body:
     id: problem
     attributes:
       label: Problem / motivation
-      description: What are you trying to do that xllama doesn't support yet?
+      description: What are you trying to do that Pithos.Xbox doesn't support yet?
     validations:
       required: true
   - type: textarea
@@ -18,5 +18,5 @@ body:
     attributes:
       label: Console constraints considered
       description: >-
-        For new models: on-disk size, RAM footprint, backend (ORT GenAI vs GGUF),
-        and the ~2 GB Dev Mode per-file limit. See docs/model-selection.md.
+        For new models: on-disk size, RAM footprint and the UWP/Dev Mode limits.
+        See docs/model-selection.md.

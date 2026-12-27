@@ -60,11 +60,14 @@ curl -sS --basic "${CURL_AUTH[@]}" \
 
 ## REST API: Transferring model files
 
-The standard flow needs no upload: the app downloads catalogue models on first use (`uwp/models/manifest.json` → `models-v1` GitHub Release). Use this only for provisioning models that have no download URL, or for development swaps.
+The standard flow needs no upload: the app downloads catalogue models on first
+use from the catalogue entry's Hugging Face source (`models.tsv` /
+`uwp/models/manifest.json`). Use this only for provisioning models that have
+no download URL, or for development swaps.
 
-Catalogue models use a directory under `LocalState\models\<name>`. ORT GenAI
-entries contain `genai_config.json`, ONNX weights and tokenizer files; GGUF
-entries contain the selected `.gguf` file. Upload the complete directory:
+Catalogue models use a directory under `LocalState\models\<name>`. GGUF
+entries contain the selected `.gguf` file (and, for vision models, the
+projector under `mmproj\`). Upload the complete directory:
 
 ```bash
 source ~/.config/xllama/xbox-env
@@ -77,7 +80,7 @@ PFN=$(./scripts/deploy.sh pfn)
 Or upload individual files:
 
 ```bash
-./scripts/deploy.sh upload-file ./genai_config.json "$PFN" 'models\my-model-name'
+./scripts/deploy.sh upload-file ./model.gguf "$PFN" 'models\my-model-name'
 ```
 
 ### File-write status contract
@@ -95,10 +98,9 @@ Directory uploads count and report each failed file, then return nonzero;
 verify material model swaps with a post-upload listing or byte/hash readback.
 This contract covers file writes, not package installation or folder creation.
 
-**Important**: ORT receives the directory containing `genai_config.json`; the
-llama.cpp backend resolves the GGUF inside its catalogue directory. Select
-models by catalogue id through the UI/settings rather than relying on a
-hardcoded filename.
+**Important**: the llama.cpp backend resolves the GGUF inside its catalogue
+directory. Select models by catalogue id through the UI/settings rather than
+relying on a hardcoded filename.
 
 ## REST API: Installing the test certificate
 
@@ -151,50 +153,20 @@ curl -sS --basic "${CURL_AUTH[@]}" \
 1920×1080 PNG of the current console output. A plain GET, so no CSRF token.
 
 **Measured, 2026-07-30** (`scripts/bench-screenshot-rate.sh`, 30 back-to-back
-requests after one warm-up):
-
-| condition       | latency min / p50 / p90 | sustained   |
-| --------------- | ----------------------- | ----------- |
-| console idle    | 0.029 / 0.037 / 0.226 s | **11.5 Hz** |
-| during a decode | 0.027 / 0.032 / 0.160 s | **13.7 Hz** |
-
-The endpoint is an order of magnitude faster than the 1 Hz the demo pipeline
-assumed — that 1 Hz was a `sleep 1`, never a measured
-ceiling. It is also not slowed by inference: the frame under load is _smaller_
-(53 KB vs 79 KB) because a chat screen compresses better than Dev Home, and the
-capture is served by the system rather than by the app's threads.
-
-**What capture costs the app**, which is the direction that matters for a demo
-that displays tok/s. LAN API, `lfm25-350m`, 250 tokens, temperature 0, three
-runs each:
-
-|                     | decode                      | median |
-| ------------------- | --------------------------- | ------ |
-| no capture          | 93.70 / 93.66 / 93.75 tok/s | 93.70  |
-| capture at ~13.5 Hz | 91.28 / 91.98 / 92.53 tok/s | 91.98  |
-
-**−1.8%**, with non-overlapping ranges, so it is a real effect and not noise. A
-capture at ~10 Hz is therefore affordable: the numbers a demo shows are within
-2% of the numbers without a camera on them.
-
-This is the only way to see the app's UI from the host, and it is the answer
-whenever a failure leaves no textual trace. During the DirectML metacommands
-work the app died at launch with no log, no crash dump and no WER report; a
-screenshot showed a "Sign in to start this app (0x8004090a)" dialog waiting for
-a button press. Nothing else on this list would
-have found that.
+requests after one warm-up): the endpoint sustained about 11.5 Hz while idle
+and 13.7 Hz during decode, with lower latency than a 1 Hz polling loop. It is
+served by the system rather than by the app's threads, so it is the practical
+way to inspect the app's UI from the host whenever a failure leaves no textual
+trace (for example, a system dialog behind an app that died at launch).
 
 Consumers in the repo:
 
-- `scripts/capture-store-screenshots.sh` takes one frame per named UI state for
-  release screenshots, synchronised with the app through the `mark` autopilot op
-  rather than by sleeping;
-- `scripts/validate-console.sh` keeps the last two frames of every gate run and
-  writes them out only when the gate fails (`XLLAMA_GATE_SHOTS=0` disables it,
-  `XLLAMA_GATE_SHOTS_DIR` moves the output);
-- `scripts/bench-screenshot-rate.sh` measures what the endpoint actually
-  sustains. The demo pipeline's "1 Hz" is a `sleep 1`, not a measured ceiling,
-  and a video rebuilt from stills is only as smooth as this number.
+- Store screenshots are captured through Device Portal manually; the retired
+  capture-store-screenshots helper is no longer shipped.
+- `scripts/validate-console.sh` keeps the last two frames of every gate run
+  and writes them out only when the gate fails (`XLLAMA_GATE_SHOTS=0`
+  disables it, `XLLAMA_GATE_SHOTS_DIR` moves the output).
+- `scripts/bench-screenshot-rate.sh` measures what the endpoint sustains.
 
 ### `PUT /ext/user` — sign a user in
 

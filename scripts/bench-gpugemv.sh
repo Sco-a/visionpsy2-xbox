@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# bench-gpugemv.sh — deploy gpugemv.flag, fetch gpugemv-result.csv (Phase 15 H6.3 #228).
+# bench-gpugemv.sh — deploy gpugemv.flag, fetch gpugemv-result.csv (#228).
 #
-# Prerequisites: CI MSVC package installed on Series S (crossbuild may not launch).
+# Prerequisites: CI MSVC package installed on the target console (crossbuild may not launch).
 # Usage:
 #   source ~/.config/xllama/xbox-env
 #   ./scripts/bench-gpugemv.sh [--out bench/results/phase15-gpugemv-h63.csv]
@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
-# H6.1 / H6.2 evidence is immutable. Refuse those paths unless --force.
+# Recorded evidence is immutable. Refuse those paths unless --force.
 realpath_py() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
 out_abs="$(realpath_py "$OUT")"
 for old in phase15-gpugemv.csv phase15-gpugemv-h62.csv; do

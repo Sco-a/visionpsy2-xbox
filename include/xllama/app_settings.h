@@ -17,7 +17,7 @@
 // model's value, then the global default (model_sampling.h, the "user" layer).
 // Files before schema 2 wrote all four values whether chosen or not; a value
 // equal to the old global default reads back unset, so it inherits.
-// Schema 3 adds the "context" object (C4): n_ctx / n_batch / n_ubatch. 0 =
+// Schema 3 adds the "context" object: n_ctx / n_batch / n_ubatch. 0 =
 // auto; the old flat keys are still read as a fallback.
 #pragma once
 
@@ -45,7 +45,7 @@ inline constexpr int kTopKMin = 1;
 inline constexpr int kTopKMax = 200;
 inline constexpr int kNPredictMin = 16;
 inline constexpr int kNPredictMax = 2048;
-// C4: context/batch are choices, not ranges. 0 means "auto" (the backend picks
+// Context/batch are choices, not ranges. 0 means "auto" (the backend picks
 // from the flash-attention state); anything else must be one of these values.
 inline constexpr int kNCtxMin = 2048;
 inline constexpr int kNCtxMax = 16384;
@@ -53,7 +53,7 @@ inline constexpr int kNBatchMin = 64;
 inline constexpr int kNBatchMax = 512;
 inline constexpr int kNUbatchMin = 64;
 inline constexpr int kNUbatchMax = 512;
-// The exact C4 allowlists (session_spec.h resolves against these, the parser
+// The exact allowlists (session_spec.h resolves against these, the parser
 // rejects anything else). Kept here so the dialog, the parser and the session
 // cannot drift apart.
 inline constexpr int kCtxChoices[] = {2048, 4096, 8192, 16384};
@@ -73,9 +73,9 @@ struct AppSettings {
     bool debug_dashboard = false;
     SamplingOverrides sampling; // the user's own values; unset = the model's
     int n_predict = kDefaultNPredict;
-    // C4: stored under settings.json "context"; 0 = auto (backend decides from
+    // Stored under settings.json "context"; 0 = auto (backend decides from
     // the flash-attention state). Non-zero values are validated against the
-    // C4 catalogues in session_spec.h before a session is opened.
+    // catalogues in session_spec.h before a session is opened.
     int n_ctx = 0;
     int n_batch = 0;
     int n_ubatch = 0;
@@ -93,6 +93,15 @@ struct AppSettingsLoad {
 };
 
 AppSettingsLoad parse_app_settings(std::string_view json);
+
+// FNV-1a 64-bit hash of a system prompt. The settings parser compares it
+// with the retired built-in default hash so the retired text is not kept in
+// the tree.
+std::uint64_t system_prompt_text_hash(std::string_view text);
+
+// Clear |prompt| when its hash equals |retired_hash|. Exposed so the
+// retirement rule is host-testable with a synthetic prompt.
+void drop_retired_system_prompt(std::string& prompt, std::uint64_t retired_hash);
 
 // Pretty-printed JSON object with a trailing newline. Floats are written with
 // the shortest text that reads back as the same float.

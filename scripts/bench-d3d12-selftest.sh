@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# bench-d3d12-selftest.sh — d3d12 ggml backend selftest on the console
-# (docs/gguf-gpu-decode.md). Uploads d3d12be.flag, waits for d3d12be-result.csv,
+# bench-d3d12-selftest.sh — d3d12 ggml backend selftest on the console.
+# Uploads d3d12be.flag, waits for d3d12be-result.csv,
 # and checks the selftest gate: every Q4_0 / Q4_K / Q6_K / Q5_K / IQ4_XS /
 # IQ3_XXS case within the
 # device's tolerance (kD3d12SelftestRelTol) of the CPU backend's q8 vec_dot —
@@ -17,7 +17,7 @@
 # flash_attn) and uploads d3d12-flash-attn.txt before starting the app, which
 # the d128 FA PSO needs at backend init; remove that knob afterwards.
 #
-# Prerequisites: CI MSVC package (unified or llamacpp) installed on Series S.
+# Prerequisites: CI MSVC package installed on the target console.
 # Usage:
 #   source ~/.config/xllama/xbox-env
 #   ./scripts/bench-d3d12-selftest.sh [--out PATH] [--force] [--require-bias-add] [--require-rope] [--allow-rope] [--require-prefill] [--allow-unavailable-mmv] [--device one-s]

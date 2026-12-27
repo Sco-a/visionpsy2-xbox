@@ -48,7 +48,7 @@ for f in "${files[@]}"; do
 		/imsvc "$XWIN/crt/include" /imsvc "$XWIN/sdk/include/ucrt" \
 		/imsvc "$XWIN/sdk/include/um" /imsvc "$XWIN/sdk/include/shared" \
 		/imsvc "$XWIN/sdk/include/winrt" \
-		/DXLLAMA_BUILD_PROBES /DXLLAMA_USE_LLAMA=1 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS \
+		/DXLLAMA_BUILD_PROBES /DXLLAMA_USE_LLAMA=1 /DXLLAMA_USE_MTMD=1 /DXLLAMA_UWP=1 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS \
 		/I "$ROOT/include" /I "$ROOT/src/bridge" /I "$ROOT/shaders/generated" \
 		/I "$LLAMA/include" /I "$LLAMA/ggml/include" /I "$LLAMA/ggml/src" \
 		/I "$LLAMA/common" /I "$LLAMA/vendor" \

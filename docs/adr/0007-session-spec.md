@@ -2,7 +2,7 @@
 
 Status: Accepted (2026-10-14)
 
-Accepted by the owner's delegation. Promotes audit Proposal A for finding F03.
+Accepted after the review of the session-spec findings.
 
 ## Context
 
@@ -10,9 +10,9 @@ The GUI (`MainPageController::EnsureSession`), LAN chat, embeddings and pull eac
 turned a catalogue entry into `SessionParams` themselves. Only the GUI resolved
 the catalogue `lora`. The hub reused the resident session by model id (plus GPU
 layers), and the GUI short-circuited on the id alone. So the first surface to
-load a model decided whether its adapter was applied. On the audit's Series S
-fixture the same request returned the LoRA marker after a GUI-first load and a
-generic answer after an API-first one.
+load a model decided whether its adapter was applied. On the Series S fixture
+the same request returned the LoRA marker after a GUI-first load and a generic
+answer after an API-first one.
 
 ## Decision
 

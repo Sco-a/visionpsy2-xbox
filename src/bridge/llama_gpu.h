@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // The one place that turns an n_gpu_layers request into llama.cpp params for
-// the d3d12 backend (docs/gguf-gpu-decode.md, D2b). Used by run_inference_llama
+// the d3d12 backend. Used by run_inference_llama
 // (CLI, headless bench) and the persistent LlamaSession (GUI, LAN API).
 #pragma once
 

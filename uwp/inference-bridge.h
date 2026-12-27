@@ -31,22 +31,22 @@ void run_membw();
 // Pins the sandboxed file-read rate any weight-streaming scheme would divide by.
 void run_diskbw();
 
-// Phase 15 W3 (#211): own D3D12 compute STREAM read (~1 GB VRAM) + checksum.
+// GPU STREAM read (~1 GB VRAM) + checksum (#211), on the D3D12 compute path.
 // Triggered by LocalFolder\gpubw.flag; writes gpubw-result.csv (+ .done).
-// Kill criterion 100 GB/s is documented in docs/phase15-re-opt.md — not invented here.
+// Kill criterion 100 GB/s is predeclared.
 void run_gpubw();
 
-// Phase 15 H6.2 (#228): Q4_K GEMV density probe (wave32 + naive A/B).
+// Q4_K GEMV density probe (#228, wave32 + naive A/B).
 // Triggered by LocalFolder\gpugemv.flag; writes gpugemv-result.csv (+ .done even
 // on partial PSO failure). Soft G2 40 GB/s packed, K1=8; not a product backend.
 void run_gpugemv();
 
-// GGUF GPU decode probe D1 (docs/gguf-gpu-decode.md). inproc=false: headless
+// GGUF GPU decode probe. inproc=false: headless
 // gpustep.flag → gpustep-result.csv. inproc=true: gpustep-inproc.flag, run after
 // the XAML window is up → gpustep-inproc-result.csv. Both write a .done marker.
 void run_gpustep(bool inproc);
 
-// d3d12 ggml backend selftest (docs/gguf-gpu-decode.md, D2a). Triggered by
+// d3d12 ggml backend selftest. Triggered by
 // LocalFolder\d3d12be.flag; writes d3d12be-result.csv (+ .done). Every Q4_0 /
 // Q4_K / Q6_K shape against ggml's dequantizers. llama builds only.
 void run_d3d12_selftest();
@@ -79,19 +79,19 @@ int kv_q8_knob();
 // are read into the heap and not mapped (see include/xllama/ramceil.h).
 void run_ramceil();
 
-// Phase 16 WS-F (card H16.6): can an AppContainer app on GameOS capture audio?
+// Can an AppContainer app on GameOS capture audio?
 // Triggered by LocalFolder\mic.flag; writes mic-result.json (+ .done) holding
 // the WinRT status enums BY NAME, not a boolean — AccessDenied (sandbox says
 // no) and DeviceNotAvailable (no headset plugged in) are different answers, and
-// only the first is a verdict on WS-F. See docs/uwp-constraints.md.
+// only the first is a verdict on audio capture. See docs/uwp-constraints.md.
 void run_mic_probe();
 
-// Logit-parity dump: greedy 1-token forward pass on the ORT backend, writing the
+// Logit-parity dump: greedy 1-token forward pass, writing the
 // last prefill-token logits to LocalState\logits.bin (+ .json sidecar, + a
 // logits.done marker). Triggered by LocalFolder\logits.flag. Reads the raw prompt
 // from prompt.txt and the model from model.txt (same config files as bench).
-// scripts/validate-logit-parity.sh pulls the dump and diffs it against the
-// llama.cpp golden via scripts/compare-logits.py.
+// scripts/validate-logit-parity.sh pulls the dump and diffs it via
+// scripts/compare-logits.py.
 void run_logits();
 
 } // namespace xllama::bridge

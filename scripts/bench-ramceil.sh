@@ -9,11 +9,10 @@
 # and enabling it measured zero benefit (uwp-constraints.md §1) — so a model's
 # admissibility is decided by how much heap this process can commit. That number
 # has never been measured. What the repo has is `avail_phys` 5.0 GB, one
-# incidental log line from a load probe, and a 3.5 GB peak gate that is an H4
+# incidental log line from a load probe, and a 3.5 GB peak gate that is an
 # acceptance policy. Treating either as "the ceiling" is the estimate-promoted-
-# to-decision mistake architecture.md warns about, and here it decides whether a
-# MoE like LFM2.5-8B-A1B is admissible at IQ3 (3.57 GB) or only at Q2 (2.93 GB),
-# where the E2B IQ2 precedent says quality dies.
+# to-decision mistake architecture.md warns about, and here the ceiling decides
+# whether a larger quantized model fits under the available heap.
 #
 # No model is loaded and nothing is installed: the probe commits heap in 128 MB
 # steps, faults every page in, and records the platform counters after each one.
@@ -153,17 +152,3 @@ printf 'steps recorded: %s\nmax committed:  %s MB\navail at stop:  %s MB\n' \
 mkdir -p "$(dirname "$OUT")"
 cp "$csv" "$OUT"
 echo "wrote ${OUT}"
-
-# The numbers this decides, spelled out so the run reports its own consequence.
-printf '\nAdmissibility against this ceiling (weights + ~12%% measured load overhead):\n'
-awk -v ceil="$max" 'BEGIN {
-  split("LFM2.5-8B-A1B UD-Q4_K_M 5322;LFM2.5-8B-A1B UD-IQ4_XS 4265;" \
-        "LFM2.5-8B-A1B UD-Q3_K_M 3940;LFM2.5-8B-A1B UD-IQ3_S 3571;" \
-        "LFM2.5-8B-A1B UD-Q2_K_XL 2926;granite-3.1-3b-a800m Q4_K_M 2017", rows, ";")
-  for (i = 1; i in rows; i++) {
-    n = split(rows[i], f, " ")
-    mb = f[n] * 1.12
-    printf "  %-28s %-12s %6.0f MB peak  %s\n", f[1], f[2], mb,
-           (mb <= ceil ? "fits" : "over")
-  }
-}'

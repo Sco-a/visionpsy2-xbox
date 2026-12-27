@@ -68,28 +68,20 @@ inline bool dir_satisfies_expected_files(const std::vector<std::wstring>& presen
 }
 
 // Catalogue-pinned inventories are complete once every expected file is
-// present. Uncatalogued inventories (and legacy ORT layouts) additionally
-// verify the ORT config and graph that will be copied. The drive may have
-// changed since discovery.
+// present. Uncatalogued inventories still need one GGUF file. The drive may
+// have changed since discovery.
 inline std::wstring missing_usb_model_file(const std::vector<std::wstring>& present,
                                            const std::vector<std::wstring>& expected) {
     const auto missing = missing_expected_file(present, expected);
     if (!missing.empty())
         return missing;
-    // GGUF inventories need no ORT config/graph beside the weights.
+    // This fork ships llama.cpp/GGUF models only.
     for (const auto& file : expected) {
         const auto name = normalize_model_path(file);
         if (name.size() > 5 && name.compare(name.size() - 5, 5, L".gguf") == 0)
             return {};
     }
-    if (!missing_expected_file(present, {L"genai_config.json"}).empty())
-        return L"genai_config.json";
-    for (const auto& file : present) {
-        const auto name = normalize_model_path(file);
-        if (name.size() > 5 && name.compare(name.size() - 5, 5, L".onnx") == 0)
-            return {};
-    }
-    return L"an ONNX graph (*.onnx)";
+    return L"a GGUF model (*.gguf)";
 }
 
 inline constexpr char kUsbImportPending[] = ".usb-import-pending";
@@ -100,10 +92,9 @@ inline bool usb_import_pending(const std::filesystem::path& dir) {
 }
 
 // True iff a model directory's file listing makes it SERVABLE by Session:
-// a base GGUF (any *.gguf),
-// or an ORT GenAI layout (genai_config.json / model.onnx). `files` are
-// directory-relative names; comparison is case-insensitive. Used by the LAN
-// API's /v1/models discovery — pure, host doctest-testable.
+// a base GGUF (any *.gguf). `files` are directory-relative names; comparison
+// is case-insensitive. Used by the LAN API's /v1/models discovery — pure,
+// host doctest-testable. This fork ships llama.cpp/GGUF models only.
 inline bool model_dir_files_ready(const std::vector<std::string>& files) {
     if (std::find(files.begin(), files.end(), kUsbImportPending) != files.end())
         return false;
@@ -115,10 +106,7 @@ inline bool model_dir_files_ready(const std::vector<std::string>& files) {
     };
     for (const auto& f : files) {
         const std::string name = lower(f);
-        if (name == "genai_config.json" || name == "model.onnx")
-            return true;
-        if (name.size() > 5 && name.compare(name.size() - 5, 5, ".gguf") == 0 &&
-            name != "adapter.gguf")
+        if (name.size() > 5 && name.compare(name.size() - 5, 5, ".gguf") == 0)
             return true;
     }
     return false;

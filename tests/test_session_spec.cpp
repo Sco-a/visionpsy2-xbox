@@ -24,7 +24,7 @@ TEST_CASE("resolve_session_params: one resolver for every surface (ADR 0007)") {
     CHECK(unknown.n_threads == 0);
     CHECK(unknown.backend == xllama::Backend::Auto);
 
-    // An ORT entry: catalogue context, no llama.cpp fields.
+    // A non-GGUF entry: catalogue context, no llama.cpp fields.
     CatalogueLoad ort;
     ort.found = true;
     ort.n_ctx = 3072;
@@ -83,7 +83,7 @@ TEST_CASE("same_load: a context, GPU split or model path is a different model in
     CHECK(same_load(base, other));
     other.n_threads = 6; // a tuning knob, not the load
     CHECK(same_load(base, other));
-    // C4: the batch sizes allocate the KV/compute buffers, so they are part of
+    // The batch sizes allocate the KV/compute buffers, so they are part of
     // the load identity; reusing the resident session would ignore them.
     auto batch = base;
     batch.n_batch = 256;

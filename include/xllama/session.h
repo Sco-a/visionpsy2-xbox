@@ -33,16 +33,16 @@ struct SessionParams {
     std::string model_path;   // same semantics as InferenceParams::model_path
     int n_ctx = kDefaultNCtx; // one home, inference_params.h (#171)
     int n_threads = 0;        // 0 = auto
-    // C4 (session_spec.h): n_batch is the LOGICAL prefill batch (tokens in one
+    // Context/batch (session_spec.h): n_batch is the LOGICAL prefill batch (tokens in one
     // llama_decode); n_ubatch is the PHYSICAL chiplet (tokens in one submit).
     // With FA GPU on the safe defaults are 256 / 64 and n_ctx 8192; with FA
     // off, 0 / 0 keep the previous 2048 / 512 behaviour. Non-zero values must
-    // be in the C4 catalogues; make_context_params caps the effective chunk at
+    // be in the catalogues; make_context_params caps the effective chunk at
     // 128 with FA, 64 without, so 512 tokens never enter one submit.
     int n_batch = 0;  // llama.cpp only; 0 = default (2048)
     int n_ubatch = 0; // llama.cpp only; 0 = default (512)
     Backend backend = Backend::Auto;
-    int n_gpu_layers = 0; // llama.cpp only; 0 = CPU; > 0 = d3d12 backend (docs/gguf-gpu-decode.md)
+    int n_gpu_layers = 0; // llama.cpp only; 0 = CPU; > 0 = d3d12 backend
 
     // #171: quantize the llama.cpp KV cache to q8_0 (halves its footprint) and
     // force flash attention, which quantized V requires — the pin throws at
@@ -52,13 +52,7 @@ struct SessionParams {
     // Default off until the on-console measurement decides (#171).
     bool kv_q8 = false;
 
-    // #130: run a throwaway generate at load for DirectML models, paying the
-    // one-time per-process cost (§5e: cold→warm prefill 1.64-1.72×) inside the
-    // "loading model" phase instead of on the user's first turn. Ignored for
-    // CPU models (§5e control: 1.00×) and by the llama.cpp backend.
-    bool dml_warmup = true;
-
-    // Hybrid/recurrent GGUF sessions keep an in-memory post-prefill prefix
+    // Hybrid/recurrent GGUF sessions keep an in-memory post-prefill prefix:
     // snapshot (prefix_snapshot.h) so a later full prompt can restore that
     // prefix instead of prefilling from scratch. On a long prompt the snapshot
     // starts a few tokens before the end, so a later turn that diverges only
@@ -107,9 +101,8 @@ struct GenerateParams {
     // A tool template's own grammar (ADR 0005). Empty `gbnf` = unconstrained.
     GrammarSpec grammar;
 
-    // Continuous decoding / KV-cache reuse. Honored by BOTH backends now: the
-    // ORT path (persistent generator) and the llama.cpp path (persistent
-    // llama_context, KV cache retained across turns — turn-2 prefill 4.07×).
+    // Continuous decoding / KV-cache reuse: the llama.cpp path keeps a
+    // llama_context alive with its KV cache retained across turns.
     //   reuse_kv = false           → legacy stateless turn: a fresh generator is
     //                                created and destroyed; `prompt` is the full
     //                                context. Proven default.
@@ -154,8 +147,8 @@ struct GenerateParams {
     // the system prompt (plus BOS), which must survive any eviction. 0 = no
     // pinned head. Callers compute it once per conversation via
     // count_tokens() on the system-only render. Ignored by sessions that
-    // cannot shift (ORT, and any arch where llama_memory_can_shift is
-    // false — those keep the fail-fast path). Attention-only caches shift
+    // cannot shift (any arch where llama_memory_can_shift is false — those
+    // keep the fail-fast path). Attention-only caches shift
     // in-place; hybrid/recurrent caches rebuild from a checkpoint <= n_keep
     // (or clear) and re-prefill the surviving window so evicted history does
     // not remain in the recurrent state (#723).
@@ -238,9 +231,9 @@ struct Session {
         return 0;
     }
 
-    // C4: sizes the resident llama.cpp context actually opened (0 until it is
-    // created, and 0 on the ORT backend). Surfaces that report configuration
-    // read these instead of re-parsing settings.json.
+    // Sizes the resident llama.cpp context actually opened (0 until it is
+    // created, or when the session does not report batch sizes). Surfaces that
+    // report configuration read these instead of re-parsing settings.json.
     virtual int batch_size() const {
         return 0;
     }
@@ -249,8 +242,8 @@ struct Session {
     }
 
     // #169: whether a continuation turn that would overflow n_ctx evicts the
-    // oldest tokens (RoPE shift) instead of failing. False for ORT and for
-    // llama archs whose cache cannot shift (llama_memory_can_shift). Callers
+    // oldest tokens (RoPE shift) instead of failing. False for llama archs
+    // whose cache cannot shift (llama_memory_can_shift). Callers
     // use it to keep the KV-reuse path for long chats instead of falling back
     // to trimmed full prefills.
     virtual bool can_context_shift() const {

@@ -34,6 +34,15 @@ class XabContractTests(unittest.TestCase):
             self.assertEqual(manifest["workloads"], ["text", "kv", "h9"])
             self.assertEqual(manifest["models"], ["visionpsy2-490m"])
 
+    def test_one_s_profile_is_default(self):
+        with tempfile.TemporaryDirectory() as output:
+            result = self.run_xab("--dry-run", "--out", output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = json.loads((Path(output) / "manifest.json").read_text())
+            self.assertEqual(manifest["profile"], "one-s-devmode")
+            self.assertEqual(manifest["hardware"], "xbox-one-s")
+            self.assertIn("--hardware xbox-one-s", result.stdout)
+
     def test_series_x_text_profile_declares_hardware(self):
         with tempfile.TemporaryDirectory() as output:
             result = self.run_xab("--dry-run", "--profile", "series-x-devmode", "--out", output)

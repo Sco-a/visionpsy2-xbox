@@ -1,459 +1,139 @@
 # Release readiness
 
-> **Inherited upstream dossier (frozen Store path).** This document is the
-> upstream xllama Store submission material. This repository is Developer-Mode
-> sideload only: VisionPsy2-490M on Xbox One S, package identity `Pithos.Xbox`.
-> The Store SKU is not published here; its manifest stays frozen to the
-> upstream identity. Concrete current-state lines were corrected in place and
-> the planning history is kept as upstream context.
+Status of the packaging, catalogue and Store-SKU path for Pithos.Xbox. Product
+intent is in [positioning.md](positioning.md); installation steps are in
+[install-release.md](install-release.md); platform limits are in
+[uwp-constraints.md](uwp-constraints.md); the catalogue is defined by
+`models.tsv` and `uwp/models/manifest.json`.
 
-> **Single source of truth for the dual-SKU policy, the catalogue licence matrix, and the App vs Game resource gate.**
-> Product code and Developer Mode install docs stay on the
-> research path. Numbers and platform constraints still live in
-> `uwp-constraints.md` / `benchmarks.md`.
+## Current state
 
-**Status (2026-08-26):** Phase 0 discovery + Phase 1 **engineering foundation**
-landed, **five screenshots** captured (§9), **D1 App vs Game measured**
-(§6 — request Game metadata), and **reduced-SKU console smoke PASS** (§10 —
-CI run `32963270335`, catalogue signature verification + download + GGUF chat +
-`set_api` reject). Current Dev evidence lives under `bench/results/`.
-The 2026-08-26 capture `bench/results/phase17-console-2026-08-26.csv` (3
-warm-state repetitions) is historical. Methodology and the missing external
-power evidence are documented in `bench/README.md`. The catalogue verifier uses the pinned `release-v1` RSA
-public key; CI signs reduced-SKU bundles with the private key held in
-`XLLAMA_CATALOGUE_PRIVATE_KEY`.
+The supported package is **`Pithos.Xbox`** (manifest version `1.12.1.0`,
+revision stamped by CI) for the Xbox One S in Developer Mode. Packages are
+published only as `build-uwp` workflow artifacts; there is no GitHub Release or
+Microsoft Store publication for this repository. The package is test-signed
+with `CN=xllama-dev`.
 
-Upstream supported Series S and Series X; this repository targets the Xbox One S and the Series S/X material below is upstream history.
+There are two build lanes:
 
-The package is still test-signed (`CN=xllama-dev`). Privacy URL:
-<https://gianlucamazza.github.io/xllama/privacy.html>.
+| Lane                           | Identity                                                | Distribution                                                          | Surfaces                                                                                                         |
+| ------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Developer Mode (dev SKU)       | `Pithos.Xbox`                                           | `xllama-appx` workflow artifact on `main`                             | Full app: chat, vision, optional LAN API, headless flags, USB model path, microphone capability                  |
+| Store SKU (`XLLAMA_STORE_SKU`) | `GianlucaMazza.xllama` (frozen upstream Store identity) | Compile-only PR artifact; signed package only via `workflow_dispatch` | `internetClient` only; LAN API, headless flags, USB model path and microphone declaration compiled out or absent |
 
-**Audience:** hobbyist local-LLM users with an Xbox One S in Developer Mode.
-Contributors keep the Developer Mode sideload path.
+The Store SKU is not published. Its manifest is kept frozen to the upstream
+identity and the signed-catalogue path is fail-closed: the Store build refuses
+a missing or invalid signature envelope and rejects any download entry without
+a SHA-256 pin. The dev SKU accepts the unsigned `models.tsv` catalogue; a
+catalogue signature, when present, is still verified.
 
-**Related:** product intent in [positioning.md](positioning.md);
-`docs/api-endpoint.md` (LAN: research SKU only);
-`docs/install-release.md` (Developer Mode only today).
+## Catalogue and licences
 
----
+The downloadable catalogue holds one product model, with a second row for its
+vision projector:
 
-## 1. Baseline (what ships today)
+| Catalogue id             | Model                                 | Licence    | Source                                                                        |
+| ------------------------ | ------------------------------------- | ---------- | ----------------------------------------------------------------------------- |
+| `visionpsy2-490m`        | VisionPsy2-490M Q4_K_M main model     | Apache-2.0 | [qvac/VisionPsy2-490M-GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF) |
+| `visionpsy2-490m.mmproj` | VisionPsy2-490M Q8_0 vision projector | Apache-2.0 | same HF repository                                                            |
 
-| Area               | Current                                           | Reduced SKU                                             |
-| ------------------ | ------------------------------------------------- | ------------------------------------------------------- |
-| Distribution       | Device Portal sideload + CI / GitHub Release      | Not distributed; CI artifact only (`workflow_dispatch`) |
-| Signing            | `Publisher="CN=xllama-dev"`, self-signed test PFX | Same test identity                                      |
-| Package identity   | `Pithos.Xbox` (dev SKU)                           | Store SKU frozen to upstream `GianlucaMazza.xllama`     |
-| LAN API            | Opt-in, unauthenticated                           | **Absent**                                              |
-| USB models         | `removableStorage` + `E:\xllama\models`           | Prefer **absent**                                       |
-| Content / AI       | No age gate, no generative-AI disclaimer          | Age note + first-run disclosure                         |
-| Privacy            | HTTPS GitHub Pages (`privacy.html`)               | Same URL                                                |
-| Docs product claim | “Developer Mode only”                             | Dual path only after a public cut                       |
+Both rows are pinned by SHA-256 in `models.tsv` and downloaded at runtime. No
+model file is bundled in the MSIX; a CI gate fails the build if one appears.
+The legacy model lanes and their catalogue rows were removed.
 
-Manifest capabilities today (`uwp/AppxManifest.xml`): `internetClient`,
-`privateNetworkClientServer`, `removableStorage`. Reduced-SKU target:
-**`internetClient` only** (unless review forces another justified capability).
+## Platform and resource gate
 
----
+- The shipping performance path requires the **Game** designation in Dev Home
+  (`uwp-constraints.md` §5). Check the designation after every install or
+  upgrade; a package reinstall can reset it to App.
+- App memory limits and GPU budgets are read at runtime; do not quote Game
+  figures as App figures.
+- There is one resident model session shared by the GUI and LAN API.
 
-## 2. Product decisions (D1–D4)
+## First-run and reporting surfaces
 
-### D1 — Game vs App designation
+- First-run disclosure (`LocalState\disclaimer.accepted`) states that inference
+  is local, output can be inaccurate or inappropriate, model downloads are the
+  only outbound traffic the user starts, and the project is not affiliated with
+  Microsoft.
+- Settings includes **Report inappropriate generated content**, which opens
+  the repository issue form (<https://github.com/Sco-a/visionpsy2-xbox/issues/new>).
+- Privacy source of record: [privacy.md](privacy.md).
+- Support and security reports use GitHub Issues and private vulnerability
+  reporting; see [SECURITY.md](../SECURITY.md).
 
-Benchmark and GPU-budget figures assume **Game** OS resources
-(`uwp-constraints.md` §5 / App vs Game lever): **3801 MB** GPU budget, full
-Game scheduling. In Developer Mode the designation is set in Dev Home (tile → View
-details → App type) and can reset on reinstall.
+## Age and generative-AI notes
 
-| Designation                      | Implication                                                         |
-| -------------------------------- | ------------------------------------------------------------------- |
-| **Game** (current measured path) | Required for published perf claims; package metadata must match     |
-| **App** (shared resources)       | Likely starves large models / diffusion; **must measure before go** |
+Pithos.Xbox can generate open-ended text from text and images. It is not
+directed at children and carries no content filter or sign-in gate. An age
+questionnaire, if required by a distribution channel, should treat it as a
+generative-AI product (not "Everyone"), with device-local data and no accounts.
 
-**Gate (Phase 0 spike):** on a Series S, with the shipping default chat model
-(`lfm25-350m`), run the same short decode bench under **App** and **Game**.
-Record tok/s + peak working set. Procedure: §6 below. The headless bench
-starts and ends within about ten seconds of launch, before the system caps an
-App's CPU, so it cannot show the App slowdown: measure App in the UI process
-(LAN API) more than 20 seconds after launch. On a Series X that gives about
-40 % of the Game speed ([#457](https://github.com/gianlucamazza/xllama/issues/457),
-[uwp-constraints.md §5](uwp-constraints.md)).
+Interactive elements:
 
-- If App mode is unusable → a public package **must** obtain Game metadata, or
-  do not ship.
-- If App mode is “good enough” for hobbyist default chat → document the delta
-  and avoid advertising Game-only numbers as if they were App.
+| Topic                           | Answer                                                            |
+| ------------------------------- | ----------------------------------------------------------------- |
+| Users interact with the product | Yes: gamepad chat and Settings                                    |
+| Users interact with each other  | No: local only, no accounts or Xbox network                       |
+| Users share location            | No location API                                                   |
+| Digital goods / IAP             | No                                                                |
+| Personal info collected         | No, beyond device-local storage; see [privacy.md](privacy.md)     |
+| Unrestricted internet           | Partial: `internetClient` for model downloads and the report link |
+| User-generated content online   | No: output stays on the device                                    |
+| Live generative AI              | Yes: local vision-language model responds to prompts              |
 
-### D2 — Dual-track SKU
+App assets (UI, icons, screenshots) contain no violence, sexual content,
+profanity, substances or gambling. Generated output is unconstrained; do not
+claim a content filter that the app does not ship.
 
-| SKU                              | Channel                                           | Surfaces                                                            |
-| -------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------- |
-| **dev** (default today)          | Developer Mode sideload                           | LAN API, bench flags, USB path, full catalogue                      |
-| **reduced** (`XLLAMA_STORE_SKU`) | Not published; CI artifact for console smoke only | No LAN, no bench/USB research paths; curated catalogue; disclaimers |
+## Packaging checklist
 
-Compile-time flag: `XLLAMA_STORE_SKU`. Dev package identity
-(`Pithos.Xbox` / `CN=xllama-dev`) must **not** be broken for existing
-Developer Mode installs.
+- [x] Package identity `Pithos.Xbox`; CI stamps the revision from the workflow
+      run number.
+- [x] No model file in the MSIX; CI gates against bundled model files.
+- [x] `build-uwp` workflow builds the shipping `xllama-appx` artifact on
+      `windows-2022`; `main` runs are attested.
+- [x] Store SKU compiles on PRs (`store-compile`); the signed
+      `xllama-appx-store` artifact is produced only by dispatch with
+      `store_sku=true` and the signing secret.
+- [x] Store SKU catalogue signature and SHA-256 pins fail closed.
+- [x] Privacy source of record and in-app report link point to this repository.
+- [x] Store screenshots exist under [`screenshots/store/`](screenshots/store/);
+      they contain no personal data, but predate the VisionPsy2-490M UI and
+      still show retired models and lanes. Recapture them from the current
+      package before Store publication.
+- [ ] Store publication, a Partner Center reservation and a final age
+      questionnaire are not done; Store SKU remains a compile/dispatch path.
 
-### D3 — Reduced-SKU surface cuts
+## Store SKU build and smoke
 
-| Feature                                | Reduced SKU action                                                                   |
-| -------------------------------------- | ------------------------------------------------------------------------------------ |
-| LAN OpenAI endpoint                    | Remove (code + capability + Settings)                                                |
-| Headless `bench.flag` / operator flags | Remove or strip                                                                      |
-| USB model path + `removableStorage`    | Remove                                                                               |
-| In-app model download                  | Keep (`internetClient` + licence matrix)                                             |
-| Stable Diffusion                       | Removed in this fork; the images endpoint answers `501` and text-only is the product |
-| Patched ORT/GenAI in-package           | Removed with the ORT lane; no vendor patch lifecycle remains in this fork            |
-
-### D4 — Generative AI bar (minimum)
-
-1. Honest **age note** (open chat + image gen ≠ Everyone).
-2. **First-run disclosure:** local AI; may be wrong or inappropriate; not
-   affiliated with Microsoft.
-3. **Diffuse opt-in** + short NSFW risk note (or ship text-only first).
-4. No false claims (e.g. "first LLM on Xbox").
-5. **Privacy policy** URL (what stays on device; outbound = model downloads only
-   unless opt-in telemetry is added later — default off).
-6. **Support:** GitHub Issues and/or email.
-
----
-
-## 3. Phases (summary)
-
-| Phase                            | Goal                                                  | Exit                                      |
-| -------------------------------- | ----------------------------------------------------- | ----------------------------------------- |
-| **0 Discovery**                  | Go/no-go, this doc, App vs Game spike, licence matrix | Written go or stop                        |
-| **1 Reduced SKU code**           | `XLLAMA_STORE_SKU`, capabilities, CI variant          | Installable reduced MSIX smoke on console |
-| **2 Compliance pack**            | Privacy URL, age notes, screenshots, NOTICE           | Public description complete               |
-| **3 Public Developer Mode path** | GitHub Release + sideload remain the install path     | Hobbyist Developer Mode install works     |
-
----
-
-## 4. Model licence matrix (catalogue)
-
-Authoritative download layout: `uwp/models/manifest.json`. Narrative redistribution
-notes: `model-selection.md` (LFM / Qwen / Gemma). This table is the **catalogue
-allowlist draft** — not legal advice; re-verify before shipping.
-
-| Catalogue id                 | Family                          | Typical licence (upstream)                                                                                                                                                                                                                                               | Hosting today                                      | Reduced SKU draft                                         |
-| ---------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- | --------------------------------------------------------- |
-| `visionpsy2-490m`            | VisionPsy2 (Qwen3.5-pruned VLM) | Apache-2.0 ([qvac/VisionPsy2-490M-GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF))                                                                                                                                                                               | HF qvac; sha256 pinned in `models.tsv`             | **Allow** (product model)                                 |
-| `lfm25-230m`                 | Liquid LFM2.5                   | LFM Open License v1.0 (LICENSE next to weights; commercial use limited by entity revenue — see upstream §5)                                                                                                                                                              | HF LiquidAI + LICENSE (QAD Q4_0)                   | **Allow** floor tier if same                              |
-| `lfm25-350m`                 | Liquid LFM2.5                   | LFM Open License v1.0 (LICENSE next to weights; commercial use limited by entity revenue — see upstream §5)                                                                                                                                                              | HF LiquidAI + LICENSE (QAD Q4_0)                   | **Allow** chat option within the LFM §5 revenue threshold |
-| `lfm25-1.2b-instruct`        | Liquid LFM2.5                   | LFM Open License                                                                                                                                                                                                                                                         | HF LiquidAI + LICENSE (QAD Q4_0)                   | **Allow** if same                                         |
-| `lfm2-2.6b`                  | Liquid LFM2                     | LFM Open License                                                                                                                                                                                                                                                         | HF LiquidAI + LICENSE                              | **Allow** if same                                         |
-| `lfm25-1.2b-thinking`        | Liquid LFM2.5                   | LFM Open License                                                                                                                                                                                                                                                         | HF LiquidAI + LICENSE                              | **Allow** (advanced)                                      |
-| `phi4-mini`                  | Phi-4                           | MIT (unsloth GGUF of microsoft/Phi-4-mini-instruct)                                                                                                                                                                                                                      | HF unsloth                                         | **Allow** (Series S T3 PASS; not yet tested on Series X)  |
-| `qwen35-0.8b`                | Qwen                            | Apache-2.0 (unsloth GGUF)                                                                                                                                                                                                                                                | `models-v1` (licence + NOTICE copies on models-v1) | **Allow**                                                 |
-| `qwen3-1.7b`                 | Qwen                            | Apache-2.0                                                                                                                                                                                                                                                               | HF unsloth                                         | **Allow**                                                 |
-| `qwen25-coder-0.5b` / `1.5b` | Qwen2.5-Coder                   | Apache-2.0                                                                                                                                                                                                                                                               | HF unsloth                                         | **Allow** (`1.5b` is the coding option)                   |
-| `qwen25-coder-3b`            | Qwen2.5-Coder                   | [Qwen Research License (non-commercial)](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct/blob/main/LICENSE)                                                                                                                                                        | not catalogued (receipts only)                     | **Exclude** — not downloadable                            |
-| `smollm2-360m-cpu-int4`      | SmolLM2                         | Apache-2.0 (HuggingFaceTB lineage — confirm pin)                                                                                                                                                                                                                         | `models-v1` (licence + NOTICE copies on models-v1) | **Allow**                                                 |
-| `smollm2-360m-dml-fp16-v2`   | SmolLM2                         | same                                                                                                                                                                                                                                                                     | `models-v1` (licence + NOTICE copies on models-v1) | **Allow** (GPU text)                                      |
-| `smollm2-1.7b-cpu-int4`      | SmolLM2                         | same                                                                                                                                                                                                                                                                     | `models-v1` (licence + NOTICE copies on models-v1) | **Allow** / size check                                    |
-| `gemma3-270m`                | Gemma                           | Gemma Terms of Use (not Apache)                                                                                                                                                                                                                                          | HF only (no models-v1 mirror)                      | **Review** before shipping; may exclude v1                |
-| `gemma4-e2b`                 | Gemma                           | Gemma Terms                                                                                                                                                                                                                                                              | HF only                                            | **Review** / likely advanced-only or exclude              |
-| `llama32-3b`                 | Llama 3.2                       | Meta Llama Community License                                                                                                                                                                                                                                             | HF only (do not mirror without review)             | **Review** / likely exclude v1                            |
-| `sd-turbo-fp16`              | Stable Diffusion Turbo          | Stability AI Community License (2024-07-05): redistribution needs a copy of the licence, a "Notice" file and "Powered by Stability AI"; commercial use needs registration and ends above US$1M annual revenue. Registered with Stability AI under the Community License. | `models-v1` (licence + NOTICE copies on models-v1) | **Highest risk** — text-only v1 if review hostile         |
-
-**Rules of thumb for the public catalogue**
-
-1. Prefer **Apache-2.0 + LFM-with-LICENSE-file** defaults.
-2. Do **not** re-host Gemma/Llama on `models-v1` without explicit licence OK.
-3. Ship **LFM 350M + SmolLM2 + Apache Qwen** as the safe core. `qwen25-coder-3b`
-   is not in the catalogue (Qwen Research License, non-commercial; receipts only).
-   Treat Gemma/Llama/SD as optional advanced or Dev-only until counsel/policy
-   pass.
-4. In-app download must remain **allowlisted** (manifest), fail-closed.
-
----
-
-## 5. Gap checklist
-
-### Account / process
-
-- [x] Privacy policy URL:
-      <https://gianlucamazza.github.io/xllama/privacy.html>
-- [x] Support contact published (GitHub Issues)
-- [x] Age / generative-AI notes drafted (§11)
-
-### Engineering
-
-- [x] `XLLAMA_STORE_SKU` / `XllamaStoreSku=true` strips LAN / USB / headless flags
-- [x] `uwp/AppxManifest.store.xml` (`internetClient` only); identity still
-      test `CN=xllama-dev`
-- [x] `build-uwp.ps1 -StoreSku` (+ `/p:XllamaStoreSku=true`)
-- [x] CI reduced-SKU lane via `workflow_dispatch` `store_sku=true` → artifact
-      `xllama-appx-store` (no VM; not on every PR)
-- [x] Configure the repository secret `XLLAMA_CATALOGUE_PRIVATE_KEY` with the
-      offline RSA private key whose public half is compiled into
-      `uwp/model-downloader.cpp`; the reduced-SKU workflow signs the bundled
-      catalogue before packaging and fails closed when the secret is absent.
-      Verified in CI run `32963270335` and by the reduced-SKU console smoke on
-      2026-08-26.
-- [x] `install-latest-build.sh --store` (Linux → Device Portal)
-- [x] First-run generative-AI disclaimer (`LocalState\disclaimer.accepted`)
-- [x] Privacy draft [`privacy.md`](./privacy.md)
-- [x] NOTICE / runtime attributions draft (`NOTICE` at repo root; MSIX copies under `licenses/`)
-- [x] App vs Game spike results filed under `bench/results/`
-      (`store-app-vs-game-2026-08-21.csv`, CI `1.5.5.922`, `lfm25-350m`)
-- [x] Console smoke of reduced SKU (chat + model download) —
-      `validate-console.sh store` PASS 2026-08-26 on CI run `32963270335`
-      (package revision `959`, Game). Install start-app downloaded
-      `lfm25-350m` from the built-in model list; gate: GGUF chat with a saved
-      title + `set_api` rejected (`LAN API not available in Store SKU`). Dev
-      SKU restored after.
-
-### Public description
-
-- [x] Screenshots (5, 1920×1080, `docs/screenshots/store/`, 2026-07-30)
-- [x] EN title / description / features (§9; no trailer yet)
-- [x] “Not affiliated with Microsoft” (description + first-run disclaimer)
-- [x] Hardware: supported on Series S and Series X; measured on Series S
-      (§9 additional requirements)
-- [x] Category / Game metadata decision from D1: **request Game**. App runs
-      default CPU chat only; GPU budget 691 vs 3801 MB and ramceil
-      `avail_phys` ~183 vs ~4983 MB at 128 MB committed. See §6.
-- [x] In-app report path (Settings → GitHub Issues catalogue-report form)
-
-### Go/no-go
-
-- [ ] **Go** only if: App-vs-Game acceptable, core catalogue licences OK,
-      generative-AI bar accepted (or text-only fallback).
-- [ ] **Stop / pivot** to “public Developer Mode only” if Game metadata is refused and
-      App mode is unusable, or model/AI policy blocks a public cut.
-
----
-
-## 6. Spike procedure — App vs Game resources
-
-**Goal:** quantify whether a public **App** designation can run the default
-hobbyist path.
-
-**Prerequisites:** Series S in Developer Mode (the project has no Series X), current
-shipping MSIX, default chat model already provisioned (`visionpsy2-490m`), Device
-Portal access.
-
-1. Install / upgrade to current unified package (`install-release.md`).
-2. Dev Home → xllama tile → **View details** → set **App type = App**.
-3. Cold-start app, load `lfm25-350m`, run a fixed prompt (same as a known bench
-   row, e.g. short decode from `bench/README.md` methodology).
-4. Capture: decode tok/s, prefill tok/s if available, `peak_working_set_mb` (log
-   or headless bench if still available on dev SKU), GPU budget if logged.
-5. Switch **App type = Game**, reboot/relaunch if needed, repeat **identical**
-   prompt.
-6. Write CSV under `bench/results/store-app-vs-game-<date>.csv` with columns:
-   `designation,model,prefill_tps,decode_tps,peak_ws_mb,notes`.
-7. Paste a one-line verdict into this section when done.
-
-**Verdict (2026-08-21, CI `1.5.5.922`, `lfm25-350m` Q4_K_M, t6, `standard-512`,
-3 recorded runs):** App **runs the default CPU chat**, ~8% slower on
-long generations (decode **86.6–87.0** vs Game **94.7** tok/s at n_gen ≥ 150;
-peak **320 MiB** both). It is **not** a substitute for Game: GPU budget **691 vs
-3801 MB**; ramceil `avail_phys` after 128 MB commit **183 vs 4983 MB**. Balanced /
-quality / coding / DML / diffusion do not fit App. A public package **must
-request Game metadata**; do not quote Game benches as App. CSV:
-`bench/results/store-app-vs-game-2026-08-21.csv`.
-
-Historical note: GPU budget **3801 MB** and published benchmarks are **Game**
-numbers (`uwp-constraints.md` §5). The App-mode numbers from that spike live
-in that CSV.
-
-**Remeasure (2026-11-18, package 1.7.0.1667, `lfm25-350m`, UI process with
-`api.flag`).** The 2026-08-21 verdict above stays. This run asks only whether,
-more than 20 seconds after launch, default CPU chat on a Series S stays near
-Game. Same body both arms: `bench/prompts/standard-512.txt`, `temperature` 0,
-`max_tokens` 128, `seed` 42. `[resources]` was `app_memory_limit_mb` 1024 on
-the App arm and 5120 on the Game arm. The first request went out 25 seconds
-after that line was observed (host clock about 29 seconds after the console
-stamp). One warmup was dropped. Both arms prefilled 277 tokens and stopped at
-103 (end of generation), and the completion text matched, so the lengths
-match. The llama session path logs prefill time and a decode checkpoint at 64
-tokens. It does not log a full-generation decode rate, process peak, GPU
-budget, or ramceil, so those columns are `missing`. `decode_tps` in the CSV is
-that 64-token checkpoint, not the 2026-08-21 full-generation rate.
-
-| Arm        | Prefill tok/s | 64-token decode tok/s |
-| ---------- | ------------- | --------------------- |
-| App run 2  | 266.68        | 27.55                 |
-| App run 3  | 264.84        | 27.85                 |
-| Game run 2 | 378.05        | 97.56                 |
-| Game run 3 | 378.78        | 97.86                 |
-
-Mean of the two recorded runs: App prefill is 70 % of Game (265.76 / 378.42).
-The 64-token decode checkpoint is 28 % of Game (27.70 / 97.71). Working set at
-context creation was 336 MB (App) and 337 MB (Game). That reading is current
-working set, not a peak, and it does not separate the arms. Default CPU chat
-after the launch window does not stay near Game speed. GPU budget was not
-logged on this CPU path, so the Game-metadata decision above is unchanged.
-CSV: `bench/results/store-app-vs-game-2026-11-18.csv`. Not in
-`bench/benchmark-summary.json`.
-
----
-
-## 7. Risks (short)
-
-| Risk                                 | Mitigation                                       |
-| ------------------------------------ | ------------------------------------------------ |
-| Review rejects open image gen        | v1 text-only; SD stays Dev / later update        |
-| App mode too slow / OOM              | Require Game package metadata or no-go           |
-| LFM / Gemma / Llama licence friction | Curated catalogue; default LFM+Qwen+Smol         |
-| Dual identity confuses users         | Clear README: reduced vs Developer Mode packages |
-| Research pace vs public freeze       | Reduced SKU thin; `main` stays Developer Mode    |
-
----
-
-## 8. Not planned for the first release
-
-- Full ID@Xbox Live services
-- Authenticated LAN API on the reduced SKU
-- Desktop as primary (optional later if `Windows.Desktop` stays)
-- Monetisation
-- Claiming Microsoft affiliation or “first LLM on Xbox”
-
----
-
-## 9. No Windows VM — CI is the only UWP builder
-
-Local packaging still needs Windows (see `windows-dev-vm.md`), but the
-**supported reduced-SKU path does not**: use GitHub Actions `windows-2022`
-from Linux.
-
-### Build reduced SKU (from Linux) — verified
+From Linux:
 
 ```bash
-# On any branch that contains the reduced-SKU code:
 gh workflow run build-uwp.yml -f store_sku=true --ref "$(git branch --show-current)"
-gh run watch   # wait for success
-
-# Artifact name: xllama-appx-store
-gh run list --workflow build-uwp --limit 5
+gh run watch
 gh run download <run-id> -n xllama-appx-store
 ```
 
-PR/push builds keep **only** the usual `xllama-appx` + `xllama-appx-llamacpp`
-lanes (no extra cost). The **`store` job** runs only when `workflow_dispatch`
-sets `store_sku=true` (composite action `.github/actions/build-uwp-package`).
+Local Windows build:
 
-**Smoke (2026-07-29, branch `research/h2-ram-ceiling`):** run
-[30446583341](https://github.com/gianlucamazza/xllama/actions/runs/30446583341)
-— `store` + unified + llamacpp all green; artifact `xllama-appx-store`
-downloaded on Linux as `xllama_1.5.1.771_x64.msix` (~19 MB) + `xllama-test.cer`.
+```powershell
+.\scripts\build-uwp.ps1 -Configuration Release -Platform x64 -Backend unified -StoreSku
+```
 
-### Install on Xbox Series S in Developer Mode (from Linux)
+The Store job requires `XLLAMA_CATALOGUE_PRIVATE_KEY` as a repository secret;
+without it the job fails closed. The manifest swaps to
+`uwp/AppxManifest.store.xml` (`internetClient` only) and compiles with
+`XLLAMA_STORE_SKU`.
 
-Same identity as dev today → **replaces** the Developer Mode package on the console.
+Store smoke on a developer console (not part of `validate-console.sh all`):
 
 ```bash
 source ~/.config/xllama/xbox-env
-./scripts/install-latest-build.sh --store          # this branch
-./scripts/install-latest-build.sh main --store     # explicit branch
-# --bench is rejected on --store (headless flags compiled out)
+./scripts/install-latest-build.sh main --store
+./scripts/validate-console.sh store
+./scripts/install-latest-build.sh main --provision   # restore Dev SKU
 ```
 
-### Optional local Windows (not required)
-
-```powershell
-.\scripts\build-uwp.ps1 -Configuration Release -Platform x64 `
-  -Backend unified -StoreSku
-```
-
-MSBuild: `/p:XllamaStoreSku=true` → `XLLAMA_STORE_SKU=1` + `AppxManifest.store.xml`.
-
-What changes under the reduced SKU:
-
-| Surface                             | Dev SKU           | Reduced SKU                         |
-| ----------------------------------- | ----------------- | ----------------------------------- |
-| LAN API + Settings                  | yes               | compiled out                        |
-| Headless flags (`bench.flag`, …)    | yes               | compiled out                        |
-| USB model path + `removableStorage` | yes               | compiled out                        |
-| First-run AI disclaimer             | yes (both)        | yes                                 |
-| Publisher CN                        | `xllama-dev` test | same test identity                  |
-| CI artifact                         | `xllama-appx`     | `xllama-appx-store` (dispatch only) |
-
-### Privacy policy
-
-Source of record: [`privacy.md`](./privacy.md). Public URL (GitHub Pages from
-`docs/` on `main`; Jekyll renders this file):
-
-<https://gianlucamazza.github.io/xllama/privacy.html>
-
-### Public description draft (EN)
-
-Limits from measured Game-envelope Series S figures in `bench/results` — do
-not quote App-mode tok/s. Do not claim "first LLM on Xbox". Upstream supported Series S and Series X; this repository targets the Xbox One S and the Series S/X material below is upstream history.
-
-| Field                  | Draft                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Product name           | xllama                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Short description      | Local generative AI on Xbox Series S and Series X (measured on Series S): chat runs on the console. Not affiliated with Microsoft. Models download on demand.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Description            | xllama runs language models locally on the console. Upstream supported Series S and Series X; this repository targets the Xbox One S and the Series S/X material below is upstream history. The app only goes online to download a model you don't have yet. Generated text can be inaccurate, biased, or inappropriate. This project is **not affiliated with Microsoft**. First launch downloads the default chat model from an allowlisted catalogue. Keep free storage: a few hundred MB for the default (LFM2.5-350M); several GB for larger models. Chat is gamepad-driven. Report inappropriate generated content from Settings. Performance in this description is the **Game** resource envelope on Series S: default chat about **101.6 tokens/s median** decode (101.5–101.8 across three runs) and about **311 MiB** peak working set (LFM2.5-350M QAD Q4_0, CPU; capture 2026-09-30). Larger models are slower and heavier. Research-grade hobby project. No account, no analytics, no in-app purchases. |
-| Product features       | Local language models on the console. Gamepad chat UI. On-demand catalogue download. First-run generative-AI disclosure. Report inappropriate content from Settings. Not affiliated with Microsoft.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Category / genre       | **Game** (D1: App GPU budget 691 vs 3801 MB Game; ramceil `avail_phys` ~183 vs ~4983 MB at 128 MB committed. Default CPU chat runs on App; 1.2B+/DML/diffusion do not.)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Age rating             | Expect **not Everyone**. Open generative text. See §11.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Hardware               | Supported on Series S and Series X (measured on Series S). Additional: free storage for model downloads (hundreds of MB default; several GB for larger catalogue / image gen). Gamepad.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Search terms (≤7)      | local LLM; local AI; chatbot; generative AI; image generation; hobby; console AI                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Screenshots            | **5 captured** 2026-10-12 on 1.6.0.1202 with the LAN API off, as in the reduced SKU (`docs/screenshots/store/`, 1920×1080) via `scripts/capture-store-screenshots.sh`. Trailer: **none** for v1 (optional).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Support                | GitHub Issues: https://github.com/gianlucamazza/xllama/issues                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Privacy                | https://gianlucamazza.github.io/xllama/privacy.html                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Notes for a public cut | Reduced SKU (`XLLAMA_STORE_SKU`): no LAN, no USB, no headless flags; capability `internetClient` only. First-run disclaimer. Most models download from Hugging Face; a few converted builds from `models-v1`. Generative AI is local; the report path is Settings → GitHub Issues. Request **Game** resource envelope. No Xbox network / ID@Xbox (no multiplayer). No login. First launch needs network for the default model download. Package identity is the test publisher (`CN=xllama-dev`); current CI MSIX is test-signed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-
-## 10. Next steps (no VM)
-
-1. **Console smoke — PASS 2026-08-26.** Reduced SKU CI
-   [32963270335](https://github.com/gianlucamazza/xllama/actions/runs/32963270335)
-   (`xllama_1.5.5.959_x64.msix`), App type **Game**. The log accepted the
-   pinned RSA catalogue key and downloaded `lfm25-350m`. Repeat:
-   ```bash
-   source ~/.config/xllama/xbox-env
-   ./scripts/install-latest-build.sh main --store   # uninstalls Dev SKU; wipes LocalState
-   # Confirm Dev Home App type is still Game (reinstall can reset it).
-   ./scripts/deploy.sh stop-app
-   ./scripts/validate-console.sh store              # chat + catalogue download + set_api reject
-   ./scripts/install-latest-build.sh main --provision  # restore Dev SKU
-   ```
-   Same identity as Dev: do not leave the reduced SKU installed. `--bench` is rejected.
-2. NOTICE / attributions: already drafted at repo root; re-verify on the
-   shipping build.
-
-## 11. Age and generative-AI notes
-
-These are product facts for an honest age note. They do **not** replace a
-live questionnaire if one is ever required.
-
-**Expected outcome:** not Everyone. Open-ended generative text, and optional
-image generation, are not a children’s product (`privacy.md`). Typical digital
-ratings land **Teen / PEGI 12–16** or higher once “users can generate
-unrestricted content” is declared. If image gen is rejected, cut SD-Turbo
-from v1 (D3 fallback) and treat the package as text-only.
-
-### Interactive elements
-
-| Topic                           | Answer                   | Why                                                                                 |
-| ------------------------------- | ------------------------ | ----------------------------------------------------------------------------------- |
-| Users interact with the product | Yes                      | Gamepad chat / Settings / catalogue                                                 |
-| Users interact with each other  | **No**                   | Local only; no Xbox network, no accounts                                            |
-| Users share location            | No                       | No location API                                                                     |
-| Digital goods / IAP             | No                       | No purchases                                                                        |
-| Personal info collected         | No (beyond device-local) | No account; see privacy URL                                                         |
-| Unrestricted internet           | **Partial**              | `internetClient` for catalogue downloads only; no general web browser               |
-| User-generated content online   | **No**                   | Generated output stays on the device; other users cannot view it in an online state |
-| Live generative AI              | **Yes**                  | Local LLMs + optional image models respond to user prompts                          |
-
-### Content (app assets vs generated)
-
-App **assets** (UI, screenshots, icons): no violence, sexual content, profanity,
-substances, or gambling.
-
-**Generated** output is unconstrained: models can emit violence, sexual content,
-strong language, or other disallowed _online_ UGC. Declare that honestly. Do
-not claim a content filter we do not ship.
-
-| Public v1 shape                              | Extra note                                                                                                      |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Text + optional images (current reduced SKU) | Highest image-gen / report-path risk. Keep the report path. Be ready to disable image gen if review rejects it. |
-| Text-only fallback                           | Same generative-text answers; image-related questions **No**. D3 already allows this.                           |
-
-We have neither an opt-in filter nor a sign-in gate, which is another reason
-any assigned rating must already cover unrestricted generation.
+`--bench` is rejected in the Store SKU. Do not leave the Store SKU installed
+on a console used for Developer Mode validation.

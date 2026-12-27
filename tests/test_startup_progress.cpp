@@ -1,7 +1,7 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 //
-// C3/C7: the header the TV view polls must stay WinRT-free and host-testable.
+// The header the TV view polls must stay WinRT-free and host-testable.
 // The GPU-path claim is fail-closed: a partial path must never be reported as
 // "whole forward pass on the GPU" to the operator.
 #include "xllama/startup_progress.h"

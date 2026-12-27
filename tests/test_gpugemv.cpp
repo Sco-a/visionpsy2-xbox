@@ -308,7 +308,7 @@ TEST_CASE("gpugemv: ladder at 7.9/8/39.9/40") {
     naive_only[0].ladder = GpugemvLadder::K3Open;
     CHECK(gpugemv_campaign_verdict(naive_only, 1) == GpugemvLadder::NotAVerdict);
 
-    // H6.3: best G1-passing median among wave32/rows/dot4 decides.
+    // Best G1-passing median among wave32/rows/dot4 decides.
     GpugemvKernelSummary three[3] = {};
     three[0].kernel = GpugemvKernel::Wave32;
     three[0].median_packed_gbs = 25.4;

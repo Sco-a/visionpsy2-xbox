@@ -2,9 +2,12 @@
 
 Status: Proposed for maintainer review.
 
+> **Historical research proposal.** Not implemented and not part of the current
+> roadmap; kept as a decision record of the distributed-inference investigation.
+
 ## Context
 
-A second console could serve another request even if neither console could serve a larger model. A single token stream split across workers has different memory ownership, failure and latency costs. The existing foreground app shares one resolved session and one compute permit between callers. [ADR 0007](0007-session-spec.md) · [ADR 0008, Proposed](0008-process-compute-admission.md) · [LAN contract](../api-endpoint.md).
+A second console could serve another request even if neither console could serve a larger model. A single token stream split across workers has different memory ownership, failure and latency costs. The existing foreground app shares one resolved session and one compute permit between callers. [ADR 0007](0007-session-spec.md) · [ADR 0008](0008-process-compute-admission.md) · [LAN contract](../api-endpoint.md).
 
 ## Decision proposed
 

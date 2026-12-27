@@ -69,8 +69,8 @@ struct InferenceParams {
     /// kv_q8 forces it on. A bench knob (#582); sessions keep auto.
     int flash_attn = -1;
 
-    /// GGUF layers whose weight matmuls run on the d3d12 backend (0 = CPU,
-    /// docs/gguf-gpu-decode.md). Ignored where D3D12 is unavailable.
+    /// GGUF layers whose weight matmuls run on the d3d12 backend (0 = CPU).
+    /// Ignored where D3D12 is unavailable.
     int n_gpu_layers = 0;
 
     /// Bench only: decode exactly n_predict tokens, through end-of-generation
@@ -244,8 +244,7 @@ struct InferenceResult {
     /// True if stopped on a stop sequence; false if capped by n_predict/EOS.
     bool ended_with_stop = false;
 
-    /// Max length actually requested of the engine.
-    /// On DirectML this controls prefill throughput. 0 = N/A (GGUF).
+    /// Max length actually requested of the engine. 0 = not overridden.
     int max_length = 0;
 
     /// Peak working set size (MB).
@@ -285,7 +284,7 @@ struct InferenceResult {
     bool user_cancelled(bool requested) const noexcept {
         if (termination == DecodeTermination::Cancelled)
             return true;
-        // Preserve voluntary cancellation for ORT and a native abort callback.
+        // Preserve voluntary cancellation and a native abort callback.
         // A racing Cancel cannot relabel a fatal decode or watchdog stall.
         return requested && !stalled &&
                (termination == DecodeTermination::BackendAbort ||

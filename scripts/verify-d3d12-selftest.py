@@ -75,7 +75,7 @@ EXTRA = Q4K_EXTRA | PREFILL | {
     ("q6_k", 9216, 3072, 16),
     ("q6_k", 3072, 9216, 31),
     # VisionPsy2 LM tile-64 GEMM shapes at the single-batch prefill width
-    # (304 = 4*64 + 48 padded): porteiro for the Q6_K interleaved miolo
+    # (304 = 4*64 + 48 padded): check for the Q6_K interleaved layout
     # and, in the same shapes, for the Q4_K Load4 activation fill.
     ("q6_k", 6144, 1024, 304),
     ("q6_k", 2048, 1024, 304),
@@ -167,18 +167,18 @@ EXTRA = Q4K_EXTRA | PREFILL | {
     # element is compared, so the row keeps rel_err 0 (default
     # tolerance). Optional like the other rows.
     ("cpy_fill_zero", 128, 0, 0),
-    # H27 half2 probe (elem 26), emitted when both probe PSOs exist. Encodes
+    # Half2 probe (elem 26), emitted when both probe PSOs exist. Encodes
     # n=k=ncols=1 by convention (no tensor shape; the measurement travels in
     # the error/note field as f32_ms/half2_ms/ratio, like the RoPE rows carry
     # their comparison). Optional like the other rows.
     ("half2_probe", 1, 1, 1),
-    # H60 decisive experiment (elem 30, H56 sec.5.1), emitted when all three
+    # Half2 operand-source experiment (elem 30), emitted when all three
     # ldsprobe PSOs exist. Encodes n=k=ncols=1 by convention (no tensor
     # shape; the measurement travels in the error/note field as
     # reg_ms/ldsh_ms/ldsu_ms/tf_reg/tf_ldsh/tf_ldsu). Optional like the other
     # rows: receipts without the PSOs stay valid.
     ("half2_ldsprobe", 1, 1, 1),
-    # H34 packed GEMM cases (elem 28), emitted when the gemm_f16packed PSO
+    # Packed GEMM cases (elem 28), emitted when the gemm_f16packed PSO
     # exists (elementwise block at init). Encode n, k, ncols of the 7 real
     # tower shapes; the success note carries tflops=..., re-derived from
     # gpu_ms below. Tolerance is 3e-3 (half2 accumulation over F16-rounded
@@ -191,7 +191,7 @@ EXTRA = Q4K_EXTRA | PREFILL | {
     ("gemm_f16packed", 3072, 3072, 256),
     ("gemm_f16packed", 1024, 3072, 256),
     ("gemm_f16packed", 2304, 768, 256),
-    # H36 register-fragment GEMM cases (elem 29), emitted when the
+    # Register-fragment GEMM cases (elem 29), emitted when the
     # gemm_f16reg PSO exists (elementwise block at init). Same 7 tower
     # shapes, same 3e-3 tolerance and tflops note as gemm_f16packed above:
     # see the shared branch in verify().
@@ -202,7 +202,7 @@ EXTRA = Q4K_EXTRA | PREFILL | {
     ("gemm_f16reg", 3072, 3072, 256),
     ("gemm_f16reg", 1024, 3072, 256),
     ("gemm_f16reg", 2304, 768, 256),
-    # H65 geometry-2 packed GEMM cases (elem 31), emitted when the
+    # Geometry-2 packed GEMM cases (elem 31), emitted when the
     # gemm_f16lds2 PSO exists (elementwise block at init). Same 7 tower
     # shapes, same 3e-3 tolerance and tflops note as gemm_f16packed above:
     # see the shared branch in verify().
@@ -256,12 +256,12 @@ EXTRA = Q4K_EXTRA | PREFILL | {
     # Tower flash-attention case (dk=64 F16 path with CAST), emitted when the
     # FA and cast PSOs exist. Encodes n=dk, k=heads, ncols=tokens.
     ("flash_attn_tower", 64, 12, 1024),
-    # GET_ROWS Q4_K case (VisionPsy2 tied token_embd, H30), emitted only when
+    # GET_ROWS Q4_K case (VisionPsy2 tied token_embd), emitted only when
     # the Q4_K GET_ROWS PSO exists. Encodes n=vocab rows, k=K, ncols=ids; the
     # copy is bit-exact like get_rows_q6_k (tolerance 0 below). Optional like
     # the other rows: receipts without the PSO stay valid.
     ("get_rows_q4_k", 65536, 1024, 6),
-    # GET_ROWS F32 reading rows from the D3D12 KV buffer (H86: the LM
+    # GET_ROWS F32 reading rows from the D3D12 KV buffer (the LM
     # cache_r/cache_s islands). Bit-exact like the other get_rows rows.
     ("get_rows_kv", 2048, 1024, 6),
 }
@@ -350,7 +350,7 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                     raise ValueError(f"{key}: inconsistent half2 probe ratio")
             tolerance = 0
         elif typ == "half2_ldsprobe":
-            # Measurement row (H56 sec.5.1): rel_err stays 0 and no numeric
+            # Measurement row: rel_err stays 0 and no numeric
             # tolerance applies; the note carries the three arm times and
             # their scalar-equivalent TFLOPS over the fixed funnel
             # (65536 threads x 32768 iters x 64 FLOP). Each tf is re-derived
@@ -374,11 +374,11 @@ def verify(stream, log="", bias=False, rope=False, allow_unavailable=False, devi
                         raise ValueError(f"{key}: inconsistent half2_ldsprobe tflops")
             tolerance = 0
         elif typ in ("gemm_f16packed", "gemm_f16reg", "gemm_f16lds2"):
-            # Packed GEMMs (slice 1 LDS half2, H36 register fragments, H65
+            # Packed GEMMs (slice 1 LDS half2, register fragments,
             # geometry-2 LDS supertile):
             # rel_err is against a double reference over the F16-rounded
-            # operands, gated at 3e-3 (half2 accumulation error, H34
-            # sec.4.1; slice1/f16reg reduce every 32 k and geometry 2 every
+            # operands, gated at 3e-3 (half2 accumulation error;
+            # slice1/f16reg reduce every 32 k and geometry 2 every
             # 64 k, both inside the shared 3e-3 tolerance). The success
             # note carries tflops, re-derived from
             # gpu_ms and the shape like the half2 ratio. "-" is accepted for

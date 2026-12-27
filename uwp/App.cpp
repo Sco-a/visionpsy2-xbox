@@ -77,13 +77,10 @@ static void log_write(const char* msg) {
 // ---------------------------------------------------------------------------
 // Can the app record its own output?
 //
-// The demo pipeline reconstructs a video from Device Portal screenshots at 1 Hz
-// (scripts/capture-demo-video.sh) — a slideshow, not a recording.
-// AppRecordingManager is the alternative, and the argument for it is not
-// smoothness: it hands frames to the SoC video encoder, whereas any software
-// encoder inside this process would steal CPU from the very inference the demo
-// exists to show — on a machine with ~6 usable cores and a livelock at 7-8
-// (docs/uwp-constraints.md).
+// AppRecordingManager hands frames to the SoC video encoder, whereas any
+// software encoder inside this process would steal CPU from the very inference
+// the app exists to run — on a machine with ~6 usable cores and a livelock at
+// 7-8 (docs/uwp-constraints.md).
 //
 // MEASURED, 2026-07-30, console on 1.5.2.x Dev Mode:
 //
@@ -104,9 +101,9 @@ static void log_write(const char* msg) {
 // own measurement before anyone builds on it (#214).
 //
 // The probe stays because the answer is a property of the OS, not of this
-// build: a GameOS update could make either line flip, and a demo pipeline
-// planned around a stills slideshow should find that out from a log line rather
-// than from someone guessing again.
+// build: a GameOS update could make either line flip, and anyone planning a
+// capture feature should find that out from a log line rather than from
+// someone guessing again.
 //
 // A structured runtime-presence probe lives in capture_probe.cpp
 // (include/xllama/capture_probe.h). It does not activate a session or request
@@ -172,7 +169,7 @@ static void log_storage_probe() {
 // ---------------------------------------------------------------------------
 // Resource allotment probe (#457). An Xbox title designated as an App gets a
 // share of 2 to 4 cores; designated as a Game it gets exclusive cores, and
-// only while it is in the foreground with focus. A 2.4x slower Series X run
+// only while it is in the foreground with focus. A measured 2.4x slowdown
 // with the App designation is the reason this line exists: it states what the
 // process was actually given. The expanded-resources entry points are looked
 // up at run time, so a system without them reports "unavailable".
@@ -216,7 +213,7 @@ static void log_resource_probe() {
 }
 
 // ---------------------------------------------------------------------------
-// Is the audio-capture API surface even here? (Phase 16 WS-F, card H16.6)
+// Is the audio-capture API surface even here?
 //
 // Separate from [caprec] on purpose. That probe answers "can the app record its
 // own output"; this one answers "can the app hear the room", and they have
@@ -224,7 +221,7 @@ static void log_resource_probe() {
 // a tag would make both log lines ambiguous to whoever greps for one of them.
 //
 // This is free — two IsTypePresent calls — and it is deliberately NOT the
-// answer to WS-F. AudioGraph and MediaCapture are Universal contract types, so
+// answer to the microphone probe. AudioGraph and MediaCapture are Universal contract types, so
 // they are expected present even where capture is refused; §10b already records
 // the same trap for GraphicsCaptureSession, which is present and unusable. The
 // verdict comes from run_mic_probe's real 3-second capture. This line exists so
@@ -318,7 +315,7 @@ void App::OnLaunched(LaunchActivatedEventArgs const&) {
         // See include/xllama/capture_probe.h and docs/uwp-constraints.md §10b.1.
         ::xllama::probe_graphics_capture();
 
-        // C3: the device boundary is after the probes and Window.Activate().
+        // The device boundary is after the probes and Window.Activate().
         // Publishing is atomic; the loading UI polls it on its own dispatcher.
         {
             auto& startup = ::xllama::startup_progress();
@@ -338,7 +335,7 @@ void App::OnLaunched(LaunchActivatedEventArgs const&) {
             ::xllama::start_native_capture(m_controller->Root());
         }
 
-        // D1d (docs/gguf-gpu-decode.md): the same probe with the compositor's
+        // D1d: the same probe with the compositor's
         // D3D12 device alive — chat and the LAN API live in this process.
         std::wstring gpustep_inproc = flag_path_if_present(L"gpustep-inproc.flag");
         if (!gpustep_inproc.empty()) {
@@ -369,7 +366,7 @@ void App::OnLaunched(LaunchActivatedEventArgs const&) {
             std::thread([controller] {
                 winrt::init_apartment(); // MTA: WinRT sockets + ApplicationData
                 ::xllama::api::run_server();
-                // C3: run_server() binds and returns; a real "server-ready" phase
+                // run_server() binds and returns; a real "server-ready" phase
                 // is only published when the listener actually reached Running.
                 // No key, path or socket detail goes into the snapshot.
                 {
@@ -423,14 +420,11 @@ void App::OnLaunched(LaunchActivatedEventArgs const&) {
 // Headless bench mode — no XAML, no compositor D3D12 device
 //
 // The XAML compositor (D3D11on12 on Xbox) creates a process-wide D3D12 device
-// at Window.Activate(), before any OgaCreateModel. ORT GenAI's DML EP then
-// creates its own device through the Agility SDK device factory
-// (dml_helpers.cpp: CreateDeviceFactory(614) + factory->CreateDevice), which
-// collides with the compositor's in-box-runtime device and throws 887A0036
-// DXGI_ERROR_ALREADY_EXISTS. Running the bench without XAML leaves the process
-// D3D12-clean so the DML EP can initialise.
+// at Window.Activate(). Running the bench without XAML leaves the process with
+// no compositor device, so a headless workload starts from a clean D3D12
+// process.
 //
-// Entire headless path is Dev Mode / research only (not compiled into Store SKU).
+// Entire headless path is Dev Mode operator tooling (not compiled into Store SKU).
 // ---------------------------------------------------------------------------
 
 // Returns the wide path of LocalFolder\<name> if it exists, empty otherwise.
@@ -500,7 +494,7 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // real WinRT MTA — without it Start fails as 0x8027025b (gotcha 17).
         winrt::check_hresult(RoInitialize(RO_INIT_MULTITHREADED));
         winrt::init_apartment(); // CoInitializeEx MTA; pairs with RoInitialize
-        // C3: args/flag parsing starts here. Store SKU has no operator flags,
+        // Args/flag parsing starts here. Store SKU has no operator flags,
         // but the phase is still published so the UI sees a consistent timeline.
         ::xllama::startup_progress().enter(::xllama::StartupPhase::Args);
     #ifndef XLLAMA_STORE_SKU

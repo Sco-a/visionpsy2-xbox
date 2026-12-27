@@ -4,8 +4,7 @@ Install a CI MSVC package on an Xbox in Developer Mode. This fork
 targets the Xbox One S.
 This fork does not publish app packages to GitHub Releases. Download the
 `xllama-appx` artifact from the latest successful `build-uwp` workflow run
-on `main` (Actions tab). Research tags (`research-v*`) carry the paper
-package, not an app MSIX.
+on `main` (Actions tab).
 
 Two install paths: Device Portal in a browser (no repo checkout, no
 credentials file), or the command-line `deploy.sh` path below.
@@ -39,7 +38,7 @@ Read the real MSIX name off the artifact you downloaded.
 ### 1. Enable Developer Mode
 
 Xbox Developer Mode is a Microsoft program. You activate it with **your own**
-Partner Center app developer account. xllama does not provide one.
+Partner Center app developer account. This project does not provide one.
 
 Follow Microsoft's
 [Xbox Developer Mode activation](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/devkit-activation):
@@ -150,7 +149,7 @@ assume the **Game** designation (`uwp-constraints.md §5`).
 - A credentials file, e.g. `~/.config/xllama/xbox-env`:
 
   ```bash
-  export XBOX_IP=192.168.1.x
+  export XBOX_IP=<console-ip>
   export XBOX_USER=...
   export XBOX_PASS=...
   ```
@@ -174,8 +173,8 @@ Main CI packages can include changes not yet attached to a release tag. Inspect
 the selected run's exact `headSha` and successful status before downloading:
 
 ```bash
-# Example: verified 2026-09-28 run; choose the run for your target commit.
-XLLAMA_RUN_ID=36422945110
+# Pick the run for your target commit.
+XLLAMA_RUN_ID=<run-id>
 gh run view "$XLLAMA_RUN_ID" --repo Sco-a/visionpsy2-xbox --json headSha,conclusion
 gh run download "$XLLAMA_RUN_ID" --repo Sco-a/visionpsy2-xbox \
   --name xllama-appx --dir "/tmp/xllama-ci-${XLLAMA_RUN_ID}"
@@ -202,7 +201,7 @@ source ~/.config/xllama/xbox-env
 ./scripts/deploy.sh install-cert xllama-test.cer
 
 # VCLibs dependency: install once via the Device Portal UI
-#   https://<XBOX_IP>:11443 → My games & apps → Install → Microsoft.VCLibs.x64.14.00.appx
+#   https://<console-ip>:11443 → My games & apps → Install → Microsoft.VCLibs.x64.14.00.appx
 # (or add it as a dependency in the same WDP install dialog as the MSIX)
 
 # App — derive the name from what you downloaded rather than typing a
@@ -217,12 +216,11 @@ Notes:
 - **Upgrades within the same identity**: a higher version installs over the
   old one and **preserves** LocalState (models, settings, history). WDP
   refuses a same-version install with different contents.
-- **Any 1.5.x → 1.5.y is a normal in-place update**: same identity, LocalState
-  (models, settings, history, KV snapshots) is preserved.
-- ⚠️ **Upgrading from ≤1.4.x to 1.5.x is NOT an in-place update.** 1.5.0.0
-  changed the package identity (`VenereLabs.xllama` → `GianlucaMazza.xllama`):
-  it installs as a **new app**, and the old app's LocalState — downloaded
-  models, chat history, settings, training output — does **not** carry over.
+- **Historical identity note (upstream xllama):** before `Pithos.Xbox`, 1.5.0.0
+  changed the package identity (`VenereLabs.xllama` → `GianlucaMazza.xllama`).
+  That transition installs as a **new app**, and the old app's LocalState —
+  downloaded models, chat history, settings — does **not** carry over. Any
+  1.5.x → 1.5.y pair stays a normal in-place update within that identity.
   Migration steps:
   1. Install 1.5.0.0 (this section) — the old app can stay during the switch.
   2. **Launch the new app once** (`./scripts/deploy.sh start-app`) — its
@@ -244,9 +242,8 @@ On all builds that default is
 **VisionPsy2-490M Q4_K_M** (~0.24 GB, plus a ~0.11 GB vision projector). See
 [using-the-app.md](./using-the-app.md) from here.
 
-For image generation: not available in this build (no diffusion backend);
-the product accepts image input through the vision projector, it does not
-generate images.
+Image generation is not available in this build. The product accepts image
+input through the vision projector; it does not generate images.
 
 ## Troubleshooting
 
@@ -263,9 +260,9 @@ Known issues:
   this with `./scripts/deploy.sh install-cert xllama-test.cer`
   ([device-portal.md](./device-portal.md)).
 - **Install or first-launch model download fails with `0x80070070` (disk
-  full).** On Series S the Developer Mode partition had about 2.2–2.5 GB
-  free after activation — remove unused models from LocalState, or raise
-  the Developer Mode allocation (up to 90 GB, `uwp-constraints.md §9`).
+  full).** `LocalState` shares a 30 GiB volume with other sideloaded apps on
+  the tested console (`uwp-constraints.md §9`). Remove unused models from
+  LocalState or free space used by other sideloaded apps.
 - **Same-version install rejected.** Device Portal refuses a same-version
   package with different contents. Use a higher revision for an in-place
   update ([console-validation-runbook.md](./console-validation-runbook.md)).
@@ -275,25 +272,20 @@ Known issues:
 - **Provisioning fails with `"File move failed"`.** LocalState does not
   exist until the app has launched once after a clean install
   ([device-portal.md](./device-portal.md)).
-- **Coming from 1.4.x or earlier.** 1.5.0.0 changed the package identity
-  (`VenereLabs.xllama` → `GianlucaMazza.xllama`). It installs as a new app;
-  the old LocalState does not carry over. See the command-line notes above.
+- **Coming from a different package identity.** Each identity is a separate
+  app; LocalState does not carry over. The current identity is `Pithos.Xbox`;
+  see the command-line notes above for the historical upstream migration.
 - **Measured tok/s look low.** Check **App type** in Dev Home (tile → View
-  details). The published figures assume the **Game** designation
+  details). Measured figures assume the **Game** designation
   (`uwp-constraints.md §5`).
   - With the **App** designation the speed is normal only for the first few
-    seconds after launch. On a Series X the system then caps the app's CPU,
-    and text generation drops to about 40 % of the Game speed. With
-    `lfm25-350m` the drop starts about ten seconds after launch (about
-    61 tok/s) and settles at about 38 tok/s after 20 seconds, against about
-    100 tok/s with Game
-    ([#457](https://github.com/gianlucamazza/xllama/issues/457)). A quick
-    test right after launch therefore does not show the problem.
+    seconds after launch. The system then caps the app's CPU, and generation
+    slows substantially; a quick test right after launch therefore does not
+    show the problem and cannot substitute for a UI-process measurement.
   - A lower thread count does not help in that state; it is slower at every
-    step down from six (#457).
-  - From package 1.7.0.1587, the `[resources]` line in `xllama.log` shows
-    which allotment the app got: `app_memory_limit_mb=1024` is App, `5120`
-    is Game. The v1.7.0.0 release (package 1.7.0.1495) does not log it.
+    step down from six.
+  - The `[resources]` line in `xllama.log` shows which allotment the app got:
+    `app_memory_limit_mb=1024` is App, `5120` is Game.
   - The designation can reset to **App** after an install, so check
     **App type** again after each one:
     - An uninstall and reinstall can reset it. A build with a lower version
@@ -302,8 +294,7 @@ Known issues:
       `settings.json` and saved conversations (`chats\`). Copy what you want
       to keep first (`./scripts/deploy.sh fetch-file`).
     - An in-place upgrade to a higher version signed with another test
-      certificate (two CI packages, 1.7.0.1614 to 1.7.0.1626, on a Series X)
-      kept LocalState but reset the designation to **App**.
+      certificate can keep LocalState but reset the designation to **App**.
 - **Startup / logs (command-line host).** `./scripts/deploy.sh diagnose-startup`
   prints the process state, the app log, and any crash dumps.
   `./scripts/deploy.sh get-log` reads `xllama.log`; individual files:

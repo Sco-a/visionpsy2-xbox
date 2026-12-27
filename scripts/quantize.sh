@@ -4,7 +4,7 @@
 # Usage:
 #   ./scripts/quantize.sh [--imatrix FILE] input.gguf output.gguf [QUANT_TYPE]
 #
-# QUANT_TYPE defaults to Q4_K_M (recommended for Xbox Series S 8 GB budget).
+# QUANT_TYPE defaults to Q4_K_M (recommended for the 8 GB console budget).
 # --imatrix passes a calibration file (from llama-imatrix) to llama-quantize.
 # See llama.cpp docs for all supported types.
 
@@ -42,7 +42,7 @@ if [[ -z "$INPUT" || -z "$OUTPUT" ]]; then
 	exit 1
 fi
 
-# llama-quantize is built by our own presets, which vendor llama.cpp as a
+# llama-quantize is built by the repository presets, which vendor llama.cpp as a
 # subdirectory — there is no separate llama.cpp/build/ tree and configuring one
 # is not how this repo builds. LLAMA_QUANTIZE overrides for a hand-built binary.
 QUANTIZE_CANDIDATES=(

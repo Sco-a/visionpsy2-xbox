@@ -23,7 +23,7 @@ package `Pithos.Xbox`).
    operation and usage. Experiment logs, hypotheses, A/B trajectories,
    rejected-variant lists and agent working notes do not belong in repository
    docs; keep them outside version control. Historical results belong in dated
-   evidence/research files marked as historical, or in release notes.
+   evidence marked as historical, or in release notes.
 
 ## Documentation ownership
 
@@ -33,25 +33,25 @@ package `Pithos.Xbox`).
 | Reuse of inference code in a game (core vs UWP split, caveats a studio owns) | [reuse-in-a-game.md](./reuse-in-a-game.md)                                                                               |
 | System structure (modules, backends, KV, session, provisioning, LAN)         | [architecture.md](./architecture.md)                                                                                     |
 | Public C++ header API reference (no tok/s, no catalogue status)              | [sdk/](./sdk/) (numbers stay in [benchmarks.md](./benchmarks.md) / [model-matrix.md](./model-matrix.md))                 |
-| Community forks (what was taken, what was not, and why)                      | [community-forks.md](./community-forks.md)                                                                               |
+| Historical review of public upstream forks (taken / not taken, dated)        | [community-forks.md](./community-forks.md)                                                                               |
 | Sideload warnings (Developer Mode, certificate, LAN, model licences)         | [before-you-sideload.md](./before-you-sideload.md)                                                                       |
-| Narrative design decisions (why Xbox, session owner)                         | [design-decisions.md](./design-decisions.md); accepted ADRs stay in [adr/](./adr/)                                       |
-| Demo capture provenance                                                      | [screenshots/README.md](./screenshots/README.md)                                                                         |
+| Design decisions and rationale                                               | [design-decisions.md](./design-decisions.md); accepted ADRs stay in [adr/](./adr/)                                       |
+| Screenshots inventory                                                        | [screenshots/README.md](./screenshots/README.md)                                                                         |
 | Accepted structural decisions                                                | [adr/](./adr/), linked from architecture; accepted decisions remain immutable                                            |
 | Raw performance evidence                                                     | [`../bench/results/`](../bench/results/)                                                                                 |
 | Comparison policy                                                            | [`../bench/benchmark-summary.json`](../bench/benchmark-summary.json)                                                     |
 | Generated performance summary                                                | [benchmarks.md](./benchmarks.md) + [benchmarks-charts.html](./benchmarks-charts.html)                                    |
 | Bench methodology / CSV schema                                               | [`../bench/README.md`](../bench/README.md)                                                                               |
-| Model catalogue (runtime downloads) + backend selection                      | [model-selection.md](./model-selection.md) (narrative) + [`../models.tsv`](../models.tsv) (runtime data)                 |
+| Model catalogue and selection rules                                          | [model-selection.md](./model-selection.md) (narrative) + [`../models.tsv`](../models.tsv) (runtime data)                 |
 | Full model inventory (shipping, roles)                                       | [model-matrix.md](./model-matrix.md) (status SSOT; numbers still link to benchmarks.md)                                  |
 | UWP/AppContainer constraints (§1–§13)                                        | [uwp-constraints.md](./uwp-constraints.md)                                                                               |
-| Runtime NuGet pins                                                           | [recommended-config.md](./recommended-config.md) (narrative) + [`../uwp/packages.config`](../uwp/packages.config) (data) |
+| Runtime and build configuration                                              | [recommended-config.md](./recommended-config.md) (narrative) + [`../uwp/packages.config`](../uwp/packages.config) (data) |
 | LAN HTTP protocol                                                            | [api-endpoint.md](./api-endpoint.md)                                                                                     |
-| App gamepad UI (chat, settings, images)                                      | [using-the-app.md](./using-the-app.md)                                                                                   |
+| App gamepad UI (chat, settings, LAN API)                                     | [using-the-app.md](./using-the-app.md)                                                                                   |
 | Version / current product state                                              | [`../CHANGELOG.md`](../CHANGELOG.md) + [`../ROADMAP.md`](../ROADMAP.md)                                                  |
-| User-facing app release notes                                                | [releases/](./releases/) (one file per cut; numbers still link to [benchmarks.md](./benchmarks.md))                      |
+| Historical release notes                                                     | [releases/](./releases/)                                                                                                 |
 | Package identity / install & migration path                                  | [install-release.md](./install-release.md) (user) + `AGENTS.md` Versioning (dev)                                         |
-| Release readiness (dual SKU, licence matrix, App vs Game gate)               | [release-readiness.md](./release-readiness.md)                                                                           |
+| Release readiness (packaging, Store SKU, licence list, App vs Game)          | [release-readiness.md](./release-readiness.md)                                                                           |
 | Privacy policy (end-user draft)                                              | [privacy.md](./privacy.md)                                                                                               |
 | Agent / contributor quick map                                                | [`../AGENTS.md`](../AGENTS.md)                                                                                           |
 
@@ -84,7 +84,7 @@ path checklist for discovery — descriptions are not repeated.
 **Ops / install:** [install-release.md](./install-release.md) ·
 [before-you-sideload.md](./before-you-sideload.md) ·
 [device-portal.md](./device-portal.md) · [windows-dev-vm.md](./windows-dev-vm.md) ·
-[crossbuild-console.md](./crossbuild-console.md) (Windows host MSVC, or Linux → Xbox via uwp-crossbuild + openappx) ·
+[crossbuild-console.md](./crossbuild-console.md) ·
 [console-validation-runbook.md](./console-validation-runbook.md) ·
 [release-readiness.md](./release-readiness.md) · [privacy.md](./privacy.md) ·
 [releases/v1.11.0.md](./releases/v1.11.0.md) ·
@@ -93,7 +93,8 @@ path checklist for discovery — descriptions are not repeated.
 
 **Evidence / history:** [benchmarks.md](./benchmarks.md) ·
 [model-matrix.md](./model-matrix.md) ·
-[../CHANGELOG.md](../CHANGELOG.md) · [../ROADMAP.md](../ROADMAP.md)
+[../CHANGELOG.md](../CHANGELOG.md) · [../ROADMAP.md](../ROADMAP.md) ·
+[vendor-lifecycle-plan.md](./vendor-lifecycle-plan.md) (historical upstream runtime plan)
 
 **Decisions:** [adr/](./adr/)
 
@@ -120,17 +121,11 @@ python3 scripts/generate-benchmark-summary.py --check
 
 Both gates run in CI on every PR (`build-linux.yml`).
 
-`check-coherence.py` fails closed on drift (default model, catalogue ids,
-NuGet pins, API routes, console gates vs the runbook, stale download sizes,
-generated benchmark output, broken doc links, scripts referenced by docs).
-
-Spot-checked against code + evidence:
-
-| Fact                                      | SSOT                                                      | Status                                                         |
-| ----------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------- |
-| Default chat `visionpsy2-490m`            | `MainPage.cpp` `DefaultChatModelId`                       | OK                                                             |
-| Catalogue holds one model                 | `models.tsv` / `uwp/models/manifest.json`                 | OK (legacy lanes removed)                                      |
-| NuGet CppWinRT 2.0.240405.15 (no ORT/DML) | `packages.config`                                         | OK                                                             |
-| Package identity `Pithos.Xbox` (1.12.1.0) | `uwp/AppxManifest.xml`; migration in `install-release.md` | OK (identity changed at 1.5.0.0; no in-place update across it) |
-| One resident Session (GUI+API)            | `include/xllama/session_hub.h`                            | OK                                                             |
-| Catalogue download sizes                  | `models.tsv` `bytes`                                      | OK                                                             |
+`check-coherence.py` fails closed on drift it can verify offline: the default
+model against `models.tsv`, catalogue ids and roles, the C++/WinRT pin, the
+manifest version against `ROADMAP.md`, API routes code versus `api-endpoint.md`,
+console gates versus the validation script, generated `embed-web` and
+`models.tsv` outputs, CMake versus vcxproj bridge sources, merge conflict
+markers, relative links across every tracked Markdown file, and script paths
+referenced by the main docs. It does not validate external URLs or Markdown
+anchor targets.

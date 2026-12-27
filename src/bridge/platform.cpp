@@ -81,7 +81,7 @@ std::size_t peak_working_set_mb() noexcept {
     return 0;
 #else
     // Linux host: peak RSS from /proc (VmHWM is in kB). Was a hard 0 before —
-    // host coding/campaign benches then reported peak=0MB and looked broken.
+    // host coding benches then reported peak=0MB and looked broken.
     FILE* fp = std::fopen("/proc/self/status", "r");
     if (!fp)
         return 0;

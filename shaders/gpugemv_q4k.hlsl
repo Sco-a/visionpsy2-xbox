@@ -1,4 +1,4 @@
-// Phase 15 H6.1 (#228): Q4_K GEMV — dequant in register, no fp16 materialize.
+// Q4_K GEMV (#228): dequant in register, no fp16 materialize.
 // Layout matches ggml block_q4_K (144 B): half d, half dmin, scales[12], qs[128].
 // One thread per output row y[n]; loops over k/256 super-blocks.
 //

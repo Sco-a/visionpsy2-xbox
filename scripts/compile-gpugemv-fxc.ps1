@@ -127,7 +127,7 @@ function Compile-One {
         [string]$Source,
         [string]$Symbol,
         [string[]]$Defines = @(),
-        # P1.2 v2 kernels opt into /O2 /Gfp per call; the rest of the backend
+        # v2 kernels opt into /O2 /Gfp per call; the rest of the backend
         # keeps the coherent /Od baseline. Rollback is d3d12-gemm-v2.txt=0.
         [switch]$FastMath,
         # Diagnostic /Fc dump name (shaders/generated/dxil-dumps/<Dump>.txt).

@@ -19,10 +19,9 @@
 namespace xllama {
 
 struct ModelFile {
-    std::wstring
-        filename;        // local path under the model dir; may contain subdirs ("unet/model.onnx")
-    std::wstring remote; // asset name in the download source (release assets are flat);
-                         // empty = same as filename
+    std::wstring filename; // local path under the model dir; may contain subdirs
+    std::wstring remote;   // asset name in the download source (release assets are flat);
+                           // empty = same as filename
     uint64_t approx_bytes; // 0 = unknown; progress bar + skip-if-present completeness
     // Lowercase SHA-256 of the complete file. Empty is permitted only for
     // legacy/custom Dev Mode entries; trusted catalogue entries must provide it.
@@ -74,15 +73,12 @@ class ModelDownloader {
 
 // One entry of the model catalogue (models/manifest.json). An empty hf_base_url
 // means the model cannot be auto-downloaded (USB/Device-Portal provisioning only).
-// kind selects the consumer AND the backend: "ort-genai" (default, chat picker,
-// ORT GenAI backend) or "gguf" (chat picker, llama.cpp backend). The gguf path
-// is CPU-only on Xbox (no EP routing — llama.cpp UWP build is CPU-only) but
-// KV-reuse IS enabled via a persistent llama_context (turn-2 prefill 4.07×, see
-// docs/benchmarks.md).
+// kind selects the consumer: "gguf" (chat picker, llama.cpp backend on D3D12).
+// This fork ships llama.cpp/GGUF models only.
 struct ManifestEntry {
     std::wstring name;
     std::wstring display;
-    std::wstring kind{L"ort-genai"};
+    std::wstring kind{L"gguf"};
     std::wstring hf_base_url;
     std::vector<ModelFile> files;
     // Optional vision projector, relative to the model dir. Empty = look for a
@@ -154,10 +150,10 @@ inline std::wstring manifest_mmproj_file(const ManifestEntry& e) {
 SessionParams CatalogueSessionParams(const std::string& model);
 
 // True when the model dir is usable without a download: .complete marker, a
-// WDP/USB upload (genai_config.json or *.gguf present), bundled in the MSIX
-// (ORT or GGUF; GGUF is loaded in place, see resolve_model_path), or on
-// removable storage at xllama\models\<name>. This LOOSE form accepts any
-// gguf/ORT layout and cannot tell a stale quant from the current one.
+// WDP/USB upload (*.gguf present), bundled in the MSIX (loaded in place, see
+// resolve_model_path), or on removable storage at xllama\models\<name>.
+// This LOOSE form accepts any GGUF layout and cannot tell a stale quant from
+// the current one.
 bool IsModelProvisioned(std::wstring const& model_name);
 
 // Expected-aware form: a dir counts as provisioned only if it holds the manifest's

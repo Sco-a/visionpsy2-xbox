@@ -8,16 +8,16 @@
 #   ./scripts/validate-api.sh <spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all>
 #
 #   spike  bind gate only: GET / -> HTTP 200 (proves the StreamSocketListener
-#          survives the Series S firewall/PLM). No inference.
+#          survives the console firewall/PLM). No inference.
 #   health GET /health -> 200 with status/service/version/api/capabilities.
 #          Never protected by the API key. Capability-gated additions are
 #          checked here, not assumed.
-#   backend C8 opt-in D3D12 gate (manual, not in `all`). Set D3D12_KV_OPS=1
+#   backend opt-in D3D12 gate (manual, not in `all`). Set D3D12_KV_OPS=1
 #          [and D3D12_FLASH_ATTN=1 D3D12_SHORTCONV_FUSED=1] to deploy the
 #          LocalState knobs, run a temp=0 chat, and check set_rows/cpy/concat
 #          and shortconv_fused markers in xllama.log. Knobs are removed and
 #          the app restarted afterwards. Snapshot/TDR/A/B remain manual gates.
-#   auth   optional LocalState\api-key.txt Bearer gate (C1). Capability-gated
+#   auth   optional LocalState\api-key.txt Bearer gate. Capability-gated
 #          by capabilities.api_key in /health: skipped on older builds. When
 #          active: /health 200, OPTIONS 204, no header and wrong Bearer 401
 #          with error.type authentication_error + numeric error.code, correct
@@ -50,8 +50,7 @@
 #          tools+functions is 400, tool_choice none stays plain chat, and an
 #          oversized tools array is 400 "prompt too long" with
 #          context_length_exceeded. TOOLS_MODEL (default MODEL) must be a GGUF
-#          with a chat template; ORT_MODEL, when set, names an ONNX model that
-#          must answer 400.
+#          with a chat template.
 #   framing exact HTTP framing (ADR 0006): negative/conflicting/oversized
 #          Content-Length, chunked, a short body and a stalled body are refused
 #          (400/400/413/411/400/408) and a refused POST appends no sample.
@@ -70,10 +69,9 @@
 #          native stream holds the permit, options.num_ctx on both protocols,
 #          and the keep_alive lease, expiry and unload of a model the API
 #          loads (/api/ps). MODEL is a GGUF chat model and
-#          TOOLS_MODEL (default MODEL) a tool-capable GGUF; ORT_MODEL, when
-#          set, must be refused by the native routes. API_COMPAT_SDKS=1 also
-#          runs the installed `openai` and `ollama` Python packages. Not part
-#          of `all`.
+#          TOOLS_MODEL (default MODEL) a tool-capable GGUF. API_COMPAT_SDKS=1
+#          also runs the installed `openai` and `ollama` Python packages. Not
+#          part of `all`.
 #   all    spike + health + auth + discovery + chat + stream + admission + embed + budget + tools + framing + pull.
 #
 # Requires: an installed xllama build with the endpoint, a chat model already in
@@ -141,7 +139,7 @@ def usage_problem(usage, reasoning):
     return ""
 '
 
-# Pithos-additive contract helpers (C1/C5). Kept as one exported Python block
+# Pithos-additive contract helpers. Kept as one exported Python block
 # so tests/test_api_framing_status.py can exec the exact code CI runs instead
 # of a second copy of the rules. See docs/api-endpoint.md "Pithos-compatible
 # additions".
@@ -371,7 +369,7 @@ if caps.get("catalog"):
         for key in ("id", "display", "kind", "role", "n_ctx", "size_bytes", "installed",
                     "pullable", "capabilities"):
             assert key in entry, (key, entry)
-        assert entry["kind"] in ("gguf", "ort-genai"), entry
+        assert entry["kind"] == "gguf", entry
         assert isinstance(entry["size_bytes"], int) and entry["size_bytes"] >= 0, entry
         assert isinstance(entry["n_ctx"], int) and entry["n_ctx"] > 0, entry
         for key in ("installed", "pullable"):
@@ -400,7 +398,7 @@ else:
 	return 1
 }
 
-# --- health and optional API key (C1/C7) -----------------------------------
+# --- health and optional API key -------------------------------------------
 
 validate_health() {
 	echo "=== health: /health is public and well formed ==="
@@ -439,8 +437,8 @@ fetch_api_log() {
 	printf '%s\n' "${dest}"
 }
 
-# A capability gate, not a hard gate: a build without C1 has no api_key
-# capability and must not fail the suite for a planned feature.
+# A capability gate, not a hard gate: a build without the api_key capability
+# is skipped rather than failed.
 validate_auth() {
 	printf '%s\n' '=== auth: optional LocalState\api-key.txt Bearer gate ==='
 	local health key log_path verdict=0
@@ -453,7 +451,7 @@ except Exception:
     caps = {}
 sys.exit(0 if caps.get("api_key") is True else 1)
 '; then
-		echo "  note: /health does not advertise capabilities.api_key: skipped (C1 not landed)"
+		echo "  note: /health does not advertise capabilities.api_key: skipped"
 		return 0
 	fi
 
@@ -523,14 +521,14 @@ PYAUTH
 	return $verdict
 }
 
-# --- C8 backend knobs (manual console gate) ---------------------------------
+# --- backend knobs (manual console gate) ------------------------------------
 
 # Deploys the opt-in D3D12 knobs, runs one deterministic chat, and checks the
 # phase markers in xllama.log. Snapshot/context_shift, TDR and the 20-pair A/B
-# remain operator gates (docs/gguf-gpu-decode.md); this script proves only the
+# remain operator gates; this script proves only the
 # wiring and that temp=0 text still arrives. Default: skipped, no app restart.
 validate_backend() {
-	echo "=== backend: C8 d3d12-kv-ops / shortconv-fused wiring ==="
+	echo "=== backend: d3d12-kv-ops / shortconv-fused wiring ==="
 	local want_kv="${D3D12_KV_OPS:-0}" want_short="${D3D12_SHORTCONV_FUSED:-0}"
 	local want_fa="${D3D12_FLASH_ATTN:-0}" model="${BACKEND_MODEL:-$MODEL}"
 	local name code log_path verdict=0
@@ -740,7 +738,7 @@ except Exception:
 	fi
 
 	# #595: the same request again finds its prompt in the resident KV, so most
-	# of it is reported as cached (a GGUF model; ORT prefills everything).
+	# of it is reported as cached.
 	# Explicit text must accept the same prompt as the omitted response_format.
 	local cached text_req
 	text_req=$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); r["response_format"]={"type":"text"}; print(json.dumps(r))' "$req")
@@ -1429,54 +1427,6 @@ print("ok" if m.get("content") and not m.get("tool_calls") else "unexpected " + 
 		verdict=1
 	fi
 
-	# E. optional: an ONNX session has no GGUF template, so a proposal is 400.
-	if [[ -n "${ORT_MODEL:-}" ]]; then
-		req=$(printf '{"model":"%s","messages":[{"role":"user","content":"hi"}],"tools":%s}' "$ORT_MODEL" "$schema")
-		code=$(post_chat "$req" "${TMPDIR_LOCAL}/tools-e.json")
-		check=$(python3 -c '
-import json, sys
-e = json.load(open(sys.argv[1]))["error"]
-assert "tools require a GGUF chat template" in e["message"], e
-assert e.get("code") == "tools_unsupported_for_model", e
-assert e.get("param") == "model", e
-assert e.get("type") == "xllama_error", e
-print("ok")
-' "${TMPDIR_LOCAL}/tools-e.json" 2>&1 | tail -n1 || true)
-		if [[ "$code" == "400" && "$check" == "ok" ]]; then
-			echo "  E ok: ONNX tool proposal refused with 400 tools_unsupported_for_model"
-		else
-			echo "  E FAIL: HTTP ${code}: ${check:0:160}"
-			verdict=1
-		fi
-
-		if curl -fsS -m 10 "${API_URL}/v1/models" | python3 -c '
-import json, sys
-active = [m["id"] for m in json.load(sys.stdin)["data"] if m.get("active")]
-sys.exit(0 if active == [sys.argv[1]] else 1)
-' "$tools_model"; then
-			echo "  E1 ok: rejected ONNX proposal kept the GGUF resident"
-		else
-			echo "  E1 FAIL: rejected ONNX proposal changed the resident model"
-			verdict=1
-		fi
-
-		req=$(printf '{"model":"%s","messages":[{"role":"user","content":"Say hello."}],"tools":%s,"tool_choice":"none","max_tokens":32,"temperature":0}' "$ORT_MODEL" "$schema")
-		code=$(post_chat "$req" "${TMPDIR_LOCAL}/tools-e-plain.json")
-		check=$(python3 -c '
-import json, sys
-m = json.load(open(sys.argv[1]))["choices"][0]["message"]
-print("ok" if m.get("content") and not m.get("tool_calls") else "unexpected " + str(m)[:120])
-' "${TMPDIR_LOCAL}/tools-e-plain.json" 2>&1 | tail -n1 || true)
-		if [[ "$code" == "200" && "$check" == "ok" ]]; then
-			echo "  E2 ok: ONNX with tool_choice none answered as plain chat"
-		else
-			echo "  E2 FAIL: HTTP ${code}: ${check:0:160}"
-			verdict=1
-		fi
-	else
-		echo "  E skipped: set ORT_MODEL to check the ONNX 400"
-	fi
-
 	# F. tool definitions alone overflow n_ctx: 400 with the existing prefix and
 	#    code context_length_exceeded. The schema is never dropped (ADR 0004).
 	req=$(python3 - <<'PYTOOLS'
@@ -1618,7 +1568,7 @@ embed)
 	;;
 compat)
 	validate_spike || exit 1
-	compat_args=(--tool-model "${TOOLS_MODEL:-$MODEL}" --ort-model "${ORT_MODEL:-}")
+	compat_args=(--tool-model "${TOOLS_MODEL:-$MODEL}")
 	if [[ "${API_COMPAT_SDKS:-0}" == 1 ]]; then compat_args+=(--sdks); fi
 	python3 "${SCRIPT_DIR}/validate-api-compat.py" "$API_URL" "$MODEL" "${compat_args[@]}"
 	;;

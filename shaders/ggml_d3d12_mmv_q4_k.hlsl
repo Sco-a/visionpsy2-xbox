@@ -1,5 +1,5 @@
 // ggml backend d3d12: Q4_K x q8_K matmul (decode and per-column prefill).
-// Lane mapping of shaders/gpugemv_q4k_rows.hlsl (H6.3) plus tensor strides and
+// Lane mapping of shaders/gpugemv_q4k_rows.hlsl plus tensor strides and
 // the column index. block_q4_K = 144 B; block_q8_K = { float d; int8 qs[256];
 // int16 bsums[16]; } = 292 B, both 4-byte aligned. Per super-block, like
 // ggml_vec_dot_q4_K_q8_K: (d * d_y) * sum(sc * q4 * q8) - (dmin * d_y) * sum(m * q8).

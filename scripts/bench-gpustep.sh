@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# bench-gpustep.sh — GGUF GPU decode probe D1 on the console (docs/gguf-gpu-decode.md).
+# bench-gpustep.sh — GGUF GPU decode probe D1 on the console.
 #
 # Runs gpustep.flag (headless process) then gpustep-inproc.flag (inside the XAML
 # process, D1d), merges both CSVs and prints the D1 ladder via
 # xllama-cli --gpustep-verdict (the gates have one home: include/xllama/gpustep.h).
 #
-# Prerequisites: CI MSVC package installed on Series S; a host xllama-cli build
+# Prerequisites: CI MSVC package installed on the target console; a host xllama-cli build
 # (linux-release or linux-test) or XLLAMA_CLI=/path/to/xllama-cli.
 # Usage:
 #   source ~/.config/xllama/xbox-env

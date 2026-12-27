@@ -14,9 +14,9 @@ void trim_tokens_for_pooling(std::vector<int32_t>& tokens, PoolingType pooling, 
         return;
 
     // MEAN and CLS pool the full sequence: the embedding is computed from all
-    // token embeddings, so we keep the prefix (the start of the sequence matters).
+    // token embeddings, so keep the prefix (the start of the sequence matters).
     // LAST and NONE read the final token: the embedding is the last position,
-    // so we keep the suffix (the end of the sequence matters).
+    // so keep the suffix (the end of the sequence matters).
     switch (pooling) {
     case PoolingType::Mean:
     case PoolingType::Cls:

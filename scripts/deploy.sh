@@ -7,7 +7,7 @@
 #   deploy.sh install-cert <cert.cer>                    Install a trust certificate on the console
 #   deploy.sh upload-file <local> <pfn> [remote-dir] [remote-name]  Upload to LocalFolder (auto-creates subdir)
 #   deploy.sh upload-dir <local-dir> <pfn> <remote-dir>  Upload all files in a directory to LocalFolder/<remote-dir>/
-#   deploy.sh mkdir-localstate <pfn> <relpath>           Create directory in LocalState (e.g. models\Phi-3.5)
+#   deploy.sh mkdir-localstate <pfn> <relpath>           Create directory in LocalState (e.g. models\visionpsy2-490m)
 #   deploy.sh pfn   (highest registered version; warns on stderr if several are live)                                        Print installed xllama package full name
 #   deploy.sh get-log [pfn]                              Print LocalState/xllama.log
 #   deploy.sh fetch-file <pfn> <name> <local-out> [subdir]  Download a LocalState file
@@ -173,14 +173,14 @@ delete_file() {
 }
 
 # Create a directory inside LocalState.
-# relpath: e.g. "models" or "models\\Phi-3.5-mini-instruct-onnx-gpu"
+# relpath: e.g. "models" or "models\\visionpsy2-490m"
 # WDP requires path=<parent> + newfoldername=<leaf> as separate query params.
 mkdir_localstate() {
 	local pfn="$1"
 	local relpath="$2"
 
 	# Create every path component from root downward so parent dirs always exist.
-	# relpath uses backslash as separator: e.g. "models\\Phi-3.5-mini-instruct-onnx-gpu"
+	# relpath uses backslash as separator: e.g. "models\\visionpsy2-490m"
 	# tr '\134' splits on backslash (octal 134) without triggering SC2141/SC1003.
 	local parent_param="%5CLocalState"
 	local accumulated=""
@@ -273,11 +273,12 @@ stop_app() {
 	# start_app has always encoded correctly (aumid_for_pfn), which is why that
 	# half worked.
 	#
-	# Measured on Series S, 2026-08-10:
+	# Measured on console, 2026-08-10:
 	#   running     -> 200, empty body, process gone
 	#   not running -> 400 {"ErrorMessage":"Failed to terminate the application."}
 	#                  (an UNINSTALLED package answers identically — the device
-	#                   cannot tell "stopped" from "not there", so neither can we)
+	#                   cannot tell "stopped" from "not there", so neither can
+	#                   the script)
 	#   raw pfn     -> 400 {"ErrorMessage":"Failed to decode expected base64 ..."}
 	# Not-running is success for a caller whose intent is "make sure it is not
 	# running"; a decode error is not, and must not be swallowed again.
@@ -419,7 +420,7 @@ fi
 # -----------------------------------------------------------------------
 # Sub-command: upload-file
 #   upload-file <local-path> <package-full-name> [remote-dir] [remote-name]
-#   remote-dir: e.g. "models\\Phi-3.5-mini-instruct-onnx-directml" → LocalFolder\models\...\
+#   remote-dir: e.g. "models\\visionpsy2-490m" → LocalFolder\models\...\
 #               ""  → LocalFolder\
 #   Auto-creates the remote-dir hierarchy before uploading.
 # -----------------------------------------------------------------------
@@ -451,8 +452,8 @@ if [[ "${1:-}" == "upload-file" ]]; then
 	fi
 
 	# WDP names the remote file after the multipart filename; default is the
-	# local basename, override with [remote-name] (e.g. upload x-v2.onnx as
-	# model.onnx without a local rename).
+	# local basename, override with [remote-name] (e.g. upload a local file under
+	# the device catalogue filename without a local rename).
 	REMOTE_NAME="${REMOTE_NAME:-$(basename "$LOCAL_PATH")}"
 	printf 'Uploading %s → LocalState\\%s\\%s ...\n' "$(basename "$LOCAL_PATH")" "$REMOTE_DIR" "$REMOTE_NAME"
 	wdp_upload_file_request \
@@ -467,7 +468,7 @@ fi
 #   upload-dir <local-dir> <package-full-name> <remote-dir>
 #   Uploads every file inside local-dir to LocalFolder\remote-dir\.
 #   Creates the remote dir first.
-#   Usage: deploy.sh upload-dir ./Phi-3.5-onnx-directml/ $PFN "models\\Phi-3.5-mini-instruct-onnx-directml"
+#   Usage: deploy.sh upload-dir ./visionpsy2-490m/ $PFN "models\\visionpsy2-490m"
 # -----------------------------------------------------------------------
 if [[ "${1:-}" == "upload-dir" ]]; then
 	LOCAL_DIR="${2:-}"
@@ -557,7 +558,7 @@ APPX_DIR=$(dirname "$APPX")
 
 # #603: installing in place a version that is already installed leaves the
 # console dropping every inbound connection on the LAN API port while the app
-# logs "listening" (one such install is enough on Series S, app stopped first
+# logs "listening" (one such install is enough on console, app stopped first
 # or not); restarting the app does not help, a newer revision does. A version
 # that is already registered is therefore not installed again: there is
 # nothing to update, and a harness that reinstalls per run keeps the package

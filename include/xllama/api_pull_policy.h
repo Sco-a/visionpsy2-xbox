@@ -20,12 +20,8 @@ struct PullModelDescriptor {
 };
 
 inline std::string resolve_pull_model_name(const std::string& name) {
-    if (name == "bge-m3")
-        return "embed-bge-m3";
-    if (name == "nomic-embed-text-v2-moe")
-        return "embed-nomic-v2-moe";
-    if (name == "qwen3-embedding:4b")
-        return "embed-qwen3-4b";
+    // The catalogue carries no embedding model today; a GGUF embedding model
+    // installed through a LocalState manifest override keeps its own id.
     return name;
 }
 
@@ -43,7 +39,7 @@ inline bool api_pull_model_allowed(const PullModelDescriptor& model) {
     if (!model.trusted_catalogue || model.name.empty() ||
         model.source_url.rfind("https://", 0) != 0 || model.sha256_pins.empty())
         return false;
-    if (model.kind != "gguf" && model.kind != "ort-genai")
+    if (model.kind != "gguf")
         return false;
     if (model.role == "embedding" && model.kind != "gguf")
         return false;

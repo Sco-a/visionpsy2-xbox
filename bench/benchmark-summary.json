@@ -1,7 +1,7 @@
 {
   "_comment": "Benchmark row-selection policy for scripts/generate-benchmark-summary.py. rows is empty while the catalogue's product model has no shipping console bench yet: legacy-model rows were purged with their models. A row lands here only after host smoke, then a console bench, then a manifest entry (AGENTS.md: measured is not shipped). quality / standard / kv_reuse_sources follow the same rule: the sections render empty until the product model has the matching runs.",
   "schema_version": 1,
-  "repeat_selection": "Each row's selector may resolve to a single measurement or to several recorded repeats. A repeat carries a non-zero run_index column (W1.1); the bench drivers append every recorded run rather than a pre-averaged median. When two or more repeats match a selector, the generated summary reports the median across them and a decode min-max spread; a newer repeated measurement supersedes any legacy rows for the same selector. A row with no run_index is a single measurement and is marked 'single run'. This is why 'select' still governs only which atomic legacy row is chosen.",
+  "repeat_selection": "Each row's selector may resolve to a single measurement or to several recorded repeats. A repeat carries a non-zero run_index column; the bench drivers append every recorded run rather than a pre-averaged median. When two or more repeats match a selector, the generated summary reports the median across them and a decode min-max spread; a newer repeated measurement supersedes any legacy rows for the same selector. A row with no run_index is a single measurement and is marked 'single run'. This is why 'select' still governs only which atomic legacy row is chosen.",
   "rows": [],
   "quality": {},
   "kv_reuse_sources": [],

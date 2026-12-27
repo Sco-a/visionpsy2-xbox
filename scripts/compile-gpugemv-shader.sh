@@ -2,10 +2,10 @@
 # compile-gpugemv-shader.sh — AOT-compile Q4_K GEMV shaders to C headers.
 #
 # Compiles:
-#   shaders/gpugemv_q4k.hlsl        → gpugemv_q4k_dxil.h        (naive, H6.1)
-#   shaders/gpugemv_q4k_wave32.hlsl → gpugemv_q4k_wave32_dxil.h (H6.2 LDS-red)
-#   shaders/gpugemv_q4k_rows.hlsl   → gpugemv_q4k_rows_dxil.h   (H6.3 multi-row)
-#   shaders/gpugemv_q4k_dot4.hlsl   → gpugemv_q4k_dot4_dxil.h   (H6.3 int8 dot, cs_6_4)
+#   shaders/gpugemv_q4k.hlsl        → gpugemv_q4k_dxil.h        (naive)
+#   shaders/gpugemv_q4k_wave32.hlsl → gpugemv_q4k_wave32_dxil.h (LDS-red)
+#   shaders/gpugemv_q4k_rows.hlsl   → gpugemv_q4k_rows_dxil.h   (multi-row)
+#   shaders/gpugemv_q4k_dot4.hlsl   → gpugemv_q4k_dot4_dxil.h   (int8 dot, cs_6_4)
 #   shaders/ggml_d3d12_mmv_{q4_0,q4_k,q6_k,q5_k,iq4_xs,iq3_xxs}.hlsl →
 #     ggml_d3d12_mmv_*_t{64,128}_dxil.h (cs_6_4)
 #     (D2 backend; one blob per thread-group width, -D NUM_THREADS)

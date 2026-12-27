@@ -1,29 +1,50 @@
 {
-  "purpose": "Shape speed gate (docs/shape-gate-plan.md). Random-weight lfm2 GGUFs built by scripts/make-shape-gguf.py. Speed only: these files are not models.",
+  "purpose": "Shape speed gate. Synthetic random-weight GGUFs built by scripts/make-shape-gguf.py. Speed only: these files are not models.",
   "shapes": [
     {
       "id": "ref-230m",
-      "note": "calibration clone of lfm25-230m",
+      "note": "synthetic shape for the GGUF speed gate",
       "n_layer": 14,
       "n_embd": 1024,
       "n_ff": 2560,
-      "attn_layers": [2, 4, 6, 8, 10, 12]
+      "attn_layers": [
+        2,
+        4,
+        6,
+        8,
+        10,
+        12
+      ]
     },
     {
       "id": "ref-350m",
-      "note": "calibration clone of lfm25-350m",
+      "note": "synthetic shape for the GGUF speed gate",
       "n_layer": 16,
       "n_embd": 1024,
       "n_ff": 4608,
-      "attn_layers": [2, 5, 8, 10, 12, 14]
+      "attn_layers": [
+        2,
+        5,
+        8,
+        10,
+        12,
+        14
+      ]
     },
     {
       "id": "ref-1.2b",
-      "note": "calibration clone of lfm25-1.2b-instruct; iso-parameter anchor for d* and v*",
+      "note": "synthetic shape for the GGUF speed gate",
       "n_layer": 16,
       "n_embd": 2048,
       "n_ff": 8192,
-      "attn_layers": [2, 5, 8, 10, 12, 14]
+      "attn_layers": [
+        2,
+        5,
+        8,
+        10,
+        12,
+        14
+      ]
     },
     {
       "id": "d8",
@@ -60,7 +81,14 @@
       "n_embd": 2048,
       "n_ff": 8192,
       "n_vocab": 32768,
-      "attn_layers": [2, 5, 8, 10, 12, 14]
+      "attn_layers": [
+        2,
+        5,
+        8,
+        10,
+        12,
+        14
+      ]
     },
     {
       "id": "v16k",
@@ -69,7 +97,14 @@
       "n_embd": 2048,
       "n_ff": 8192,
       "n_vocab": 16384,
-      "attn_layers": [2, 5, 8, 10, 12, 14]
+      "attn_layers": [
+        2,
+        5,
+        8,
+        10,
+        12,
+        14
+      ]
     }
   ]
 }

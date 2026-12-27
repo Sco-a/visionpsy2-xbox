@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 //
 // Logit-parity harness: portable dump of a single token's logit vector plus a
-// JSON metadata sidecar. Shared by both text backends (llama.cpp and ORT) so
-// their dumps are byte-compatible and can be diffed by scripts/compare-logits.py.
+// JSON metadata sidecar. Shared by the CLI and device harness so their dumps
+// are byte-compatible and can be diffed by scripts/compare-logits.py.
 //
 // Format:
 //   <path>        raw float32 little-endian, `vocab_size` values (last token)

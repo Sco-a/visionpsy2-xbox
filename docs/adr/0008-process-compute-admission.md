@@ -1,8 +1,11 @@
 # ADR 0008: Process-wide compute-job admission
 
-Status: Proposed
+Status: Accepted
 
-Proposed for owner acceptance. Resolves audit finding F08 and records Proposal C.
+Accepted; shipped in 1.7.0 (2026-11-10). Note: the diffusion and device
+training lanes named in the original decision were later removed from this
+fork; the permit still guards chat, embeddings, startup pre-load and post-pull
+model loading.
 
 ## Context
 

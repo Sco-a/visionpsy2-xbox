@@ -184,7 +184,7 @@ inline PrefixSnapshotPlan plan_prefix_snapshot(size_t common, size_t resident_n,
     return plan;
 }
 
-// C6 — one hash for both the disk snapshot key and its sidecar checksum.
+// One hash for both the disk snapshot key and its sidecar checksum.
 // Not cryptographic: a collision can at worst select a wrong snapshot, and the
 // caller refuses that snapshot when its token prefix does not match the prompt.
 constexpr uint64_t prefix_snapshot_hash(std::string_view bytes,
@@ -197,7 +197,7 @@ constexpr uint64_t prefix_snapshot_hash(std::string_view bytes,
     return h;
 }
 
-// C6 — decide what a snapshot restored from disk can do for a new prompt.
+// Decide what a snapshot restored from disk can do for a new prompt.
 // The saved sequence stands in for the resident KV; the disk format keeps only
 // the longest checkpoint, so its token count is the whole checkpoint list.
 // |common| is the number of leading tokens the saved sequence shares with the

@@ -136,8 +136,8 @@ python3 -m unittest tests/test_validate_benchmark.py tests/test_benchmark_sideca
   tests/test_api_framing_status.py \
   tests/test_measure_api_ttfb.py \
   tests/test_catalog_licenses.py tests/test_package_notices.py \
-  tests/test_redact_recorded_path.py tests/test_phase16_coding.py \
-  tests/test_dependency_monitoring.py \
+  tests/test_redact_recorded_path.py \
+  tests/sdk_chat_journey.py tests/test_dependency_monitoring.py \
   tests/test_d3d12_layer_log.py tests/test_d3d12_selftest.py tests/test_bench_kv_driver.py tests/test_eval_standard.py tests/test_hellaswag_token_mean.py \
   tests/test_eval_standard_generative.py tests/test_benchmark_summary_standard.py tests/test_models_tsv.py \
   tests/test_apply_llama_patches.py tests/test_distributed_inference_model.py
@@ -191,8 +191,8 @@ find . -path ./llama.cpp -prune -o -path ./build -prune -o -path ./build-uwp-tes
 
 - Markdown: **prettier 3.9.6**, `.prettierrc` (`proseWrap: preserve`). It
   formats every tracked `*.md` / `*.markdown` except paths in
-  `.prettierignore` (`llama.cpp/`, build trees, the byte-identical
-  `bench/results/` receipts).
+  `.prettierignore` (`llama.cpp/`, build trees, `uwp/packages/`, `cache_dir/`,
+  `node_modules/`, and `bench/results/`).
 
 ```bash
 npx prettier@3.9.6 --write path/to/file.md
@@ -214,16 +214,15 @@ src/main.cpp        Linux CLI entry point (argument parsing in src/bridge/cli.cp
 uwp/                C++/WinRT app, LAN API, headless flags, AppxManifest, vcxproj
   ../models.tsv          Catalogue data (runtime downloads)
   packages.config        NuGet pins
-tests/              doctest (test_*.cpp) plus a few unittest modules
+tests/              doctest (test_*.cpp) plus Python unittest modules
 scripts/            Deploy, bench, validate, crossbuild, coherence
 tools/              Catalogue and frontend embedding helpers (gen-models-tsv, embed-web)
 docs/               SSOT map is docs/README.md
 shaders/            HLSL and generated DXIL for the GPU probes and the d3d12 backend
 bench/              Raw results and comparison policy
-demo/               Capture scripts: what the demo video records, reviewable in a PR
 patches/            llama.cpp patches applied by scripts/apply-llama-patches.sh
 llama.cpp/          Submodule. Do not edit in place.
-LICENSES/           Upstream licence texts (models-v1 + MSIX runtime notices; SOURCES.md)
+LICENSES/           Redistributed runtime licence text (llama.cpp-LICENSE) and SOURCES.md.
 cmake/              CMake helpers
 ```
 
@@ -275,15 +274,14 @@ Python gates above, configures `linux-test`, builds, and runs ctest.
 
 UWP CI is `.github/workflows/build-uwp.yml` on `windows-2022`:
 
-| Artifact               | What it is                                                 |
-| ---------------------- | ---------------------------------------------------------- |
-| `xllama-appx`          | Shipping package: unified variant (llama.cpp only, no ORT) |
-| `xllama-appx-llamacpp` | Bench-only llama.cpp lane, not the pad chat build          |
-| `xllama-appx-store`    | Store SKU, only `workflow_dispatch` with `store_sku=true`  |
+| Artifact            | What it is                                                |
+| ------------------- | --------------------------------------------------------- |
+| `xllama-appx`       | Shipping package: unified variant (llama.cpp only)        |
+| `xllama-appx-store` | Store SKU, only `workflow_dispatch` with `store_sku=true` |
 
 That CI MSVC package is the shipping and measurement path on the Xbox One S. A
-Linux `scripts/crossbuild-uwp.sh` package can launch; ORT/GenAI, first boot,
-and uptime are not the product claim. See
+Linux `scripts/crossbuild-uwp.sh` package can launch; first boot and uptime
+are not the product claim. See
 [docs/crossbuild-console.md](docs/crossbuild-console.md).
 
 Local UWP package:
@@ -389,9 +387,9 @@ If you change a contract, update the owning doc in the same PR
   (`scripts/provision-models.sh` or `install-latest-build.sh --provision`).
 - New text benchmarks require an explicit hardware declaration (`--hardware` or
   `XLLAMA_BENCH_HARDWARE`); `-declared` labels are operator statements, not
-  detected hardware. Series X XAB currently accepts text only. See
-  `bench/README.md` for migration and device-receipt requirements.
-- A Linux tok/s number is not a Series S result. Numbers ship only from
+  detected hardware. See `bench/README.md` for hardware labels and device-receipt
+  requirements.
+- A Linux tok/s number is not a console result. Numbers ship only from
   `bench/results/` through `generate-benchmark-summary.py` into
   `docs/benchmarks.md`.
 

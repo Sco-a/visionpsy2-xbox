@@ -7,7 +7,7 @@
 // and enabling it measured zero benefit (uwp-constraints.md §1). So a model's
 // admissibility is decided by how much heap this process can commit under
 // GameOS, and that number has never been measured: `avail_phys` 5.0 GB is a
-// single incidental log line, and the 3.5 GB peak gate is an H4 acceptance
+// single incidental log line, and the 3.5 GB peak gate is an acceptance
 // policy, not a platform limit. Promoting either to "the ceiling" is exactly
 // the estimate-as-decision mistake architecture.md warns about.
 //
@@ -48,7 +48,7 @@ struct RamCeilResult {
 
 // Called after each step is recorded, successful or not. Use it to append the
 // row to disk immediately: if the OS kills the process mid-probe, the evidence
-// up to the last surviving step is what tells us where the ceiling was.
+// up to the last surviving step shows where the ceiling was.
 using RamCeilSink = std::function<void(const RamCeilStep&)>;
 
 // Commit `step_mb` at a time up to `limit_mb`, stopping early if an allocation

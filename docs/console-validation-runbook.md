@@ -1,7 +1,8 @@
 # Console validation runbook
 
-Current on-device release gates for Xbox Series S Developer Mode. Supported on Series S and Series X. The project measures on Series S; the Series X runs come from an independent tester. Historical experiment
-procedures and measured results live in `CHANGELOG.md` and `bench/results/`.
+Current on-device release gates for the target console (Xbox One S) in
+Developer Mode. Historical procedures and measured results live in
+`CHANGELOG.md` and `bench/results/`.
 
 ## Prerequisites
 
@@ -16,11 +17,10 @@ source ~/.config/xllama/xbox-env
 ```
 
 **After installing a NEW package identity** (first install, or an identity
-rename like the 1.5.0.0 VenereLabs → GianlucaMazza migration): launch the app
-once (`./scripts/deploy.sh start-app`) before provisioning. The `LocalState`
-folder does not exist until first launch, and every WDP file upload fails with
-`"File move failed" / "The system cannot find the path specified"` until it
-does (hit during the 2026-07-25 migration).
+change): launch the app once (`./scripts/deploy.sh start-app`) before
+provisioning. The `LocalState` folder does not exist until first launch, and
+every WDP file upload fails with `"File move failed" / "The system cannot
+find the path specified"` until it does.
 
 For a controlled trial, set `XLLAMA_EXPECTED_PFN` to the installed package full
 name verified against the selected CI run and commit. Console/API suites reject
@@ -185,9 +185,9 @@ not touch settings and does not relaunch.
 ### When a gate fails, look at the screen
 
 Verdicts come from grepping `xllama.log`, which cannot describe a failure that
-never reached the log — the app dying at launch behind a system dialog being the
-case that cost the most time (`dml-metacommands-runbook.md`). So every run keeps
-the last two Device Portal screenshots, and a failing gate writes them out:
+never reached the log, such as the app dying at launch behind a system dialog.
+So every run keeps the last two Device Portal screenshots, and a failing gate
+writes them out:
 
 ```text
   Screenshots of the failing run: /tmp/xllama-gate-shots/longchat-*.png
@@ -251,10 +251,10 @@ Set
 `XLLAMA_EXPECTED_PFN` to refuse a different installed package before any
 upload.
 
-## Reduced-SKU smoke (not in `all`)
+## Store SKU smoke (not in `all`)
 
-Research-stripped package: no LAN, no USB, no headless flags. Autopilot remains.
-Procedure and restore: `docs/release-readiness.md` §10.
+Store SKU package: no LAN, no USB, no headless flags. Autopilot remains.
+Procedure and restore: [release-readiness.md](release-readiness.md).
 
 ```bash
 ./scripts/validate-console.sh store
@@ -272,22 +272,15 @@ Use `scripts/bench-xbox-gguf.sh` and the fixed prompts described in
 atomic CSV record; never combine the best prefill, decode and RAM values from
 different runs.
 
-**Preflight — verify the on-device config is pristine.** `--threads` swaps
-`models\<name>\genai_config.json` on the device and restores it on exit, but a
-crashed or pre-restore-era sweep can leave the swap in place (observed twice: a
-t8 residue, and a t4 residue found 2026-07-25). The shipped
-`visionpsy2-490m` asset sets `intra_op_num_threads` to 6; any other value, or a
-missing key, is drift. Before any measurement session:
-
-```bash
-./scripts/deploy.sh fetch-file "$(./scripts/deploy.sh pfn)" genai_config.json \
-    /tmp/cfg.json 'models\visionpsy2-490m'
-grep -q '"intra_op_num_threads": 6' /tmp/cfg.json || echo "DRIFT: restore the pristine config first"
-```
-
-The UI process keeps one GPU engine busy while the app is idle (observed on
-1.7.0.1533, #444). Stop the app before an idle check of the console; the
-harness starts it again in headless bench mode.
+**Preflight — start from a clean benchmark state.** Pass an explicit
+`--hardware xbox-one-s` declaration (or `XLLAMA_BENCH_HARDWARE`); it is an
+operator statement, not detected hardware. Remove disposable bench knobs left
+by an interrupted run (`bench_hardware.txt`, `bench_threads.txt`,
+`bench_ctx.txt`, `bench_npredict.txt`, `bench_ubatch.txt`, `bench_kvq8.txt`,
+`bench_flash_attn.txt`, `bench_gpu_layers.txt`) before a fresh measurement
+session; keep only the knobs the run is testing. The UI process may keep a GPU
+engine busy while the app is idle, so stop the app before an idle check of the
+console; the harness starts it again in headless bench mode.
 
 After adding or changing committed evidence:
 
@@ -297,7 +290,7 @@ python3 scripts/generate-benchmark-summary.py --check
 ```
 
 Record raw CSV/JSONL output under `bench/results/`, update the appropriate
-research verdict or changelog entry, and let the generated summary own the
+release note or changelog entry, and let the generated summary own the
 comparison table.
 
 ## Troubleshooting
@@ -311,9 +304,7 @@ comparison table.
 - **LAN API unreachable although the log says `api: listening on 0.0.0.0:11434`**
   (#603). TCP connections to 11434 time out, packets dropped rather than
   refused, while Device Portal on 11443 answers. Cause: installing in place a
-  package version that is already installed. Reproduced on Series S
-  (OS 26100.9662) with 1.9.0.1976 and 1.9.0.1977: one such install was enough,
-  whether the app was stopped first or not. Restarting the app does not help.
+  package version that is already installed. Restarting the app does not help.
   Installing a newer revision in place does, and `/health` answers on the
   first launch. The likely mechanism is that re-registering the same version
   does not re-create the inbound rule the OS derives from
@@ -357,8 +348,8 @@ python scripts/validate-kv-fallback.py --out /private/kv-proof
 
 The writer probe verifies independently pinned weight backups before deleting
 console weights to force real remote transfers. Both GUI/API ownership directions
-must reject the competing writer without changing its files, preserve adapters,
-verify downloaded hashes and recover after completion. The reverse trial releases
+must reject the competing writer without changing its files, preserve unrelated
+files, verify downloaded hashes and recover after completion. The reverse trial releases
 the GUI selection when streamed API download progress arrives; a transfer that
 finishes before admission is inconclusive, not a concurrency PASS. API/API requests
 may serialize and both succeed; that result alone does not prove overlap.

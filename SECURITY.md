@@ -2,12 +2,12 @@
 
 ## Supported versions
 
-The VisionPsy2 Xbox app moves fast and only the latest release receives security fixes.
+Only the latest release receives security fixes.
 
-| Version        | Supported |
-| -------------- | --------- |
-| latest release | ✅        |
-| older tags     | ❌        |
+| Version        | Supported     |
+| -------------- | ------------- |
+| latest release | Supported     |
+| older tags     | Not supported |
 
 ## Reporting a vulnerability
 
@@ -26,7 +26,7 @@ In scope:
 - The LAN HTTP endpoint (`SessionHub` surface): request parsing, auth-less
   exposure defaults, path traversal via persisted state files
 - MSIX packaging / AppContainer sandbox escapes reachable from app content
-- Model-loading paths (GGUF / ONNX) parsing untrusted model files
+- Model-loading paths (GGUF) parsing untrusted model files
 
 Out of scope:
 
@@ -41,10 +41,10 @@ Out of scope:
 The LAN endpoint is opt-in and default OFF, binds to the local network only,
 and requires the app in the foreground (UWP PLM). It carries no authentication
 by default; setting `LocalState\api-key.txt` requires `Authorization: Bearer`
-on the API routes. It is a single-operator research tool, not a multi-user
-service, and it sends no CORS origin grant, so ordinary cross-origin browser pages
-cannot read its responses. (A DNS-rebinding page would count as same-origin;
-the API is opt-in and meant for a trusted LAN.)
+on the API routes. It is a single-operator local app endpoint, not a multi-user
+service, and it sends no CORS origin grant, so ordinary cross-origin browser
+pages cannot read its responses. (A DNS-rebinding page would count as
+same-origin; the API is opt-in and meant for a trusted LAN.)
 Reports demonstrating impact beyond "anyone on the LAN can call a documented
 endpoint" are especially valuable.
 

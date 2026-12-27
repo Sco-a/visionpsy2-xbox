@@ -2,8 +2,8 @@
 # provision-models.sh — push catalogue models onto the Xbox LocalState over WDP.
 #
 # The app normally downloads models on demand from inside the UI. In Dev Mode
-# (no text input) the headless validators (validate-console.sh routing/taesd,
-# validate-logit-parity.sh) need specific models pre-seeded. This script fetches
+# (no text input) the headless validators need specific models pre-seeded.
+# This script fetches
 # a model's files from the manifest's hf_base_url and uploads them to
 # LocalState\models\<name>\..., reusing deploy.sh's WDP upload-file (which auto-
 # creates the subdir hierarchy and verifies each POST).
@@ -52,7 +52,7 @@ m=json.load(open(sys.argv[1]))
 for e in m["models"]:
     if "name" not in e: continue
     src = "auto" if e.get("hf_base_url") else "USB-only"
-    print("  %-24s %-10s %-8s %s" % (e["name"], e.get("kind","ort-genai"), src, e.get("display","")))' "$MANIFEST"
+    print("  %-24s %-10s %-8s %s" % (e["name"], e.get("kind","gguf"), src, e.get("display","")))' "$MANIFEST"
 		exit 0
 		;;
 	--all-test) MODELS+=("${ALL_TEST[@]}") ;;
@@ -157,10 +157,8 @@ provision_one() {
 		fi
 
 		# Unique per-asset temp dir keeping the correct basename (deploy.sh
-		# upload-file derives the device filename from it). Multiple files share
-		# the basename "model.onnx" (text_encoder/unet/vae_decoder), so a flat
-		# temp name would collide; a fresh download each time (no -C - resume)
-		# avoids reusing a stale partial from a different asset.
+		# upload-file derives the device filename from it). A fresh download
+		# each time avoids reusing a stale partial from a different asset.
 		local url="${base}/${remote}"
 		local tmp_dir="${WORK_DIR}/${remote//\//_}.d"
 		mkdir -p "$tmp_dir"

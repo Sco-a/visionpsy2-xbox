@@ -1,6 +1,6 @@
 # ADR 0010: Judge GPU logit parity against the measured CPU reference spread
 
-Status: Accepted (2026-11-15) by the owner, and amended the same day ([Amendment](#amendment-2026-11-15)). New controls are judged under the amendment; the first one, Coder-3B on 2026-11-15, passed. The control run before the amendment failed under the original text and stays failed.
+Status: Accepted (2026-11-15), amended the same day ([Amendment](#amendment-2026-11-15)). New controls are judged under the amendment; the first one, Coder-3B on 2026-11-15, passed. The control run before the amendment failed under the original text and stays failed.
 
 It answers step 5 of the diagnostic protocol and issue #420. Accepting it does not change the 2026-11-08 control verdict,
 which stays FAIL.
@@ -122,7 +122,7 @@ implements this ADR.
 
 ## Amendment, 2026-11-15
 
-Decided by the owner after the first control and its diagnosis. It replaces
+Decided after the first control and its diagnosis. It replaces
 parts 1 and 2 of the decision for controls declared from now on. Parts 3 and 4
 stand: the criterion and the prompts are frozen before the GPU arm is
 measured, and recorded verdicts are not rewritten.

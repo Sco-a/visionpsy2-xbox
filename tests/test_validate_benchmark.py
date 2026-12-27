@@ -32,7 +32,7 @@ class ValidateBenchmarkTests(unittest.TestCase):
                 writer.writerow(fields)
                 writer.writerow(values)
                 if comment:
-                    handle.write("# t7/t8: STALL (historical campaign annotation)\n")
+                    handle.write("# t7/t8: STALL (historical benchmark annotation)\n")
             return subprocess.run(
                 [sys.executable, str(SCRIPT), str(path)],
                 capture_output=True, text=True, check=False,

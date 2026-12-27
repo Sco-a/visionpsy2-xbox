@@ -2,7 +2,7 @@
 
 **Status:** v1 — spike + chat (streaming via SSE on request), native Ollama text
 generation (NDJSON) + UI parity surface (#118).
-Opt-in, **default OFF**. Developer Mode / LAN research only.
+Opt-in, **default OFF**. Developer Mode and trusted LAN only.
 Not for public inbound.
 
 xllama can expose its inference core (`xllama::Session`) as an HTTP endpoint on the local
@@ -26,12 +26,11 @@ return one JSON completion for either request type.
 | Plain chat                  | SSE as token pieces become available | SSE as token pieces become available                       |
 | Tool proposal               | One JSON completion after generation | SSE after the complete reply has been generated and parsed |
 
-On v1.7.0.0, an ONNX tool proposal or an oversized tool transcript
-returns HTTP 400 with `error.type` and `error.message`. Clients reading that
-package must treat `error.code` and `error.param` as optional. In v1.8.0.0,
-the ONNX case carries `tools_unsupported_for_model` and parameter `model`;
-a tool-transcript overflow carries `context_length_exceeded`, with the
-parameter present only when the server can attribute the overflow.
+On v1.7.0.0, a tool proposal or an oversized tool transcript returns HTTP 400
+with `error.type` and `error.message`. Clients reading that package must treat
+`error.code` and `error.param` as optional. In v1.8.0.0, a tool-transcript
+overflow carries `context_length_exceeded`, with the parameter present only
+when the server can attribute the overflow.
 
 v1.11.0.0 keeps contract `api` 1 and adds routes and checks a client can
 branch on through `/health`:
@@ -62,7 +61,7 @@ right): base URL `http://<console IP>:<port>/v1`, the in-flight request
 (endpoint, model, elapsed), counters (requests, `busy` rejections), the last
 request's time and tokens, and the last failed request for 10 minutes. The
 counters live in `xllama::api::activity()` (`include/xllama/api_activity.h`),
-recorded for chat, embeddings and image requests. A pad turn that finds the
+recorded for chat and embedding requests. A pad turn that finds the
 slot taken shows "Waiting for LAN API request to finish..." instead of
 stalling silently.
 
@@ -102,7 +101,7 @@ Lifetime Management — no always-on system service). On Xbox this is stricter t
 the package is game-classified (Device Portal _"Treat UWP apps as games by default"_) it is
 **suspended and terminated** in the background, and `ExtendedExecutionSession` does not keep
 a listener alive. Keep the app foregrounded on the console while using the endpoint. Accepted:
-this is Developer Mode research, not a hosted service.
+this is a local Developer Mode server, not a hosted service.
 
 > Verified against learn.microsoft.com (2024-2026): `privateNetworkClientServer` +
 > `StreamSocketListener` is the documented path for LAN inbound; network isolation blocks
@@ -160,8 +159,8 @@ For a separate Open WebUI qualification, pin the image tag and record its digest
 **Troubleshooting**
 
 - `tools require a GGUF chat template` (`error.code`
-  `tools_unsupported_for_model` on ONNX) means the selected model cannot
-  handle this tool proposal. Select a tool-capable GGUF or follow step 3 for
+  means the selected model cannot handle this tool proposal. Select a
+  tool-capable GGUF or follow step 3 for
   plain chat.
 - `prompt too long: the request needs …` (`error.code`
   `context_length_exceeded`) means the rendered prompt and reply reserve
@@ -192,6 +191,9 @@ failed` line with the cause. `malformed request body` (400) means only that a
 | `GET`     | `/health`, `/v1/health` | `200 {"status":"ok",…}` plus build `version`, contract `api` and route `capabilities` ([Discovery](#discovery-health-and-v1models)).                                         |
 | `GET`     | `/`                     | The embedded Pithos web UI (HTML).                                                                                                                                           |
 | `GET`     | `/v1/models`            | OpenAI model discovery: every servable on-device model, with `active`, `kind`, `role`, `n_ctx` and `capabilities` ([Discovery](#discovery-health-and-v1models)).             |
+| `GET`     | `/props`                | Read-only slot discovery: model, `is_busy`, activity counters, `auth_required`, loaded `n_ctx` and reasoning levels; never loads a model or tokenizes.                       |
+| `POST`    | `/tokenize`             | Count tokens for `content` on the resident model (`count`; `tokens` is empty and `partial` is true).                                                                         |
+| `POST`    | `/apply-template`       | Render the plain-chat prompt for `messages` (same template and reasoning decision as chat); no model load or compute permit.                                                 |
 | `GET`     | `/api/tags`             | Ollama model discovery — same list, Ollama shape.                                                                                                                            |
 | `POST`    | `/api/chat`             | Native Ollama chat and tool proposals on GGUF models; NDJSON, or JSON with `stream: false` ([Native Ollama](#native-ollama-generation-apichat-apigenerate)).                 |
 | `POST`    | `/api/generate`         | Native Ollama prompt completion through the model's chat template; NDJSON or JSON as `/api/chat`.                                                                            |
@@ -251,8 +253,8 @@ to branch on (`include/xllama/api_discovery.h`):
 is the contract version; it increases when a documented response shape or
 status mapping changes in a way a client must branch on. `capabilities` lists
 what the installed build serves.
-`vision` is image input on `/v1/chat/completions`: the llamacpp and unified
-packages compile mtmd and report `vision: true`, and the per-model
+`vision` is image input on `/v1/chat/completions`: the shipping package
+compiles mtmd and reports `vision: true`, and the per-model
 `capabilities.vision` says which models have a vision projector. `sampling` lists the sampling fields a chat request may set
 (`include/xllama/api_sampling.h`, the table the request is validated against),
 so a client sends only those instead of assuming them per version.
@@ -280,17 +282,17 @@ and adds non-standard fields that clients may ignore:
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `active`       | `true` on the model the resident session holds (absent otherwise)                                                                                                                                                                                                        |
 | `display`      | Catalogue display name (absent for a model outside the catalogue)                                                                                                                                                                                                        |
-| `kind`         | `gguf`, `ort-genai` or `diffusion`                                                                                                                                                                                                                                       |
+| `kind`         | `gguf`                                                                                                                                                                                                                                                                   |
 | `role`         | Catalogue role: `""`, `coding` or `embedding`                                                                                                                                                                                                                            |
-| `n_ctx`        | Context the session uses: the resident session's for the active model, else what a session of that entry opens with (`catalogue_n_ctx`: 512 floor, ONNX capped at 8192)                                                                                                  |
+| `n_ctx`        | Context the session uses: the resident session's for the active model, else what a session of that entry opens with (`catalogue_n_ctx`: 512 floor, capped at the model's trained context)                                                                                |
 | `capabilities` | `tools` (the GGUF chat template renders a tool schema, the same check a tool proposal makes), `reasoning`, `reasoning_control`, `embedding`, `vision` (the entry has a vision projector, so `/v1/chat/completions` accepts `image_url` parts), `ollama_chat` (see below) |
 | `sampling`     | Chat models only: the `temperature`, `top_p`, `top_k` and `repetition_penalty` a request that sets none of them gets, and a `source` per field (`default` or `model`)                                                                                                    |
 
 `tools` is read from the GGUF header's chat template without loading weights,
 and cached per file, size and write time. `ollama_chat` is what the native
 routes accept: a GGUF text model, not an embedding model, whose id is a plain
-catalogue-style name (`ollama_chat_model`, `include/xllama/api_ollama.h`). ONNX
-models report `false` and stay on `/v1/chat/completions`. `reasoning` is whether
+catalogue-style name (`ollama_chat_model`, `include/xllama/api_ollama.h`). Embedding models report
+`false` and stay on the embedding routes. `reasoning` is whether
 the model reasons when a request does not say (`model_is_thinking`,
 `include/xllama/chat_prompt.h`); `reasoning_control` is whether a request may
 change that ([Reasoning control](#reasoning-control-reasoning_effort-enable_thinking-think)).
@@ -347,8 +349,8 @@ replaces the other:
 - `/api/catalog` is **downloadable**: every entry of the catalogue bundled in
   the installed package, the same list `POST /api/pull` downloads from
   (`LoadModelManifest(&trust, false)`), installed or not. A LocalState catalogue
-  override is not in it. Diffusion assets are left out (`catalog_lists_entry` in
-  `include/xllama/api_discovery.h`).
+  override is not in it (`catalog_lists_entry` in
+  `include/xllama/api_discovery.h` leaves out unknown kinds).
 
 A client that suggests downloads reads `/api/catalog` instead of keeping its
 own copy of `uwp/models/manifest.json`. On a server whose `/health` has no
@@ -365,7 +367,7 @@ no suggestions and say the server is too old for them.
       "kind": "gguf",
       "role": "",
       "n_ctx": 4096,
-      "size_bytes": 357882536,
+      "size_bytes": 357885536,
       "installed": false,
       "pullable": true,
       "sampling": {
@@ -394,7 +396,7 @@ no suggestions and say the server is too old for them.
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`           | Catalogue id: the `model` of `POST /api/pull`, and of chat once installed                                                                                                                     |
 | `display`      | Catalogue display name                                                                                                                                                                        |
-| `kind`         | `gguf` or `ort-genai`                                                                                                                                                                         |
+| `kind`         | `gguf`                                                                                                                                                                                        |
 | `role`         | Catalogue role: `""`, `coding` or `embedding`                                                                                                                                                 |
 | `n_ctx`        | Context a session of this entry opens with (`catalogue_n_ctx`, the rule `/v1/models` uses for a model that is not resident)                                                                   |
 | `size_bytes`   | Sum of the entry's `files[].approx_bytes`: the approximate download, `0` when the catalogue gives no size                                                                                     |
@@ -463,8 +465,7 @@ same ones; only the reply is written as native Ollama objects.
 - Refused with 400 before admission: `format` (structured output), `images`,
   `raw`, `suffix`, `template`, `context`, `logprobs`, `top_logprobs`, and a
   message's `images`, when set to anything but their empty default; a `model`
-  that is not a plain id. An ONNX or embedding model is 400 naming
-  `/v1/chat/completions`, and an unknown model is 404.
+  that is not a plain id. An embedding model is 400, and an unknown model is 404.
 - Errors are native: `{"error":"<text>"}` with the same status the OpenAI
   route would return, `busy` (503) included.
 
@@ -527,64 +528,33 @@ when the thinking phase spends it. With reasoning on, the reply carries it as
 `reasoning_content` (`thinking` on the native routes) and counts it in
 `reasoning_tokens`, as for a model that reasons by default.
 
-### Pithos-compatible additions (C1 available; C2/C4/C5/C7 planned)
+### Pithos-compatible additions
 
-The Pithos.X reuse wave (research `docs/09`/`docs/10`, reports
-`Plano/Agentes/OneS-GPU/40-PITHOS/r60`…`r67` outside this repo) is **additive**.
-Nothing below changes an existing required field. Items are marked with the
-workstream that owns them; until that workstream lands and its console gate
-passes, treat the field as **not implemented** even if a client sends it.
-Attribution is in [`../NOTICE`](../NOTICE) (MIT, `Copyright (c) 2026
-benmaster82`, commit `39f9b6f`).
+The Pithos.X reuse additions are **additive**: nothing below changes an
+existing required field. Attribution is in [`../NOTICE`](../NOTICE) (MIT,
+`Copyright (c) 2026 benmaster82`, commit `39f9b6f`).
 
-| Knob / field                                     | Owner | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Status                                                                                              |
-| ------------------------------------------------ | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `LocalState\api-key.txt`                         | C1    | Optional API key, read once at startup; never in argv, `settings.json`, log or any response. `Authorization: Bearer <key>` on `/v1`, `/api`, `/props`, `/tokenize`; no header → `401 {"error":{"code":401,"type":"authentication_error","message":"invalid API key"}}` before JSON parsing or compute admission. `/health`, the UI and `OPTIONS` preflight stay open. Comparison is constant-time.                                                                                                                                                                                                                        | available; absent file keeps the open LAN; a present but empty or invalid file denies (fail-closed) |
-| `LocalState\pithos-tv.flag`                      | C2    | Enables the TV view (header pill, 60/40 chat/log, D-pad focus). Default off, so existing `MainPage` is the fallback. r61 named the same idea `tv-layout.flag`; the owner picks one name before C2 lands. Not an API flag. C3's progress publication has its own `LocalState\startup-progress.flag` (default off).                                                                                                                                                                                                                                                                                                         | planned                                                                                             |
-| `LocalState\pithos-backend.flag`                 | P1/P4 | Opt-in parity backend ported from Pithos under `src/bridge/pithos/` (C/D3D12) and `shaders/pithos/`. Absent flag, or a device/PSO/KV/submit failure, keeps today's **ggml `supports_op`** path with the same `SessionHub`; there is never a second resident model. TV and API read the same `StartupSnapshot` and `GpuPathEvidence`, so "whole forward pass on the GPU" stays fail-closed.                                                                                                                                                                                                                                | planned; research in `Plano/Agentes/OneS-GPU/60-PITHOS-PORT/`                                       |
-| `LocalState\d3d12-kv-ops.txt`                    | C8    | `1` enables GPU `SET_ROWS` / `CPY` / `CONCAT` (`cs_5_1`, `/Od`, generated DXIL headers `__has_include`-gated) for KV/state snapshots. Default off: the ops stay on the CPU. Strict shape/stride/buft checks refuse unsupported graphs; `offload_kqv=true` is required. Log: `d3d12-phase ... op=set_rows                                                                                                                                                                                                                                                                                                                  | cpy                                                                                                 | concat`. | implemented, console gate pending |
-| `LocalState\kv_q8.txt`                           | C8    | `1` = KV cache em `q8_0` (K e V) + Flash Attention forçado. Requer `d3d12-kv-ops.txt=1` (o `SET_ROWS` q8_0 não tem implementação CPU) e os PSOs `set_rows_q8_0`/`flash_attn_f16_q8`; se o contexto recusar, a sessão volta para F16. Corta o KV do 3B de 832 MiB para ~440 MiB e o do SmolVLM de 180 MiB para ~90 MiB. Log: `kv_q8=%d` e `d3d12-phase ... op=set_rows`.                                                                                                                                                                                                                                                   | implemented, console gate pending                                                                   |
-| `LocalState\d3d12-shortconv-fused.txt`           | C8    | `1` enables the fused 3-tap, 2-row shortconv with ggml's state layout `[canal][k]` (not Pithos's `[k][D]`); rollbacks (`n_rs_seq>0`) and other layouts fall back. Requires `d3d12-kv-ops.txt=1`, `d3d12-ssmconv.txt=1` and `d3d12-flash-attn.txt=1`. Log: `d3d12: shortconv_fused layers=N`. Default off.                                                                                                                                                                                                                                                                                                                 | implemented, console gate pending                                                                   |
-| `settings.json` `context.n_ctx`                  | C4    | Allowlist `2048/4096/8192/16384`, default `8192`; schema bump `2 → 3`. `16k` warns about ~192 MiB GPU + ~192 MiB host KV for LFM2.5-1.2B (the often-quoted 352 MiB belongs to LFM3). `options.num_ctx` per request stays reduction-only.                                                                                                                                                                                                                                                                                                                                                                                  | planned; today `n_ctx` is per request and fixed otherwise                                           |
-| `settings.json` `context.n_ubatch`               | C4    | Allowlist `64/128/256/512`, default `64`; never submit 512 tokens in one D3D12 command list on the console. Gate: prefill ≥100 tok/s, decode ≥26 tok/s, peak ≤5 GB, no TDR, same `temp=0` text.                                                                                                                                                                                                                                                                                                                                                                                                                           | planned; today `n_ubatch` is fixed at 512                                                           |
-| `reasoning` aliases                              | C5    | Accept `off`/`none`, `low`/`minimal`, `medium`, `high`, numeric `thinking_budget` and `reasoning.effort` on top of today's `reasoning_effort`/`enable_thinking`; keep `reasoning_control_unsupported` for switches the model cannot perform (never turn a 400 into a silent 200). H1: confirm whether `lfm25-1.2b-instruct` emits `<think>` at `temp=0`.                                                                                                                                                                                                                                                                  | planned; current accepted values are documented above                                               |
-| `reasoning_content` / `content_to_reasoning`     | C1/C5 | Already on stream and non-stream replies. `content_to_reasoning` moves text emitted as `content` into reasoning when a `</think>` closes late.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | partly present; late-close delta planned                                                            |
-| `timings`, `return_progress` / `prompt_progress` | C1    | Additive timing fields on JSON and SSE replies: `timings` matches llama-server (`cache_n`, processed `prompt_n`, `prompt_ms`, `prompt_per_token_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_token_ms`, `predicted_per_second`) and adds `ttft_ms`. With `return_progress:true`, SSE emits `prompt_progress` chunks (`total`, `cache`, `processed`, `time_ms`) while prefill runs. With `timings_per_token:true`, each token delta carries running `timings`. Vision turns report the same fields. `usage.prompt_tokens_details.cached_tokens` stays present and validated by the `chat` gate. | available                                                                                           |
-| numeric `error.code`                             | C1    | Keep `message`/`type`/`param`; add the numeric `code` Pithos/llama-server clients expect.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | planned                                                                                             |
-
-**P1–P5 parity port (owner update).** The current goal is full Pithos parity
-and then to surpass it, not just selective reuse. P1–P5 own new files under
-`src/bridge/pithos/`, `shaders/pithos/`, `tests/pithos_*` and
-`scripts/pithos-*`; C7 only wires them into `uwp/xllama.vcxproj` (wildcards or
-`Exists()` guards, so a missing TU never breaks the build) and into CI. The
-fallback is always the existing ggml/D3D12 `supports_op` graph: the parity
-backend is an opt-in path behind `pithos-backend.flag`, and a failed device,
-PSO, KV or submit must return to ggml rather than change the answer or start a
-second engine. `pithos-tv.flag` and `startup-progress.flag` are likewise
-opt-in and independent of the LAN key.
+| Knob / field                                     | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Status                                                                                              |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `LocalState\api-key.txt`                         | Optional API key, read once at startup; never in argv, `settings.json`, log or any response. `Authorization: Bearer <key>` on `/v1`, `/api`, `/props`, `/tokenize`; no header → `401 {"error":{"code":401,"type":"authentication_error","message":"invalid API key"}}` before JSON parsing or compute admission. `/health`, the UI and `OPTIONS` preflight stay open. Comparison is constant-time.                                                                                                                                                                                                                        | available; absent file keeps the open LAN; a present but empty or invalid file denies (fail-closed) |
+| `LocalState\d3d12-kv-ops.txt`                    | `1` enables GPU `SET_ROWS` / `CPY` / `CONCAT` for KV/state snapshots. Default off: the ops stay on the CPU. Strict shape/stride/buft checks refuse unsupported graphs; `offload_kqv=true` is required. Log: `d3d12-phase ... op=set_rows\|cpy\|concat`.                                                                                                                                                                                                                                                                                                                                                                   | implemented                                                                                         |
+| `LocalState\kv_q8.txt`                           | `1` enables the q8_0 KV cache (K and V) with forced Flash Attention. Requires `d3d12-kv-ops.txt=1` (the q8_0 `SET_ROWS` has no CPU implementation); falls back to F16 KV when the context refuses. Log: `kv_q8=%d`. Default off.                                                                                                                                                                                                                                                                                                                                                                                          | implemented                                                                                         |
+| `LocalState\d3d12-shortconv-fused.txt`           | Default on for qwen35/qwen35moe; other architectures opt in with `1`; exact `0` opts out. Requires `d3d12-kv-ops.txt=1`, `d3d12-ssmconv.txt=1` and `d3d12-flash-attn.txt=1`; rollbacks (`n_rs_seq>0`) and other layouts fall back. Log: `d3d12: shortconv_fused layers=N`.                                                                                                                                                                                                                                                                                                                                                | implemented                                                                                         |
+| `settings.json` `context`                        | `n_ctx` (choices `2048/4096/8192/16384`), `n_batch` and `n_ubatch` (choices `64/128/256/512`); `0` = auto. Schema 3. Resolved by `session_spec.h`; `options.num_ctx` per request stays reduction-only.                                                                                                                                                                                                                                                                                                                                                                                                                    | implemented                                                                                         |
+| `timings`, `return_progress` / `prompt_progress` | Additive timing fields on JSON and SSE replies: `timings` matches llama-server (`cache_n`, processed `prompt_n`, `prompt_ms`, `prompt_per_token_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_token_ms`, `predicted_per_second`) and adds `ttft_ms`. With `return_progress:true`, SSE emits `prompt_progress` chunks (`total`, `cache`, `processed`, `time_ms`) while prefill runs. With `timings_per_token:true`, each token delta carries running `timings`. Vision turns report the same fields. `usage.prompt_tokens_details.cached_tokens` stays present and validated by the `chat` gate. | available                                                                                           |
+| numeric `error.code`                             | Auth, `/tokenize` and `/apply-template` use `{"error":{"message","type","code","param"?}}` with a numeric `code` and `type` `authentication_error` / `invalid_request_error` / `server_error`. Chat and embedding routes keep the `xllama_error` shape with a string `code` when present.                                                                                                                                                                                                                                                                                                                                 | available on the routes listed                                                                      |
 
 **Auth is LAN obscuration, not secrecy.** There is no TLS: the key travels in
 clear text on the LAN. Rotation is "replace the file, restart the app"; a
-missing file deliberately restores the open endpoint. Do not put the key in
-`pithos.args` or any args file: Pithos's Xbox shell echoes args into its log,
-which is exactly the leak this design avoids.
+missing file deliberately restores the open endpoint. Never pass the key in
+command-line arguments or write it into configuration files; it belongs only
+in `LocalState\api-key.txt`.
 
-**C8 ggml/D3D12 path (separate from the Pithos backend).** The FA v1 gate is
-already measured (106,9 prefill / 20,4 decode, owner-verified); C8 adds the
-two opt-in knobs above without changing the resident-session or API contract.
-`FA_TQ=32` with `float2`/`float4` K/V, chunk 64–128 in prefill and the
-1-fence multi-submit forward are **not** in this path: they belong to the
-P1–P5 port and need their own A/TDR gates. `scripts/validate-api.sh backend`
-is a manual gate that deploys the knobs, runs one `temp=0` chat and checks the
-phase markers, then removes the knobs; snapshot/context_shift, TDR and the
-5→20-pair A/B remain operator gates.
-
-**Validation:** `scripts/validate-api.sh auth|health|backend|chat|stream|disconnect|
-compat|all`. `auth` and `health` are capability-gated by `/health`: a build
-without the new fields reports "skipped" instead of failing. `disconnect` and
-`compat` stay outside `all`; they are long-running console gates. No console
-run is implied by this document — see `Plano/.../50-CODE/c7-integration.md`
-for the evidence that exists today.
+**Validation:** `scripts/validate-api.sh auth|health|backend|chat|stream|disconnect|compat|all`.
+`auth` and `health` are capability-gated by `/health`: a build without the new
+fields reports "skipped" instead of failing. `disconnect`, `compat` and
+`backend` stay outside `all`; they are long-running or manual console gates. No
+console run is implied by this document.
 
 ### Model residency (`keep_alive`, `/api/ps`)
 
@@ -652,11 +622,11 @@ It only reduces: there is no larger context than the catalogue's.
 
 ### Model download (`POST /api/pull`)
 
-The request is `{"model":"<catalogue-id-or-alias>","stream":true}`; `stream` defaults to
+The request is `{"model":"<catalogue-id>","stream":true}`; `stream` defaults to
 true. Pulls use only HTTPS entries bundled in the installed package with valid SHA-256 pins.
-LocalState catalogue overrides, diffusion assets, arbitrary URLs, and unknown models are
-rejected. Ollama embedding aliases (`bge-m3`, `nomic-embed-text-v2-moe`,
-`qwen3-embedding:4b`) resolve to their catalogue IDs when those models are included.
+LocalState catalogue overrides, arbitrary URLs, unknown models and entries of a
+kind the pull policy does not accept (`api_pull_policy.h` accepts `gguf` only)
+are rejected. A model name is used as sent; there are no embedding aliases.
 
 Streaming returns chunked `application/x-ndjson`: status records report download bytes, then
 model loading, followed by `{"status":"success"}`. A failure after streaming starts is an
@@ -683,14 +653,12 @@ curl -N http://<ip-xbox>:11434/api/pull \
 
 curl -s http://<ip-xbox>:11434/api/pull \
   -H 'Content-Type: application/json' \
-  -d '{"model":"bge-m3","stream":false}'
+  -d '{"model":"visionpsy2-490m","stream":false}'
 ```
 
 Discovery semantics: a model is **servable** when its `LocalState\models\<id>`
-directory holds a base GGUF (any `*.gguf` except a bare runtime-LoRA
-`adapter.gguf`) or an ORT GenAI layout (`genai_config.json` / `model.onnx`) —
-predicate `model_dir_files_ready` in `include/xllama/model_provision.h`
-(host-tested). Any listed `id` is valid as the request `model`: the hub swaps
+directory holds a GGUF (`*.gguf`) — predicate `model_dir_files_ready` in
+`include/xllama/model_provision.h` (host-tested). Any listed `id` is valid as the request `model`: the hub swaps
 the process-wide resident Session when the requested model differs from the
 loaded one (first request on a new model pays the load, and the GUI's KV-reuse
 state is invalidated — see Model above).
@@ -706,9 +674,7 @@ keeps every token), `repetition_penalty` is 0–2 (1 is no penalty, 0 drops the
 stage), and `seed` is a whole number (a negative seed keeps the default,
 llama.cpp's `-1`). An absent field takes the model's value, the `sampling` that
 `/v1/models` reports ([Discovery](#discovery-health-and-v1models)); the seed's
-default is `include/xllama/sampling.h`. On ORT GenAI models the same values go to its search options (`ort_sampling.h`),
-whose repetition penalty covers the whole sequence rather than llama.cpp's last 64
-tokens. `stream: true` answers with SSE; see the streaming
+default is `include/xllama/sampling.h`. `stream: true` answers with SSE; see the streaming
 paragraph under [Protocol (v1)](#protocol-v1).
 
 Besides `messages`, the token limits and the sampling numbers above, the server
@@ -748,50 +714,48 @@ A non-empty `tools` array, or a legacy `functions` array on its own, is a propos
 first, for a thinking model): no text can come before it (`patches/0005`, #563). A reply
 that reaches `max_tokens` before the call completes is `finish_reason` `length`.
 Under `"required"` and a named choice the call is always to a tool the request
-offered. Under `"auto"`, an LFM2/LFM2.5 model that calls a tool outside `tools`
-gets that call back as it made it, rather than forced onto a declared tool or
-dropped as text (`patches/0007`, #610): the client decides what to do with an
-unknown name, as it would with any tool error.
+offered. Under `"auto"`, a model using the python-style tool parser that calls a tool
+outside `tools` gets that call back as it made it, rather than forced onto a
+declared tool or dropped as text (`patches/0007`, #610): the client decides
+what to do with an unknown name, as it would with any tool error.
 Whether the model reasons is decided as on plain chat (#655, #648): the
 template's `enable_thinking` is the request's effective reasoning
 (`decide_reasoning`, `reasoning_control.h`), which is `model_is_thinking(model)`
 (`chat_prompt.h`, `capabilities.reasoning` in `/v1/models`) unless the request
 switches it ([Reasoning control](#reasoning-control-reasoning_effort-enable_thinking-think)).
-A Qwen3, MiniCPM5 or SmolLM3 model with reasoning off gets its template's empty
-think block and answers or calls directly; a thinking model still reasons first.
-A template without a thinking switch is unaffected.
+A model whose template has a no-think prefill gets that prefill when reasoning
+is off and answers or calls directly; a thinking model still reasons first. A
+template without a thinking switch is unaffected.
 Content may be a string, null, or an array of `{type:"text",text}` parts joined
 with no separator. Anything else, including an image part, is `400`. A
 `developer` message is a system message, as on plain chat. A `tool`
 message requires `tool_call_id`. The last message must be `user` or `tool`.
 
 A replayed transcript renders each assistant `tool_calls` entry before its `tool`
-result. Some LFM2/LFM2.5 templates print only an assistant message's `content`
-(llama.cpp's `LFM2.5-Instruct.jinja` and `LFM2-8B-A1B.jinja`, the `lfm2-2.6b`
-GGUF), so for an LFM template whose source never names `tool_calls` xllama appends
-the calls to that content in the model's own syntax (#664,
+result. Some python-style templates print only an assistant message's `content`,
+so for a template whose source never names `tool_calls` xllama appends the calls
+to that content in the model's own syntax (#664,
 `src/bridge/tool_template.cpp`): `<|tool_call_start|>[name(arg=value, ...)]<|tool_call_end|>`.
-A string value is single-quoted with `\\`, `\'`, `\n` and `\r` escaped, booleans
+A string value is single-quoted with `\\`, `\\'`, `\\n` and `\\r` escaped, booleans
 and null are `True`, `False` and `None`, and numbers, objects and arrays are JSON,
-as the LFM2.5 GGUF templates that do render calls write them; the LFM2 parser
-reads that text back to the same name and arguments. On these templates a call
-whose `arguments` is not a JSON object is `400`
+as python-style templates that render calls write them; the parser reads that
+text back to the same name and arguments. On these templates a call whose
+`arguments` is not a JSON object is `400`
 `tool call arguments must be a JSON object for this model`. Content that already
 holds `<|tool_call_start|>` is left as sent. A template that renders `tool_calls`
-itself (the `lfm25-*` GGUFs, Qwen, Llama) is unchanged.
+itself is unchanged.
 
 xllama does not execute the tool, a shell, the filesystem, or the network. The
 client does. One request is one generation, constrained by the template's grammar
 (ADR 0005), with no hidden retry. The prompt and the parse go through the resident GGUF Jinja template
-(`common_chat_templates_apply` / `common_chat_parse`). A proposal for an ONNX
-model is rejected before the resident session is loaded or replaced. The API returns
-`400` with `error.code` `tools_unsupported_for_model`, `error.param` `model`,
-and a message beginning with `tools require a GGUF chat template`. A GGUF with no explicit chat template
-returns `400` `model has no chat template`, and one that renders without the
-schema returns `400` `model chat template does not render tools` (phi4-mini). That check compares the prompt rendered with and without `tools`, so replaying a call in the transcript does not trigger it. A template that raises on such a transcript (`gemma3-*`) returns `400` `model chat template failed: ...` instead. The server does not fall back to
+(`common_chat_templates_apply` / `common_chat_parse`). A GGUF with no explicit
+chat template returns `400` with a message beginning `tools require a GGUF chat
+template`; one that renders without the schema returns `400` `model chat template
+does not render tools`. That check is model-independent: it renders the prompt
+with and without `tools`. That check compares the prompt rendered with and without `tools`, so replaying a call in the transcript does not trigger it. A template that raises on such a transcript returns `400` `model chat template failed: ...` instead. The server does not fall back to
 `ChatFormat` with the schema pasted on. KV reuse stays off. Stops are the
-template's additional stops plus the client's `stop`. The template's preserved tokens (LFM2's
-`<|tool_call_start|>`, ...) are decoded as text so the parser sees them; every
+template's additional stops plus the client's `stop`. The template's preserved tokens (for example
+`<|tool_call_start|>`) are decoded as text so the parser sees them; every
 other special token is still dropped.
 
 xllama routes tool proposals through the GGUF template and parser.
@@ -806,21 +770,12 @@ rejects the output, the status is still 200 and `content` is the raw text with
 `finish_reason` `stop` or `length`. `logprobs` stays null. Decision:
 [ADR 0004](adr/0004-tool-proposals.md).
 
-Measured on 1.6.0.1231 with the grammar (Series S, `temperature` 0, `max_tokens` 128,
-one `get_weather` schema, named and `auto` choice):
-
-| Model                                                                                                             | Result                                                                                                                                                                                   |
-| ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lfm25-230m`, `lfm25-350m`, `lfm25-1.2b-instruct`, `lfm2-2.6b`, `llama32-3b`, `minicpm5-1b`                       | `tool_calls` `get_weather({"city":"Paris"})` for both choices                                                                                                                            |
-| `qwen25-coder-0.5b`; `qwen25-coder-3b` (benchmark; model under a non-commercial research licence; not catalogued) | Bare JSON instead of `<tool_call>` tags. The template's forced grammar allows text before the call, and the model never reaches the tag (still none at 512 tokens), so the reply is text |
-| `lfm25-1.2b-thinking`                                                                                             | Still reasoning at the 128-token cap (`length`); needs a larger `max_tokens`                                                                                                             |
-| `gemma3-270m`, `gemma3-1b`, `phi4-mini`                                                                           | `400` `model chat template does not render tools`                                                                                                                                        |
-
 Generation follows the template's own grammar ([ADR 0005](adr/0005-tool-proposal-grammar.md)):
 lazy for `auto` (free text until the template's call marker, then only the call
-and end-of-generation), full for `required` or a named function. On the ten
-requests whose call was identical with and without it, total latency moved from
-25.8 s to 25.9 s (+0.4%, within run-to-run noise).
+and end-of-generation), full for `required` or a named function. The grammar
+constrains the call syntax without adding a hidden retry; templates whose
+template does not render tools return `400` `model chat template does not
+render tools`.
 
 **Context budget.** Plain chat is fitted with `xllama::fit_prompt`
 (`include/xllama/prompt_budget.h`) and the model's own tokenizer: the **oldest**
@@ -864,7 +819,7 @@ Pydantic validation), and a `usage` block from `InferenceResult`: `prompt_tokens
 is the part of `prompt_tokens` the session did not prefill because its resident
 KV already held it (#170a prefix reuse): `n_prompt - n_p_eval`, llama-server's
 `timings.cache_n`. A GGUF session reuses a matching prefix on every path, tool
-proposals included; an ONNX session prefills the whole prompt, so it is `0`.
+proposals included.
 `completion_tokens_details.reasoning_tokens`
 (#585) is the part of `completion_tokens` generated inside the reasoning, tags
 included: a token counts when any of its text lies in a block the splitter
@@ -954,10 +909,6 @@ keep the normal HTTP JSON error response:
 A failure in generation or parsing comes after the head, so it travels as an
 `{"error":{...}}` event, as on plain chat. Before 1.10.0 it was an HTTP `500`.
 
-Measured for plain chat on
-Series S (2026-10-16, `lfm25-1.2b-instruct`, 52-token reply): first byte at 11 ms against
-1.90 s for the same completion without `stream`, both 1.90 s in total.
-
 ### Chat response format
 
 When `GET /health` contains `"response_formats":["text"]`, omit
@@ -980,71 +931,71 @@ The SDK checks successful default and explicit-text chat and inspects the HTTP
 
 ### Embeddings (`/api/embed`, `/api/embeddings`, `/v1/embeddings`)
 
-Embedding requests use the same resident `Session` and single-slot mutex as chat. Inputs in
-a batch are encoded serially, preserving order and avoiding a second model or a large
-multi-sequence activation allocation. The supported inference path is GGUF via llama.cpp;
-ORT GenAI sessions and ranking-only models return an explicit unsupported error. Use an
-embedding model already present in `LocalState\models\<id>` or download one from the
-built-in model list with `/api/pull`.
+Embedding requests use the same resident `Session` and single-slot mutex as chat.
+Inputs in a batch are encoded serially, preserving order and avoiding a second
+model or a large multi-sequence activation allocation. The supported inference
+path is GGUF via llama.cpp; non-GGUF or ranking-only models return an explicit
+unsupported error. Use an embedding GGUF already present in
+`LocalState\models\<id>`; the bundled catalogue ships only the VisionPsy2 chat
+model, so an embedding model must be added through a `LocalState\manifest.json`
+override (`role: "embedding"`, `kind: "gguf"` with its SHA-256 pins) and
+`/api/pull` accepts only bundled entries.
 
-`/api/embed` accepts `input` as a string or string array (up to 128 items), optional `truncate` (default true),
-`dimensions`, and an Ollama `options` object. `options.num_ctx` can lower the configured
-context and may recreate the resident session when it differs from the active context; it
-cannot exceed xllama's configured model limit. Omitting it restores the catalogue context,
-even after a previous request lowered that context. Other sampling options have no
-meaning for embeddings and are ignored. The response follows Ollama's model/embeddings and
-duration/token-count fields. `/api/embeddings` adapts the legacy `prompt` string to an
-`embedding` response. `/v1/embeddings` accepts the same scalar or batch `input` and returns
-OpenAI `data[]`, indices, and token usage; `base64` serializes little-endian float32 values.
-All returned vectors are L2-normalized after optional dimension truncation. Context overflow
-with `truncate:false`, empty inputs, impossible dimensions, and unsupported backend/model
-combinations return errors.
+`/api/embed` accepts `input` as a string or string array (up to 128 items),
+optional `truncate` (default true), `dimensions`, and an Ollama `options`
+object. `options.num_ctx` can lower the configured context and may recreate the
+resident session when it differs from the active context; it cannot exceed the
+configured model limit. Omitting it restores the catalogue context, even after
+a previous request lowered that context. Other sampling options have no meaning
+for embeddings and are ignored. The response follows Ollama's model/embeddings
+and duration/token-count fields. `/api/embeddings` adapts the legacy `prompt`
+string to an `embedding` response. `/v1/embeddings` accepts the same scalar or
+batch `input` and returns OpenAI `data[]`, indices, and token usage; `base64`
+serializes little-endian float32 values. All returned vectors are L2-normalized
+after optional dimension truncation. Context overflow with `truncate:false`,
+empty inputs, impossible dimensions, and unsupported model combinations return
+errors.
 
 ```bash
 curl -s http://<ip-xbox>:11434/api/embed \
   -H 'Content-Type: application/json' \
-  -d '{"model":"embed-bge-m3","input":["first document","second document"]}'
+  -d '{"model":"<embedding-gguf-id>","input":["first document","second document"]}'
 
 curl -s http://<ip-xbox>:11434/v1/embeddings \
   -H 'Content-Type: application/json' \
-  -d '{"model":"embed-nomic-v2-moe","input":"search_query: find relevant documents","encoding_format":"base64"}'
+  -d '{"model":"<embedding-gguf-id>","input":"find relevant documents","encoding_format":"base64"}'
 ```
 
-**Available embedding models** (catalogue ids, LAN API only):
+**Model rules:** the request `model` must name a catalogue entry whose role is
+`embedding` and whose `kind` is `gguf`. Names are used as sent; there are no
+hardcoded aliases and no model-specific dimension or prefix rules.
 
-- **embed-bge-m3**: BAAI/bge-m3 (Q8_0, 1024 dim, 8192 ctx). Dense retrieval, no required prefix. Not Matryoshka — `dimensions` must be 0 or 1024.
-- **embed-nomic-v2-moe**: nomic-ai/nomic-embed-text-v2-moe (Q8_0, 768 dim, 512 ctx). Client must prepend `search_query:` or `search_document:` to inputs.
+**Model swap:** embedding requests share the single-slot `session_hub()` with
+chat. An embedding call that names a different model swaps the resident chat
+model out. The next chat turn will prefill cleanly (KV is cleared on swap).
 
-Qwen3-Embedding-4B Q4_K_M is not in the catalogue: its Release embedding smoke peaked at 4411 MiB, above the 3584 MiB host gate. The listed models pass host Release smoke and the Series S contract check.
-BGE-M3 (`embed-bge-m3`) and Nomic Embed Text v2 MoE (`embed-nomic-v2-moe`)
-passed the Series S contract check only; throughput and retrieval quality are
-not yet measured.
-[Catalogue status](model-matrix.md#g-embedding-api-catalogue-host-and-series-s-validated) owns
-the current validation evidence.
+**Dimensions:** `dimensions=0` (the default) returns the model's native width;
+a positive value up to that width truncates to a prefix and re-normalizes it;
+a larger value returns 400.
 
-**Ollama name aliases**: The API also accepts `bge-m3` and `nomic-embed-text-v2-moe`. The `qwen3-embedding:4b` alias is reserved for a future catalogue entry.
-
-**Model swap**: Embedding requests share the single-slot `session_hub()` with chat. An embedding call that names a different model swaps the resident chat model out. The next chat turn will prefill cleanly (KV is cleared on swap).
-
-**Dimensions**: `dimensions=0` (the default) returns the model's native width. The catalogue BGE-M3 API accepts only 0 or 1024; other widths return 400. Nomic v2 MoE accepts reduced widths from 1 through 768 and re-normalizes the retained prefix. This API width policy is distinct from the generic SDK normalization helper.
-
-**Context limits**: Each model opens at its catalogue `n_ctx` (BGE-M3: 8192, Nomic MoE: 512). The `options.num_ctx` field cannot exceed that limit or go below 32. The effective input limit is the smaller of the context and the logical embedding batch
-(default 2048 tokens): **BGE-M3 accepts at most 2048 tokens**, including tokenizer
-special tokens, despite its 8192-token catalogue context; Nomic accepts at most 512.
-A smaller `options.num_ctx` reduces this limit; an omitted value restores the
+**Context limits:** the model opens at its catalogue `n_ctx`; `options.num_ctx`
+cannot exceed that limit or go below 32. The effective input limit is the
+smaller of the context and the logical embedding batch (default 2048 tokens). A
+smaller `options.num_ctx` reduces this limit; an omitted value restores the
 catalogue context after an earlier small-context request. Non-causal sequences
-run in one physical microbatch. Inputs beyond
-that limit are truncated when `truncate=true` (default), or rejected with 400 when
-`truncate=false`.
+run in one physical microbatch. Inputs beyond that limit are truncated when
+`truncate=true` (default), or rejected with 400 when `truncate=false`.
 
-Embedding models retain their own pooling behavior from GGUF metadata. The API does not inject task prefixes automatically: clients must prepend the appropriate instruction strings themselves. Models can be downloaded only from the built-in model list; `/api/show` and full Ollama model-management parity are not implemented.
+Embedding models retain their own pooling behavior from GGUF metadata. The API
+does not inject task prefixes automatically: clients must prepend whatever
+instruction strings the model requires. `/api/show` and full Ollama
+model-management parity are not implemented.
 
 ### Images (`POST /v1/images/generations`)
 
-Not available in this build: the diffusion image-generation lane was
-removed — there is no diffusion backend, no image model in `models.tsv`,
-and no handler for this path: it is not a route in this build and answers
-`404 Not Found`. Discovery reports no `images` capability.
+Not a route in this build: there is no image-generation backend and no image
+model in the catalogue. The path answers `404 Not Found`, and discovery reports
+no `images` capability.
 
 ## Concurrency
 
@@ -1085,28 +1036,27 @@ curl -sS -o /tmp/xllama-gui-busy.json -w '%{http_code}\n' \
 
 ## Not in scope / do not do
 
-- No `internetClientServer` / public inbound — `privateNetworkClientServer` (already in the
-  manifest) covers LAN only.
+- No `internetClientServer` / public inbound — `privateNetworkClientServer` (in
+  the Developer Mode manifest) covers LAN only.
 - No `llama.cpp/tools/server` or cpp-httplib imported into the MSIX.
-- The endpoint is **unauthenticated** — only expose it on a trusted LAN.
-- ~~Memory note: the server's `Session` is independent of the UI's…~~ **Done
-  (PR #161/#164)**: server and UI share the one `session_hub()` Session behind
-  the same mutex — two loaded copies can no longer happen.
+- The endpoint is **unauthenticated unless `LocalState\api-key.txt` is set** —
+  only expose it on a trusted LAN.
+- Server and UI share the one `session_hub()` Session behind the same mutex;
+  two loaded copies cannot happen.
 
 ## Validation
 
 See `scripts/validate-api.sh` (`spike|health|auth|backend|discovery|chat|stream|admission|disconnect|budget|tools|framing|embed|pull|compat|all`; `all` runs every mode except `disconnect` and `compat`). Run it **from another host on the LAN**,
 not from a client on the console itself — cross-device inbound needs no loopback exemption,
 but a same-host localhost client would (`CheckNetIsolation`). Spike gate first (`GET /` → 200
-proves the bind survives the Series S firewall/PLM), then chat as needed. `discovery` checks the `/health` and `/v1/models` fields and, when `/health` reports `capabilities.catalog`, the `/api/catalog` shape: every entry's fields, `sampling` with a `source` per field on chat entries, and each `installed` id present in `/v1/models`. `tools` checks the tool-proposal contract:
+proves the bind survives the console firewall/PLM), then chat as needed. `discovery` checks the `/health` and `/v1/models` fields and, when `/health` reports `capabilities.catalog`, the `/api/catalog` shape: every entry's fields, `sampling` with a `source` per field on chat entries, and each `installed` id present in `/v1/models`. `tools` checks the tool-proposal contract:
 a named `tool_choice` returns a `get_weather` call with JSON arguments, a `tool`
 result is answered, `tools` + `functions` is `400`, `tool_choice: "none"`
 stays plain chat, and an oversized `tools` array is `400` with the
 `prompt too long: the request needs` prefix and `context_length_exceeded`.
 The gate also checks an indexed SSE tool call and the streamed answer to its
 result, including usage, finish reason and `[DONE]`.
-`TOOLS_MODEL` (default `MODEL`) must be a GGUF with a chat template; set
-`ORT_MODEL` to an ONNX id to also check its `400`.
+`TOOLS_MODEL` (default `MODEL`) must be a GGUF with a chat template.
 `compat` runs `scripts/validate-api-compat.py` against the native Ollama routes:
 NDJSON and JSON framing, the final counts, refused options and fields, `think`,
 load-only requests, busy while a native stream holds the permit, a tool
@@ -1114,12 +1064,12 @@ proposal whose result is replayed without `tools`, a reduced `options.num_ctx`
 on both protocols, and the `keep_alive` lease, expiry and unload of an
 API-loaded model through `/api/ps`. Run it with the console app idle on another
 model, or the residency checks see the GUI's session. `MODEL` must be a GGUF chat
-model, `TOOLS_MODEL` a tool-capable GGUF, and `ORT_MODEL`, when set, an ONNX id
-the native routes must refuse. `API_COMPAT_SDKS=1` also drives the installed
+model and `TOOLS_MODEL` a tool-capable GGUF. `API_COMPAT_SDKS=1` also drives the installed
 `openai` and `ollama` Python packages and prints their versions; record them
 with the package revision from `/health`. `compat` is not part of `all`.
-`all` includes pull and embeddings; provision `embed-nomic-v2-moe` first, or set
-`EMBED_MODEL=embed-bge-m3`. Set `XLLAMA_API_EVIDENCE_DIR` to retain the embedding
+`all` includes pull and embeddings; provision an embedding GGUF and point
+`EMBED_MODEL` at its catalogue id (the bundled catalogue has none). Set
+`XLLAMA_API_EVIDENCE_DIR` to retain the embedding
 requests and responses. The embedding gate verifies native widths, finite unit vectors,
 float/base64 parity, errors, and restoration of the catalogue context. Each successful
 embedding request logs `[embedding]` with model, input/token counts, width, duration,
@@ -1159,7 +1109,7 @@ percentiles from the raw timestamps.
 python3 -m unittest tests.test_measure_api_ttfb.MeasureApiTtfbTests.test_request_quantiles_include_only_completions_and_failures_count_towards_error_rate
 ```
 
-Image generation has no gate: the diffusion lane was removed and `/v1/images/generations` is not a route in this build. Chat round-trip:
+Image generation has no gate: `/v1/images/generations` is not a route in this build. Chat round-trip:
 
 ```bash
 curl -s http://<ip-xbox>:11434/v1/chat/completions \
@@ -1167,18 +1117,15 @@ curl -s http://<ip-xbox>:11434/v1/chat/completions \
   -d '{"model":"<catalogue-id>","messages":[{"role":"user","content":"Say hi"}]}'
 ```
 
-### SDK replay of the embedding receipts
+### SDK replay of an embedding receipt
 
-The contract each surface implements is in its own section above: [Discovery](#discovery-health-and-v1models), [chat request fields](#protocol-v1), streaming and tool proposals ([ADR 0004](adr/0004-tool-proposals.md)), and [embeddings](#embeddings-apiembed-apiembeddings-v1embeddings). The Series S v1.10.0.2000 LAN receipt recorded which package and models those gates ran on; its results applied to the requests recorded there. That package ignored `response_format` and `stream_options`; later packages refuse an unsupported `response_format` and honour `stream_options.include_usage` (see `CHANGELOG.md`). A specific Open WebUI, SDK or agent release needs its own client run before claiming compatibility.
+The contract each surface implements is in its own section above: [Discovery](#discovery-health-and-v1models), [chat request fields](#protocol-v1), streaming and tool proposals ([ADR 0004](adr/0004-tool-proposals.md)), and [embeddings](#embeddings-apiembed-apiembeddings-v1embeddings). Earlier packages ignored `response_format` and `stream_options`; later packages refuse an unsupported `response_format` and honour `stream_options.include_usage` (see `CHANGELOG.md`). A specific Open WebUI, SDK or agent release needs its own client run before claiming compatibility.
 
-To replay the captured `/v1/embeddings` success responses with both official SDKs, run from the repository root on a host with Python 3 and Node.js 22 or later. The pinned clients are optional test dependencies installed outside the source tree. The SDK transports compare the serialized request against the capture, return the recorded response and check every decoded value against the on-wire data. One case sends explicit float encoding and one exercises the SDK default base64 path. The replay performs no inference or LAN I/O.
-
-```bash
-sdk_dir=$(mktemp -d)
-python3 -m venv "$sdk_dir/venv"
-"$sdk_dir/venv/bin/pip" install openai==3.60.0
-npm install --prefix "$sdk_dir/node" --ignore-scripts --no-audit --no-fund openai@7.65.0
-receipt=bench/results/2026-11-23-v180-series-s-release/receipts/api-embed-nomic-v2-moe.json
-"$sdk_dir/venv/bin/python" scripts/check-sdk-embedding-receipt.py "$receipt"
-NODE_PATH="$sdk_dir/node/node_modules" node scripts/check-sdk-embedding-receipt.cjs "$receipt"
-```
+`scripts/check-sdk-embedding-receipt.py` and `scripts/check-sdk-embedding-receipt.cjs`
+replay a captured `/v1/embeddings` success response with the official SDKs. They
+run on the host with no inference or LAN I/O; pass a receipt captured with
+`XLLAMA_API_EVIDENCE_DIR`. The pinned clients are optional test dependencies
+installed outside the source tree. The replay compares the serialized request
+against the capture, returns the recorded response and checks every decoded
+value against the on-wire data (explicit float encoding and the SDK default
+base64 path).

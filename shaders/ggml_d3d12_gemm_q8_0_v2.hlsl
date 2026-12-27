@@ -1,11 +1,11 @@
-// Q8_0 x F32 GEMM v2 for prefill (P1.2). Same contract as
+// Q8_0 x F32 GEMM v2 for prefill. Same contract as
 // ggml_d3d12_gemm_q8_0.hlsl: W is block_q8_0 rows (34 B), X is raw F32 read
 // through u1, Y is [ncols, n]. One group covers 64 rows x 64 columns; 256
 // threads, 4x4 outputs per thread.
 //
 // The LDS tiles are transposed to [K_TILE][TILE/4] float4. The inner loop then
 // reads one float4 of W rows and one float4 of X columns per k (two
-// ds_read_b128) instead of eight scalar ds_read_b32, which is the P1.2 win on
+// ds_read_b128) instead of eight scalar ds_read_b32, which is the win on
 // GCN2. The fill assigns each thread one 4-row group and two k values, so the
 // shared stores are whole float4s (no dynamic vector component writes).
 //

@@ -120,7 +120,7 @@ std::string health_json(const std::string& version, const ApiCapabilities& caps,
 struct ModelInfo {
     std::string id;
     std::string display;            // catalogue display name; empty when not catalogued
-    std::string kind;               // "gguf", "ort-genai" or "diffusion"; empty when unknown
+    std::string kind;               // "gguf"; empty when unknown
     std::string role;               // catalogue role ("", "coding", "embedding")
     int n_ctx = 0;                  // context the session uses (resident one, else catalogue)
     bool active = false;            // the resident session's model
@@ -142,8 +142,9 @@ struct ModelInfo {
 // "repetition_penalty":…,"source":{<field>:"default"|"model"}}.
 std::string models_list_json(const std::vector<ModelInfo>& models, std::int64_t created);
 
-// GET /api/catalog lists a bundled catalogue entry unless it is a diffusion
-// asset, which the image dialog owns and /api/pull never fetches.
+// GET /api/catalog lists a bundled catalogue entry unless it is marked as a
+// non-catalogue asset type (for example legacy diffusion data), which
+// /api/pull never fetches.
 bool catalog_lists_entry(const std::string& id, const std::string& kind);
 
 // One entry of the package's trusted catalogue. /v1/models stays "servable"
@@ -151,7 +152,7 @@ bool catalog_lists_entry(const std::string& id, const std::string& kind);
 struct CatalogEntryInfo {
     std::string id;
     std::string display;
-    std::string kind;             // "gguf" or "ort-genai"
+    std::string kind;             // "gguf"
     std::string role;             // catalogue role ("", "coding", "embedding")
     int n_ctx = 0;                // what a session of this entry opens with (catalogue_n_ctx)
     std::uint64_t size_bytes = 0; // sum of files[].approx_bytes; 0 when unknown
