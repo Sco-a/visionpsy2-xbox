@@ -608,6 +608,17 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
                      ? (dlr.sample_ms + dlr.decode_ms + dlr.emit_ms) / dlr.n_generated
                      : 0.0);
         log_output(hb);
+        {
+            std::uint64_t h = 1469598103934665603ull;
+            for (unsigned char c : res.output_text) {
+                h ^= c;
+                h *= 1099511628211ull;
+            }
+            char hb2[128];
+            std::snprintf(hb2, sizeof(hb2), "[xllama] bench-out hash=%016llx len=%zu\n",
+                          static_cast<unsigned long long>(h), res.output_text.size());
+            log_output(hb2);
+        }
     }
 
     return res;

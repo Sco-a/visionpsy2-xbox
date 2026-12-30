@@ -1587,6 +1587,7 @@ struct Gpu {
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
     bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 variant
     bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
+    bool plan_cache = true;     // d3d12-plan-cache.txt opt-out: cached decode plan
     bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
@@ -2679,6 +2680,7 @@ bool init_gpu(Gpu& g) {
     g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
     g.ln_affine = !knob_opt_out("d3d12-ln-affine.txt");
+    g.plan_cache = !knob_opt_out("d3d12-plan-cache.txt");
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
@@ -6865,7 +6867,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     if (replay_ids_ok && replay_plan.key == replay_key &&
         replay_plan.xq_base == g.slots[0].xq_ptr &&
         replay_plan.xq_bytes == g.slots[0].xq_bytes && !g.dispatch_timing && !g.vision_oplog &&
-        !g.vision_submit_each && g.vision_max_ops == 0) {
+        !g.vision_submit_each && g.vision_max_ops == 0 && g.plan_cache) {
         // Cached single-submission plan: refresh the dynamic host inputs and
         // re-record the command list (the GPU only accepts fresh recordings).
         g.xq_ptr = g.slots[0].xq_ptr;
@@ -9272,7 +9274,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     }
     std::optional<ReplayPlan> pending_plan;
     if (restage_ok && flushes_done == 0 && !g.dispatch_timing && !g.vision_oplog &&
-        !g.vision_submit_each && g.vision_max_ops == 0 && !ops.empty()) {
+        !g.vision_submit_each && g.vision_max_ops == 0 && g.plan_cache && !ops.empty()) {
         ReplayPlan rp;
         rp.valid = true;
         rp.key = replay_key;
