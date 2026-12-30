@@ -55,11 +55,6 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                             asfloat(xl4b.x), asfloat(xl4b.y), asfloat(xl4b.z), asfloat(xl4b.w)};
         const float xh[8] = {asfloat(xh4a.x), asfloat(xh4a.y), asfloat(xh4a.z), asfloat(xh4a.w),
                             asfloat(xh4b.x), asfloat(xh4b.y), asfloat(xh4b.z), asfloat(xh4b.w)};
-        // sum_i (d*n_i - m)*x_i = d * sum_i(n_i*x_i) - m * sum_i(x_i): the
-        // activation sums are per chunk, so the per-weight inner loop keeps
-        // one FMA instead of two.
-        const float xlSum = xl[0] + xl[1] + xl[2] + xl[3] + xl[4] + xl[5] + xl[6] + xl[7];
-        const float xhSum = xh[0] + xh[1] + xh[2] + xh[3] + xh[4] + xh[5] + xh[6] + xh[7];
 
         [unroll]
         for (uint r = 0; r < NUM_ROWS; ++r) {
@@ -75,16 +70,13 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const float m1f = dmin * (float)m1;
             const float d2 = d * (float)sc2;
             const float m2f = dmin * (float)m2;
-            float al = 0.0f;
-            float ah = 0.0f;
             [unroll]
             for (uint i = 0u; i < 8u; ++i) {
                 const uint wd = i < 4u ? q.x : q.y;
                 const uint byte = (wd >> ((i & 3u) * 8u)) & 0xffu;
-                al += (float)(byte & 0xFu) * xl[i];
-                ah += (float)(byte >> 4) * xh[i];
+                acc[r] += (d1 * (float)(byte & 0xFu) - m1f) * xl[i];
+                acc[r] += (d2 * (float)(byte >> 4) - m2f) * xh[i];
             }
-            acc[r] += d1 * al - m1f * xlSum + d2 * ah - m2f * xhSum;
         }
     }
     reduce_store(acc, tid, row0, col);
