@@ -6850,15 +6850,32 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     std::uint64_t replay_key = 0;
     {
         const int rn = ggml_graph_n_nodes(cgraph);
-        const std::uint64_t ra = reinterpret_cast<std::uintptr_t>(cgraph);
-        const std::uint64_t rc =
-            rn > 0 ? reinterpret_cast<std::uintptr_t>(ggml_graph_node(cgraph, 0)) : 0;
-        const std::uint64_t rd =
-            rn > 0 ? reinterpret_cast<std::uintptr_t>(ggml_graph_node(cgraph, rn - 1)) : 0;
-        replay_key = ra * 0x9E3779B97F4A7C15ull ^ (static_cast<std::uint64_t>(rn) << 17) ^
-                     (rc * 0xC2B2AE3D27D4EB4Full) ^ (rd << 7) ^
-                     (g.config_gen * 0x165667B19E3779F9ull) ^
-                     (static_cast<std::uint64_t>(g_model_arch) << 33);
+        std::uint64_t h = reinterpret_cast<std::uintptr_t>(cgraph);
+        const auto mix = [&h](std::uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ull;
+        };
+        mix(static_cast<std::uint64_t>(rn));
+        // Evenly spaced node sample: pointers and shapes discriminate a new
+        // graph that happens to reuse the same addresses (e.g. selftests or a
+        // prefill-after-decode rebuild).
+        const int step = rn > 16 ? rn / 16 : 1;
+        for (int i = 0; i < rn; i += step) {
+            const ggml_tensor* n = ggml_graph_node(cgraph, i);
+            mix(reinterpret_cast<std::uintptr_t>(n));
+            mix(static_cast<std::uint64_t>(n->op));
+            mix(static_cast<std::uint64_t>(n->ne[0]));
+            mix(static_cast<std::uint64_t>(n->ne[1]));
+            mix(static_cast<std::uint64_t>(n->ne[2]));
+            mix(static_cast<std::uint64_t>(n->ne[3]));
+            mix(reinterpret_cast<std::uintptr_t>(n->src[0]));
+            mix(reinterpret_cast<std::uintptr_t>(n->src[1]));
+        }
+        if (rn > 0)
+            mix(reinterpret_cast<std::uintptr_t>(ggml_graph_node(cgraph, rn - 1)));
+        mix(g.config_gen);
+        mix(static_cast<std::uint64_t>(g_model_arch));
+        replay_key = h;
     }
     bool replay_ids_ok = replay_plan.valid;
     for (const auto& e : replay_plan.row_ids)
