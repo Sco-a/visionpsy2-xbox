@@ -6897,6 +6897,23 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     for (const auto& e : replay_plan.row_ids)
         if (!e.first || *e.first != e.second)
             replay_ids_ok = false;
+    if (replay_plan.valid) {
+        static int dbg_n = 0;
+        if (dbg_n < 4) {
+            ++dbg_n;
+            char dbgbuf[256];
+            std::snprintf(dbgbuf, sizeof(dbgbuf),
+                          "[xllama] d3d12replay: ids=%d key=%d xq=%d dt=%d flags=%d "
+                          "xqnow=%p xqplan=%p\n",
+                          replay_ids_ok ? 1 : 0, replay_plan.key == replay_key ? 1 : 0,
+                          replay_plan.xq_base == g.slots[0].xq_ptr ? 1 : 0,
+                          g.dispatch_timing ? 1 : 0,
+                          (!g.vision_oplog && !g.vision_submit_each && g.vision_max_ops == 0) ? 1 : 0,
+                          static_cast<const void*>(g.slots[0].xq_ptr),
+                          static_cast<const void*>(replay_plan.xq_base));
+            log_output(dbgbuf);
+        }
+    }
     if (replay_ids_ok && replay_plan.key == replay_key &&
         replay_plan.xq_base == g.slots[0].xq_ptr &&
         replay_plan.xq_bytes == g.slots[0].xq_bytes && !g.dispatch_timing && !g.vision_oplog &&
@@ -9324,6 +9341,17 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (gr->op == GGML_OP_GET_ROWS && gr->src[1] && gr->src[1]->data)
                 rp.row_ids.emplace_back(static_cast<const std::int32_t*>(gr->src[1]->data),
                                         *static_cast<const std::int32_t*>(gr->src[1]->data));
+        }
+        {
+            static bool cap_logged = false;
+            if (!cap_logged) {
+                cap_logged = true;
+                char capbuf[160];
+                std::snprintf(capbuf, sizeof(capbuf),
+                              "[xllama] d3d12replay: capture ops=%zu restage=%zu\n",
+                              rp.ops.size(), rp.restage.size());
+                log_output(capbuf);
+            }
         }
         pending_plan = std::move(rp);
     }
