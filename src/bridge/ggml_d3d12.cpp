@@ -9458,28 +9458,36 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
             return false;
         const bool k_ok = k->buffer && (ggml_backend_buffer_is_host(k->buffer) ||
                                         k->buffer->buft == &kWeightsBuft);
+        const bool c_grp = elem_total_ok_n(op, kD3d12SsmConvThreads) || x->ne[2] > 1;
         const bool ok = op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
                         ggml_is_contiguous(k) && f32_host(x) && k_ok &&
                         op->nb[0] == sizeof(float) && x->nb[0] == sizeof(float) &&
                         x->nb[1] == x->ne[0] * sizeof(float) && k->nb[0] == sizeof(float) &&
                         x->ne[0] == k->ne[0] + op->ne[1] - 1 && x->ne[1] == op->ne[0] &&
                         x->ne[2] == op->ne[2] && k->ne[1] == op->ne[0] && op->ne[3] == 1 &&
-                        x->ne[0] > 0 && op->ne[0] > 0 && op->ne[1] > 0 && op->ne[2] > 0 &&
-                        elem_total_ok(op);
+                        x->ne[0] > 0 && op->ne[0] > 0 && op->ne[1] > 0 && op->ne[2] > 0 && c_grp;
         if (!ok) {
             static int ssm_log = 0;
-            if (ssm_log < 4) {
+            if (ssm_log < 20) {
                 ++ssm_log;
-                char msg[320];
+                char msg[384];
                 std::snprintf(msg, sizeof(msg),
                               "[xllama] d3d12be: ssm_conv unsupported x=[%lld,%lld,%lld] "
-                              "k=[%lld,%lld] op=[%lld,%lld,%lld] nbx1=%zu nbk0=%zu ok=%d kbuf=%d "
-                              "k_ok=%d cont=%d type=%d\n",
+                              "k=[%lld,%lld] op=[%lld,%lld,%lld] nbx1=%zu nbk0=%zu type=%d "
+                              "kbuf=%d k_ok=%d cont=%d host=%d shp=%d grp=%d mask=%d\n",
                               (long long)x->ne[0], (long long)x->ne[1], (long long)x->ne[2],
                               (long long)k->ne[0], (long long)k->ne[1], (long long)op->ne[0],
                               (long long)op->ne[1], (long long)op->ne[2], x->nb[1], k->nb[0],
                               (int)op->type, k->buffer ? 1 : 0, (int)k_ok,
-                              (int)(ggml_is_contiguous(op) && ggml_is_contiguous(k)), (int)ok);
+                              (int)(ggml_is_contiguous(op) && ggml_is_contiguous(k)),
+                              (int)f32_host(x),
+                              (int)(x->ne[0] == k->ne[0] + op->ne[1] - 1 && x->ne[1] == op->ne[0] &&
+                                    x->ne[2] == op->ne[2] && k->ne[1] == op->ne[0] &&
+                                    op->ne[3] == 1),
+                              (int)c_grp,
+                              (int)(op->nb[0] == sizeof(float) && x->nb[0] == sizeof(float) &&
+                                    x->nb[1] == x->ne[0] * sizeof(float) &&
+                                    k->nb[0] == sizeof(float)));
                 log_output(msg);
             }
         }
