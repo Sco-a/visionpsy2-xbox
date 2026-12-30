@@ -3345,7 +3345,7 @@ bool init_gpu(Gpu& g) {
         if (g.flash_attn && g.fa_d256_gdec) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd256g = {};
             pd256g.pRootSignature = g.root.Get();
-            pd256g.CS.pShaderBytecode = kGgmlD3D12FlashAttnF16D256GdecDxil;
+            pd256g.CS.pShaderBytecode = kGgmlD3d12FlashAttnF16D256GdecDxil;
             pd256g.CS.BytecodeLength = kGgmlD3d12FlashAttnF16D256GdecDxilSize;
             const HRESULT hr256g = g.device->CreateComputePipelineState(
                 &pd256g, IID_PPV_ARGS(&g.pso_fa_d256_gdec));
