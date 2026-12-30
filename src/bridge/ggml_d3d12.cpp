@@ -55,7 +55,11 @@ D3d12Dispatch d3d12_mm_dispatch(std::int64_t n, std::int64_t ncols, bool cols2) 
     return d;
 }
 
+static bool g_mmv_wide_force = false; // d3d12-mmv-wide.txt: 128-thread MMV always
+
 int d3d12_mm_threads(std::int64_t k) {
+    if (g_mmv_wide_force)
+        return kD3d12MmvThreadsLong;
     return k / kD3d12Chunk >= kD3d12LongKChunks ? kD3d12MmvThreadsLong : kD3d12MmvThreadsShort;
 }
 
@@ -2673,6 +2677,7 @@ bool init_gpu(Gpu& g) {
                       ? !knob_opt_out("d3d12-gemm-pipe.txt")
                       : d3d12_flag_enabled(read_local_text("d3d12-gemm-pipe.txt"));
     g.gemm_f32x_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-f32x-v2.txt"));
+    g_mmv_wide_force = d3d12_flag_enabled(read_local_text("d3d12-mmv-wide.txt"));
     g.gemm_vec = read_local_int_in("d3d12-gemm-vec.txt", 2, 0, 4);
     if (g.gemm_vec != 2 && g.gemm_vec != 4)
         g.gemm_vec = 0;
