@@ -137,22 +137,21 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             Dst[eo >> 1] = float2(outS[tid * 2u], outS[tid * 2u + 1u]);
         }
 
-        // ---- Update the tile rows and write state + snapshot together. ----
-        {
-            const uint j = t0 + rowoff;
-            const float del = deltaS[rowoff];
+        // ---- Update the tile rows: full-row coalesced float4 stores. ----
+        for (uint v = tid; v < 1024u; v += 256u) {
+            const uint rr = v >> 5;
+            const uint col4 = (v & 31u) * 4u;
+            const uint j = t0 + rr;
+            const float del = deltaS[rr];
             const float gam = scal.x;
-            for (uint g = 0u; g < 4u; ++g) {
-                const uint c0 = cbase + g * 4u;
-                const float4 nv =
-                    gam * float4(tile[rowoff][c0 + 0u], tile[rowoff][c0 + 1u],
-                                 tile[rowoff][c0 + 2u], tile[rowoff][c0 + 3u]) +
-                    del * float4(kL[c0 + 0u], kL[c0 + 1u], kL[c0 + 2u], kL[c0 + 3u]);
-                State[(stateBase + j * S + c0) >> 2] = nv;
-                const uint e = fb + j * S + c0;
-                Dst[e >> 1] = float2(nv.x, nv.y);
-                Dst[(e + 2u) >> 1] = float2(nv.z, nv.w);
-            }
+            const float4 nv =
+                gam * float4(tile[rr][col4 + 0u], tile[rr][col4 + 1u], tile[rr][col4 + 2u],
+                             tile[rr][col4 + 3u]) +
+                del * float4(kL[col4 + 0u], kL[col4 + 1u], kL[col4 + 2u], kL[col4 + 3u]);
+            State[(stateBase + j * S + col4) >> 2] = nv;
+            const uint e = fb + j * S + col4;
+            Dst[e >> 1] = float2(nv.x, nv.y);
+            Dst[(e + 2u) >> 1] = float2(nv.z, nv.w);
         }
         GroupMemoryBarrierWithGroupSync();
     }
