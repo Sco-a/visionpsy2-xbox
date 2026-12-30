@@ -157,9 +157,14 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                              tile[rr][col4 + 3u]) +
                 del * float4(kL[col4 + 0u], kL[col4 + 1u], kL[col4 + 2u], kL[col4 + 3u]);
             State[(stateBase + j * S + col4) >> 2] = nv;
-            const uint e = fb + j * S + col4;
-            Dst[e >> 1] = float2(nv.x, nv.y);
-            Dst[(e + 2u) >> 1] = float2(nv.z, nv.w);
+            if ((ksnap & 8u) == 0u) {
+                // Snapshot copy for the standalone layout; the fused state
+                // path updates the persistent cache row in place (u1) and
+                // skips this redundant copy via ksnap bit3.
+                const uint e = fb + j * S + col4;
+                Dst[e >> 1] = float2(nv.x, nv.y);
+                Dst[(e + 2u) >> 1] = float2(nv.z, nv.w);
+            }
         }
         GroupMemoryBarrierWithGroupSync();
     }
