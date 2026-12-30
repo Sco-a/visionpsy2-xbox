@@ -1143,6 +1143,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA_D256 1
             #include "ggml_d3d12_flash_attn_f16_d256_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_d256_dec_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_D256_DEC 1
+            #include "ggml_d3d12_flash_attn_f16_d256_dec_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_tower_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_TOWER 1
             #include "ggml_d3d12_flash_attn_f16_tower_dxil.h"
@@ -1743,6 +1747,9 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_fa_d256;
     bool fa_d256 = true; // d3d12-fa-d256.txt = 0 disables the dk=256 FA
     bool fa_d256_ready = false;
+    ComPtr<ID3D12PipelineState> pso_fa_d256_dec;
+    bool fa_d256_dec = true; // d3d12-fa-d256-dec.txt = 0 disables the dk=256 decode FA
+    bool fa_d256_dec_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_tower; // vision-tower FA, dk=64 no-mask
     bool fa_tower = true;                     // d3d12-fa-tower.txt = 0 disables (opt-out)
     bool fa_tower_ready = false;
@@ -2528,6 +2535,10 @@ bool init_gpu(Gpu& g) {
         const std::string fa256_knob = read_local_text("d3d12-fa-d256.txt");
         g.fa_d256 = fa256_knob.empty() || d3d12_flag_enabled(fa256_knob);
     }
+    {
+        const std::string fa256dec_knob = read_local_text("d3d12-fa-d256-dec.txt");
+        g.fa_d256_dec = fa256dec_knob.empty() || d3d12_flag_enabled(fa256dec_knob);
+    }
             #ifdef XLLAMA_D3D12_HAS_FA_TOWER
     {
         // Opt-out (default on): exact "0" content falls back to the generic
@@ -3302,6 +3313,23 @@ bool init_gpu(Gpu& g) {
             }
         }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_D256_DEC
+        if (g.flash_attn && g.fa_d256_dec) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd256d = {};
+            pd256d.pRootSignature = g.root.Get();
+            pd256d.CS.pShaderBytecode = kGgmlD3d12FlashAttnF16D256DecDxil;
+            pd256d.CS.BytecodeLength = kGgmlD3d12FlashAttnF16D256DecDxilSize;
+            const HRESULT hr256d = g.device->CreateComputePipelineState(
+                &pd256d, IID_PPV_ARGS(&g.pso_fa_d256_dec));
+            if (FAILED(hr256d)) {
+                log_output("[xllama] d3d12: FLASH_ATTN d256 dec PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hr256d) + "\n");
+                g.pso_fa_d256_dec.Reset();
+            } else {
+                g.fa_d256_dec_ready = true;
+            }
+        }
+            #endif
             #ifdef XLLAMA_D3D12_HAS_FA_TOWER
         if (g.flash_attn && g.fa_tower) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pdt = {};
@@ -3453,6 +3481,7 @@ bool init_gpu(Gpu& g) {
     log_output(std::string("[xllama] d3d12: flash_attn=") + (g.flash_attn ? "1" : "0") +
                " fa_ready=" + (g.fa_ready ? "1" : "0") + " fa128=" + (g.fa_d128_ready ? "1" : "0") +
                " fa32=" + (g.fa_f32_ready ? "1" : "0") + " fa256=" + (g.fa_d256_ready ? "1" : "0") +
+               " fa256dec=" + (g.fa_d256_dec_ready ? "1" : "0") +
                " fa_tower=" + (g.fa_tower_ready ? "1" : "0") +
                " fa_tower48=" + (g.fa_tower48_ready ? "1" : "0") +
                " fa_tower64=" + (g.fa_tower64_ready ? "1" : "0") +
@@ -4789,6 +4818,8 @@ struct Op {
     bool fa_split = false;
     // GQA variant: gid.x is the KV head and each group serves RATIO Q heads.
     bool fa_gqa = false;
+    // dk=256 decode variant (N == 1, one workgroup per Q head).
+    bool fa_d256_dec = false;
     // Tower variant (dk=64, no mask, GQA 1:1): dedicated PSO, same fa_c.
     bool fa_tower = false;
     // Tower48 variant (QT=48, transposed dispatch): wins over fa_tower.
@@ -5611,6 +5642,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         missing_pso = true;
                         return;
         #endif
+                    } else if (op.fa_d256_dec) {
+                        cl->SetPipelineState(g.pso_fa_d256_dec.Get());
                     } else if (op.fa_gqa) {
         #ifdef XLLAMA_D3D12_HAS_FA_GQA
                         static ID3D12PipelineState* fa_gqa_raw[2] = {};
@@ -6111,6 +6144,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         return;
         #endif
                         (void)fa_split_raw;
+                    } else if (op.fa_d256_dec) {
+                        cl->Dispatch(op.sc_t, 1, 1);
                     } else if (op.fa_tower64) {
                         // Transposed tower64 dispatch: tiles on x, heads
                         // on y (QT=32 query rows, KVSTEP=64).
@@ -8060,6 +8095,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         #endif
                 o.fa_gqa = gqa_ok;
                 o.fa_split = split_ok && !gqa_ok;
+                o.fa_d256_dec = g.fa_d256_dec && g.fa_d256_dec_ready && f16kv &&
+                                node->ne[2] == 1 && q->ne[0] == 256 && !o.fa_split && !o.fa_gqa;
                 o.fa_splits =
                     gqa_ok
                         ? static_cast<std::uint32_t>(std::min<std::int64_t>(
@@ -11161,6 +11198,153 @@ D3d12SelftestRow run_flash_attn_case(ggml_backend_t backend, int dk, int n_head,
     if (!row.ok)
         row.error = finite ? "mismatch vs manual causal flash_attn reference"
                            : "non-finite flash_attn output";
+    cleanup();
+    return row;
+}
+
+// dk=256 decode FLASH_ATTN (N == 1, 8 Q / 2 KV heads, n_kv with a valid
+// prefix n_valid and -inf padding after it): reference is a manual F16-rounded
+// softmax pass over the valid prefix; tolerance 1e-4.
+D3d12SelftestRow run_flash_attn_d256_decode_case(ggml_backend_t backend, int n_kv, int n_valid,
+                                                 const char* type) {
+    constexpr int dk = 256, n_head = 8, n_head_kv = 2;
+    constexpr double kFlashAttnRelTol = 1e-4;
+    D3d12SelftestRow row;
+    row.type = type;
+    row.n = dk;
+    row.k = n_head;
+    row.ncols = n_kv;
+    const float scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(dk)));
+    const std::size_t q_count = static_cast<std::size_t>(dk) * n_head;
+    const std::size_t kv_count = static_cast<std::size_t>(dk) * n_kv * n_head_kv;
+
+    ggml_init_params ip = {};
+    ip.mem_size = 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead();
+    ip.no_alloc = true;
+    ggml_context* ctx_in = ggml_init(ip);
+    ggml_context* ctx_g = ggml_init(ip);
+    if (!ctx_in || !ctx_g) {
+        row.error = "context allocation failed";
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+        return row;
+    }
+    ggml_tensor* q = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F32, dk, 1, n_head);
+    ggml_tensor* k = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F16, dk, n_kv, n_head_kv);
+    ggml_tensor* v = ggml_new_tensor_3d(ctx_in, GGML_TYPE_F16, dk, n_kv, n_head_kv);
+    ggml_tensor* mask = ggml_new_tensor_2d(ctx_in, GGML_TYPE_F16, n_kv, 1);
+    ggml_backend_buffer_t inbuf = ggml_backend_alloc_ctx_tensors_from_buft(ctx_in, &kHostBuft);
+    ggml_gallocr_t galloc = nullptr;
+    auto cleanup = [&] {
+        if (galloc)
+            ggml_gallocr_free(galloc);
+        if (inbuf)
+            ggml_backend_buffer_free(inbuf);
+        ggml_free(ctx_g);
+        ggml_free(ctx_in);
+    };
+    if (!inbuf) {
+        row.error = "buffer allocation failed";
+        cleanup();
+        return row;
+    }
+    std::mt19937 rng(20261215u + static_cast<unsigned>(n_valid));
+    std::uniform_real_distribution<float> uni(-1.f, 1.f);
+    std::vector<float> qf(q_count);
+    for (float& x : qf)
+        x = uni(rng);
+    std::vector<float> kf(kv_count), vf(kv_count);
+    for (float& x : kf)
+        x = uni(rng);
+    for (float& x : vf)
+        x = uni(rng);
+    std::vector<ggml_fp16_t> kh(kv_count), vh(kv_count);
+    for (std::size_t i = 0; i < kv_count; ++i) {
+        kh[i] = ggml_fp32_to_fp16(kf[i]);
+        kf[i] = ggml_fp16_to_fp32(kh[i]);
+        vh[i] = ggml_fp32_to_fp16(vf[i]);
+        vf[i] = ggml_fp16_to_fp32(vh[i]);
+    }
+    std::vector<ggml_fp16_t> mh(static_cast<std::size_t>(n_kv));
+    for (int kv = 0; kv < n_kv; ++kv)
+        mh[static_cast<std::size_t>(kv)] = ggml_fp32_to_fp16(kv < n_valid ? 0.0f : -65504.0f);
+    ggml_backend_tensor_set(q, qf.data(), 0, q_count * sizeof(float));
+    ggml_backend_tensor_set(k, kh.data(), 0, kh.size() * sizeof(ggml_fp16_t));
+    ggml_backend_tensor_set(v, vh.data(), 0, vh.size() * sizeof(ggml_fp16_t));
+    ggml_backend_tensor_set(mask, mh.data(), 0, mh.size() * sizeof(ggml_fp16_t));
+
+    ggml_tensor* y = ggml_flash_attn_ext(ctx_g, q, k, v, mask, scale, 0.0f, 0.0f);
+    ggml_cgraph* gf = ggml_new_graph(ctx_g);
+    ggml_build_forward_expand(gf, y);
+    galloc = ggml_gallocr_new(&kHostBuft);
+    if (!ggml_gallocr_alloc_graph(galloc, gf)) {
+        row.error = "graph allocation failed";
+        cleanup();
+        return row;
+    }
+    {
+        char msg[128];
+        std::snprintf(msg, sizeof(msg),
+                      "[xllama] d3d12be: case %s dk=%d n_head=%d n_head_kv=%d n_kv=%d valid=%d "
+                      "compute start\n",
+                      type, dk, n_head, n_head_kv, n_kv, n_valid);
+        log_output(msg);
+    }
+    ggml_status st = ggml_backend_graph_compute(backend, gf);
+    std::vector<double> ms;
+    for (int i = 0; i < kSelftestTimedRuns && st == GGML_STATUS_SUCCESS; ++i) {
+        st = ggml_backend_graph_compute(backend, gf);
+        ms.push_back(gpu().last_gpu_ms);
+    }
+    row.d3d12_ran = st == GGML_STATUS_SUCCESS;
+    if (!row.d3d12_ran) {
+        row.error = gpu().last_error.empty() ? "graph_compute failed" : gpu().last_error;
+        cleanup();
+        return row;
+    }
+    std::nth_element(ms.begin(), ms.begin() + ms.size() / 2, ms.end());
+    row.gpu_ms = ms[ms.size() / 2];
+    std::vector<float> got(q_count);
+    ggml_backend_tensor_get(y, got.data(), 0, q_count * sizeof(float));
+
+    double max_ref = 0.0, max_diff = 0.0;
+    bool finite = true;
+    for (int head = 0; head < n_head; ++head) {
+        const int kv_head = head * n_head_kv / n_head;
+        const float* qp = qf.data() + static_cast<std::size_t>(head) * dk;
+        std::vector<double> logits(static_cast<std::size_t>(n_valid));
+        double lmax = -std::numeric_limits<double>::infinity();
+        for (int kv = 0; kv < n_valid; ++kv) {
+            const float* kp = kf.data() + (static_cast<std::size_t>(kv_head) * n_kv + kv) * dk;
+            double dot = 0.0;
+            for (int d = 0; d < dk; ++d)
+                dot += static_cast<double>(qp[d]) * kp[d];
+            logits[static_cast<std::size_t>(kv)] = static_cast<double>(dot) * scale;
+            lmax = std::max(lmax, logits[static_cast<std::size_t>(kv)]);
+        }
+        double lsum = 0.0;
+        for (int kv = 0; kv < n_valid; ++kv)
+            lsum += std::exp(logits[static_cast<std::size_t>(kv)] - lmax);
+        for (int d = 0; d < dk; ++d) {
+            double ref = 0.0;
+            for (int kv = 0; kv < n_valid; ++kv) {
+                const float* vp =
+                    vf.data() + (static_cast<std::size_t>(kv_head) * n_kv + kv) * dk;
+                ref += std::exp(logits[static_cast<std::size_t>(kv)] - lmax) * vp[d];
+            }
+            ref /= lsum;
+            const double g = got[static_cast<std::size_t>(head) * dk + d];
+            if (!std::isfinite(ref) || !std::isfinite(g))
+                finite = false;
+            max_ref = std::max(max_ref, std::fabs(ref));
+            max_diff = std::max(max_diff, std::fabs(ref - g));
+        }
+    }
+    row.rel_err = max_ref > 0.0 ? max_diff / max_ref : max_diff;
+    row.ok = finite && row.rel_err <= kFlashAttnRelTol;
+    if (!row.ok)
+        row.error = finite ? "mismatch vs manual decode flash_attn reference"
+                           : "non-finite decode flash_attn output";
     cleanup();
     return row;
 }
@@ -14493,6 +14677,12 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
     if (gpu().fa_d256_ready && include("flash_attn_d256")) {
         out->push_back(run_flash_attn_case(backend, 256, 8, 2, 64, "flash_attn_d256"));
         out->push_back(run_flash_attn_case(backend, 256, 8, 2, 304, "flash_attn_d256"));
+    }
+    if (gpu().fa_d256_dec_ready && include("flash_attn_d256_dec")) {
+        out->push_back(
+            run_flash_attn_d256_decode_case(backend, 304, 200, "flash_attn_d256_dec"));
+        out->push_back(
+            run_flash_attn_d256_decode_case(backend, 304, 304, "flash_attn_d256_dec"));
     }
     if (gpu().gdn_prefill_ready && include("gdn_prefill"))
         out->push_back(run_gdn_prefill_case(backend));
