@@ -7019,6 +7019,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (gr->op != GGML_OP_GET_ROWS || !gr->src[0] || !gr->src[1])
                 continue;
             const ggml_tensor* cache = gr->src[0];
+            const ggml_tensor* cache_base = base_of(cache);
             const ggml_tensor* ids = gr->src[1];
             if (!cache->buffer || !is_ours(cache->buffer->buft) || !cache->data ||
                 cache->ne[1] <= 0 || !cache->nb[1])
@@ -7046,7 +7047,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 const ggml_tensor* s0 = base_of(m->src[0]);
                 if (s0 == base_of(gdn)) {
                     if (m->src[0]->data && ggml_nbytes(m->src[0]) == row_bytes &&
-                        m->src[1]->data == row_ptr && base_of(m->src[1]) == cache) {
+                        m->src[1]->data == row_ptr && base_of(m->src[1]) == cache_base) {
                         cpy = m;
                         ++cpy_matches;
                     } else {
@@ -7071,7 +7072,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     const ggml_tensor* b = base_of(src);
                     if (b == gr)
                         bad = true;
-                    if (b == cache) {
+                    if (b == cache_base) {
                         const bool noop_fill =
                             m->op == GGML_OP_FILL && ggml_nbytes(m->src[0]) == 0;
                         if (!noop_fill)
