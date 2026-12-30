@@ -351,18 +351,18 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl") `
     -Dump "gdn_prefill_v2"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_decode_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_decode_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_gdn_decode_f32.hlsl" -Symbol "kGgmlD3d12GdnDecodeF32Dxil"
+    -Source "shaders/ggml_d3d12_gdn_decode_f32.hlsl" -Symbol "kGgmlD3d12GdnDecodeF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v3_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v3_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV3F32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v4_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v4_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl -D GDN_SPLIT_J=0" `
-    -Symbol "kGgmlD3d12GdnPrefillV4F32Dxil" -Defines @("/D", "GDN_SPLIT_J=0") -Dump "gdn_prefill_v4"
+    -Symbol "kGgmlD3d12GdnPrefillV4F32Dxil" -Defines @("/D", "GDN_SPLIT_J=0") -Dump "gdn_prefill_v4" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v4_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v4_split_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl -D GDN_SPLIT_J=1" `
-    -Symbol "kGgmlD3d12GdnPrefillV4SplitF32Dxil" -Defines @("/D", "GDN_SPLIT_J=1") -Dump "gdn_prefill_v4_split"
+    -Symbol "kGgmlD3d12GdnPrefillV4SplitF32Dxil" -Defines @("/D", "GDN_SPLIT_J=1") -Dump "gdn_prefill_v4_split" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k.hlsl" -Symbol "kGgmlD3d12GemmQ4KDxil"
