@@ -1464,6 +1464,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_Q4K_VEC4 1
             #include "ggml_d3d12_gemm_q4_k_f32x_vec4_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_vec8_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q4K_VEC8 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_vec8_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h")
             #define XLLAMA_D3D12_HAS_Q6K_VEC2 1
             #include "ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h"
@@ -1586,6 +1590,8 @@ struct Gpu {
     bool gemm_vec_q6k_ready = false;
     bool gemm_vec_q80_ready = false;
     bool gemm_vec_q6k_a4_ready = false;
+    bool gemm_vec8 = false; // d3d12-gemm-vec8.txt: 8x8 register tile Q4_K GEMM
+    bool gemm_vec8_q4k_ready = false;
     bool gemm_tile4x8 = false; // d3d12-gemm-tile4x8.txt: Q8_0 4x8 thread tile
     bool gemm_tile4x8_q80_ready = false;
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
@@ -1946,10 +1952,10 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 // variant, 9/10 row-major vectorized-LDS variant (float2/float4), 11 Q8_0
 // 4x8 64x128 tile, 12 Q6_K vec2 reading 212-byte repacked blocks.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[13] = {};
-    static ID3D12PipelineState* q6k[13] = {};
-    static ID3D12PipelineState* q80[13] = {};
-    static ID3D12PipelineState* f16[13] = {};
+    static ID3D12PipelineState* q4k[14] = {};
+    static ID3D12PipelineState* q6k[14] = {};
+    static ID3D12PipelineState* q80[14] = {};
+    static ID3D12PipelineState* f16[14] = {};
     switch (type) {
     case GGML_TYPE_Q4_K:
         return q4k;
@@ -2031,6 +2037,14 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             break;
             #else
             return false; // no vectorized q4k blob: keep the default PSO
+            #endif
+        case 13:
+            #ifdef XLLAMA_D3D12_HAS_Q4K_VEC8
+            blob = kGgmlD3d12GemmQ4KF32xVec8Dxil;
+            size = kGgmlD3d12GemmQ4KF32xVec8DxilSize;
+            break;
+            #else
+            return false; // no 8x8 q4k blob: keep the vec2 PSO
             #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
@@ -2681,6 +2695,7 @@ bool init_gpu(Gpu& g) {
     g.gemm_vec = read_local_int_in("d3d12-gemm-vec.txt", 2, 0, 4);
     if (g.gemm_vec != 2 && g.gemm_vec != 4)
         g.gemm_vec = 0;
+    g.gemm_vec8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-vec8.txt"));
     g.gemm_tile4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile4x8.txt"));
     g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
@@ -3125,6 +3140,12 @@ bool init_gpu(Gpu& g) {
             if (!g.gemm_vec_q4k_ready || !g.gemm_vec_q6k_ready || !g.gemm_vec_q80_ready)
                 log_output(std::string("[xllama] d3d12: GEMM vec") + std::to_string(g.gemm_vec) +
                            " blob/PSO unavailable; using default GEMM for missing types\n");
+        }
+        if (g.gemm_vec8) {
+            ID3D12PipelineState* p = nullptr;
+            g.gemm_vec8_q4k_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 13, &p);
+            if (!g.gemm_vec8_q4k_ready)
+                log_output("[xllama] d3d12: GEMM q4k vec8 blob/PSO unavailable\n");
         }
         if (g.gemm_vec == 2 && g.repack_q6k) {
             ID3D12PipelineState* p = nullptr;
@@ -4130,7 +4151,11 @@ bool init_gpu(Gpu& g) {
                "\n");
     g.profile = d3d12_flag_enabled(read_local_text("d3d12-backend-profile.txt"));
     g.fence_spin = !d3d12_flag_enabled(read_local_text("d3d12-fence-event.txt"));
-    g.gpu_argmax = d3d12_flag_enabled(read_local_text("d3d12-gpu-argmax.txt"));
+    // One S (SM 5.1): the GPU greedy argmax is default-on (the host sampler
+    // otherwise copies the whole logits row into a token-data vector).
+    g.gpu_argmax = g.shader_model == 0x51
+                       ? !knob_opt_out("d3d12-gpu-argmax.txt")
+                       : d3d12_flag_enabled(read_local_text("d3d12-gpu-argmax.txt"));
     g.get_rows_kv = !knob_opt_out("d3d12-getrows-kv.txt");
     log_output(std::string("[xllama] d3d12: backend_profile=") + (g.profile ? "1" : "0") +
                " fence_spin=" + (g.fence_spin ? "1" : "0") +
@@ -6530,7 +6555,12 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 if (fx_pipe) {
                     ID3D12PipelineState* pso = nullptr;
                     bool selected = false;
-                    if (g.gemm_vec == 2 && g.repack_q6k && sw_w->type == GGML_TYPE_Q6_K &&
+                    if (g.gemm_vec8 && sw_w->type == GGML_TYPE_Q4_K && g.gemm_vec8_q4k_ready &&
+                        raw_f32x_pso(g, GGML_TYPE_Q4_K, 13, &pso)) {
+                        cl->SetPipelineState(pso);
+                        selected = true;
+                    }
+                    if (!selected && g.gemm_vec == 2 && g.repack_q6k && sw_w->type == GGML_TYPE_Q6_K &&
                         g.gemm_vec_q6k_a4_ready && raw_f32x_pso(g, GGML_TYPE_Q6_K, 12, &pso)) {
                         cl->SetPipelineState(pso);
                         selected = true;

@@ -555,6 +555,9 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     dlp.echo_stdout = params.echo_stdout;
     dlp.decode_start = t_gen0;
     dlp.ignore_eog = params.ignore_eog;
+    dlp.greedy = params.sampling().is_greedy();
+    if (dlp.greedy)
+        dlp.argmax_gpu = d3d12_gpu_argmax_proc();
     dlp.watchdog = &wd;
     wd.enter_decode(params.n_predict);
     const DecodeLoopResult dlr = decode_loop(dlp, res.output_text);
