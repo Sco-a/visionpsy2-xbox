@@ -68,7 +68,7 @@ groupshared float4 scal; // x=gamma, y=beta, z=q.k, w=1/sqrt(S)
 // dispatch has 32 groups for Hv=16 and fills all 12 CUs in three balanced
 // waves; rows are independent (only q/k/v/g are shared), so no cross-group
 // communication is needed. Host dispatch: Hv * 2 on x, B on y.
-#define GDN_DEC_SPLITS 2u
+#define GDN_DEC_SPLITS 4u
 #define GDN_DEC_ROWS (128u / GDN_DEC_SPLITS)
 
 [numthreads(256, 1, 1)]

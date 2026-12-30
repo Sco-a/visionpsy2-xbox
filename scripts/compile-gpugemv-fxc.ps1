@@ -382,13 +382,6 @@ foreach ($threads in @(64, 128)) {
         -Source "shaders/ggml_d3d12_mmv_q4_k_f32x.hlsl -D NUM_THREADS=$threads" `
         -Symbol "kGgmlD3d12MmvQ4KF32xT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
-    # Optimized (/O2 /Gfp) decode MMV sibling; the backend picks it only
-    # behind the d3d12-mmv-o2.txt knob and falls back to the /Od blob above.
-    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q4_k_f32x.hlsl") `
-        -Out (Join-Path $Generated "ggml_d3d12_mmv_q4_k_f32x_t${threads}_o2_dxil.h") `
-        -Source "shaders/ggml_d3d12_mmv_q4_k_f32x.hlsl -D NUM_THREADS=$threads (O2)" `
-        -Symbol "kGgmlD3d12MmvQ4KF32xT${threads}O2Dxil" `
-        -Defines @("/D", "NUM_THREADS=$threads") -FastMath
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
@@ -438,11 +431,6 @@ foreach ($threads in @(64, 128)) {
         -Source "shaders/ggml_d3d12_mmv_q6_k_f32x.hlsl -D NUM_THREADS=$threads" `
         -Symbol "kGgmlD3d12MmvQ6KF32xT${threads}Dxil" `
         -Defines @("/D", "NUM_THREADS=$threads")
-    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q6_k_f32x.hlsl") `
-        -Out (Join-Path $Generated "ggml_d3d12_mmv_q6_k_f32x_t${threads}_o2_dxil.h") `
-        -Source "shaders/ggml_d3d12_mmv_q6_k_f32x.hlsl -D NUM_THREADS=$threads (O2)" `
-        -Symbol "kGgmlD3d12MmvQ6KF32xT${threads}O2Dxil" `
-        -Defines @("/D", "NUM_THREADS=$threads") -FastMath
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_dxil.h") `
