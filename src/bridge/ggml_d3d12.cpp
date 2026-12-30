@@ -6841,47 +6841,6 @@ struct ReplayPlan {
 };
 static ReplayPlan replay_plan;
 
-// Re-execute the recorded command list of the single-submission decode graph
-// (the graph is reused token after token and the list depends only on buffer
-// addresses; the per-token host inputs were refreshed by restage()).
-bool replay_execute(Gpu& g, ReplayPlan& rp) {
-    auto& s = g.slots[0];
-    if (s.in_flight) {
-        log_output("[xllama] d3d12replay: slot in flight\n");
-        return false;
-    }
-    const auto t0 = std::chrono::steady_clock::now();
-    ID3D12CommandList* lists[] = {s.cl.Get()};
-    g.queue->ExecuteCommandLists(1, lists);
-    const auto t1 = std::chrono::steady_clock::now();
-    const UINT64 v = ++g.backend_fence_value;
-    if (FAILED(g.queue->Signal(g.backend_fence.Get(), v))) {
-        log_output("[xllama] d3d12replay: signal failed\n");
-        return false;
-    }
-    s.fence_value = v;
-    const auto t2 = std::chrono::steady_clock::now();
-    double wait_ms = 0.0;
-    if (!wait_fence_value(g, v, &wait_ms)) {
-        log_output("[xllama] d3d12replay: wait failed\n");
-        return false;
-    }
-    SubmittedBatch tok;
-    tok.slot = 0;
-    tok.record_ms = 0.0;
-    tok.submit_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    tok.signal_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
-    tok.ts_used = s.ts && s.ts_rb;
-    tok.dt_used = false;
-    harvest_batch(g, tok, wait_ms);
-    g.phase.dispatches += rp.ops.size();
-    g.n_dispatches += rp.ops.size();
-    g.phase.max_ops = std::max(g.phase.max_ops, static_cast<std::uint64_t>(rp.ops.size()));
-    g.phase.columns += rp.cols;
-    g.phase.max_cols = std::max(g.phase.max_cols, rp.cols);
-    return true;
-}
-
 ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     Gpu& g = gpu();
     std::lock_guard<std::mutex> lock(g.mu);
@@ -6907,6 +6866,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         replay_plan.xq_base == g.slots[0].xq_ptr &&
         replay_plan.xq_bytes == g.slots[0].xq_bytes && !g.dispatch_timing && !g.vision_oplog &&
         !g.vision_submit_each && g.vision_max_ops == 0) {
+        // Cached single-submission plan: refresh the dynamic host inputs and
+        // re-record the command list (the GPU only accepts fresh recordings).
         g.xq_ptr = g.slots[0].xq_ptr;
         g.xq_bytes = g.slots[0].xq_bytes;
         g.cur_slot = 0;
@@ -6914,46 +6875,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             fn();
         g.last_gpu_ms = 0.0;
         g.last_error.clear();
-        {
-            static bool rex_logged = false;
-            if (!rex_logged) {
-                rex_logged = true;
-                const auto tr0 = std::chrono::steady_clock::now();
-                for (auto& fn : replay_plan.restage)
-                    fn();
-                const double r_ms = std::chrono::duration<double, std::milli>(
-                                        std::chrono::steady_clock::now() - tr0)
-                                        .count();
-                const bool ok = replay_execute(g, replay_plan);
-                const double e_ms = std::chrono::duration<double, std::milli>(
-                                        std::chrono::steady_clock::now() - tr0)
-                                        .count() -
-                                    r_ms;
-                char rb[160];
-                std::snprintf(rb, sizeof(rb),
-                              "[xllama] d3d12replay: restage_ms=%.1f exec_ms=%.1f ok=%d\n", r_ms,
-                              e_ms, ok ? 1 : 0);
-                log_output(rb);
-                if (!ok)
-                    replay_plan.valid = false;
-                if (ok) {
-                    const double call_ms = std::chrono::duration<double, std::milli>(
-                                               std::chrono::steady_clock::now() - plan_t0)
-                                               .count();
-                    ++g.n_calls;
-                    g.gpu_ms += g.last_gpu_ms;
-                    g.wall_ms += call_ms;
-                    ++g.phase.calls;
-                    g.phase.wall_ms += call_ms;
-                    return GGML_STATUS_SUCCESS;
-                }
-            }
-        }
-        if (replay_execute(g, replay_plan)) {
+        if (submit_ops(g, replay_plan.ops, 0)) {
             static bool replay_logged = false;
             if (!replay_logged) {
                 replay_logged = true;
-                log_output("[xllama] d3d12: command replay active\n");
+                log_output("[xllama] d3d12: plan replay active\n");
             }
             const double call_ms = std::chrono::duration<double, std::milli>(
                                        std::chrono::steady_clock::now() - plan_t0)
@@ -6966,6 +6892,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             return GGML_STATUS_SUCCESS;
         }
         replay_plan.valid = false;
+        return GGML_STATUS_FAILED;
     }
     std::vector<const ggml_tensor*> mm;
     for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
