@@ -6899,7 +6899,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             replay_ids_ok = false;
     if (replay_ids_ok && replay_plan.key == replay_key &&
         replay_plan.xq_base == g.slots[0].xq_ptr &&
-        replay_plan.xq_bytes == g.slots[0].xq_bytes && !g.dispatch_timing && !g.vision) {
+        replay_plan.xq_bytes == g.slots[0].xq_bytes && !g.dispatch_timing && !g.vision_oplog &&
+        !g.vision_submit_each && g.vision_max_ops == 0) {
         g.xq_ptr = g.slots[0].xq_ptr;
         g.xq_bytes = g.slots[0].xq_bytes;
         g.cur_slot = 0;
@@ -6908,6 +6909,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         g.last_gpu_ms = 0.0;
         g.last_error.clear();
         if (replay_execute(g, replay_plan)) {
+            static bool replay_logged = false;
+            if (!replay_logged) {
+                replay_logged = true;
+                log_output("[xllama] d3d12: command replay active\n");
+            }
             const double call_ms = std::chrono::duration<double, std::milli>(
                                        std::chrono::steady_clock::now() - plan_t0)
                                        .count();
@@ -9296,7 +9302,9 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         ops.push_back({node, q->off, q->row, true});
         produced.push_back(base_of(node));
     }
-    if (restage_ok && flushes_done == 0 && !g.vision && !g.dispatch_timing && !ops.empty()) {
+    std::optional<ReplayPlan> pending_plan;
+    if (restage_ok && flushes_done == 0 && !g.dispatch_timing && !g.vision_oplog &&
+        !g.vision_submit_each && g.vision_max_ops == 0 && !ops.empty()) {
         ReplayPlan rp;
         rp.valid = true;
         rp.key = replay_key;
@@ -9308,7 +9316,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (c > 0)
                 rp.cols += static_cast<std::uint64_t>(c);
         }
-        rp.restage = std::move(restage);
+        rp.restage = restage;
         for (const ggml_tensor* n : mm) {
             if (n->op != GGML_OP_GATED_DELTA_NET || !n->src[5])
                 continue;
@@ -9317,7 +9325,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 rp.row_ids.emplace_back(static_cast<const std::int32_t*>(gr->src[1]->data),
                                         *static_cast<const std::int32_t*>(gr->src[1]->data));
         }
-        replay_plan = std::move(rp);
+        pending_plan = std::move(rp);
     }
     if (!flush_r("end"))
         return fail();
@@ -9325,6 +9333,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     // Only past this point may the CPU read host-visible outputs again.
     if (!drain_inflight())
         return fail();
+    if (pending_plan)
+        replay_plan = std::move(*pending_plan);
     const double call_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++g.n_calls;
