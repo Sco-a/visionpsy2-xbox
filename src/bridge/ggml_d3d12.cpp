@@ -1247,10 +1247,6 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_Q80_VEC4X8 1
             #include "ggml_d3d12_gemm_q8_0_vec4x8_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_gemm_q8_0_h2_dxil.h")
-            #define XLLAMA_D3D12_HAS_Q80_H2 1
-            #include "ggml_d3d12_gemm_q8_0_h2_dxil.h"
-        #endif
         #if __has_include("ggml_d3d12_gemm_q8_0_super_dxil.h")
             #define XLLAMA_D3D12_HAS_GEMM_Q8SUPER 1
             #include "ggml_d3d12_gemm_q8_0_super_dxil.h"
@@ -1592,8 +1588,6 @@ struct Gpu {
     bool gemm_vec_q6k_a4_ready = false;
     bool gemm_tile4x8 = false; // d3d12-gemm-tile4x8.txt: Q8_0 4x8 thread tile
     bool gemm_tile4x8_q80_ready = false;
-    bool gemm_q80_h2 = false; // d3d12-gemm-q80-h2.txt: half2-accumulation Q8_0 GEMM
-    bool gemm_q80_h2_ready = false;
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
     bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 variant
     bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
@@ -2173,14 +2167,6 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
                 #else
             return false;
                 #endif
-        case 12:
-                #ifdef XLLAMA_D3D12_HAS_Q80_H2
-            blob = kGgmlD3d12GemmQ80H2Dxil;
-            size = kGgmlD3d12GemmQ80H2DxilSize;
-            break;
-                #else
-            return false;
-                #endif
         default:
             blob = kGgmlD3d12GemmQ80Dxil;
             size = kGgmlD3d12GemmQ80DxilSize;
@@ -2696,7 +2682,6 @@ bool init_gpu(Gpu& g) {
     if (g.gemm_vec != 2 && g.gemm_vec != 4)
         g.gemm_vec = 0;
     g.gemm_tile4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile4x8.txt"));
-    g.gemm_q80_h2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q80-h2.txt"));
     g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
     g.ln_affine = !knob_opt_out("d3d12-ln-affine.txt");
@@ -3154,12 +3139,6 @@ bool init_gpu(Gpu& g) {
             if (!g.gemm_tile4x8_q80_ready)
                 log_output("[xllama] d3d12: GEMM tile4x8 Q8_0 blob/PSO unavailable; using "
                            "default Q8_0 GEMM\n");
-        }
-        if (g.gemm_q80_h2) {
-            ID3D12PipelineState* p = nullptr;
-            g.gemm_q80_h2_ready = raw_f32x_pso(g, GGML_TYPE_Q8_0, 12, &p);
-            if (!g.gemm_q80_h2_ready)
-                log_output("[xllama] d3d12: GEMM q80 half2 blob/PSO unavailable\n");
         }
         for (int i : {0, 1, 4}) {
             ID3D12PipelineState* p = nullptr;
@@ -6660,13 +6639,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                             log_output("[xllama] d3d12: gemm_q8_0_super dispatch\n");
                         }
                         cl->SetPipelineState(g.pso_gemm_q8super.Get());
-                    } else if (fx_cols == 64 && g.gemm_q80_h2 && g.gemm_q80_h2_ready) {
-                        ID3D12PipelineState* pso = nullptr;
-                        if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, 12, &pso)) {
-                            missing_pso = true;
-                            return;
-                        }
-                        cl->SetPipelineState(pso);
                     } else if (fx_cols == 64 && g.gemm_tile4x8_q80_ready &&
                                (node->ne[1] % 128) == 0) {
                         // 4x8 thread-tile Q8_0 (64x128 tile, 256 threads).
