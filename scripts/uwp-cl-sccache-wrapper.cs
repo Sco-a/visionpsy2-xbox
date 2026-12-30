@@ -268,8 +268,8 @@ internal static class SccacheClWrapper
             }
             var psi = new ProcessStartInfo
             {
-                FileName = sccache,
-                Arguments = cmd.ToString(),
+                FileName = realCl,
+                Arguments = cmd.ToString().Substring(Quote(realCl).Length),
                 UseShellExecute = false,
                 WorkingDirectory = Environment.CurrentDirectory,
             };
