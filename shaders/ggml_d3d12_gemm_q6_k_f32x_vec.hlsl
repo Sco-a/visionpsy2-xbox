@@ -65,7 +65,7 @@ float gelu_tanh(float x) {
 #define K_TILE 32u
 
 #if GEMM_VEC == 2
-#define LDS_SLOTS 16u // XOR-swizzled rows: 16 KiB per group, 4 groups per CU
+#define LDS_SLOTS 17u
 groupshared float2 sW[TILE][LDS_SLOTS];
 groupshared float2 sX[TILE][LDS_SLOTS];
 #else
@@ -139,14 +139,13 @@ void store_w_deq(float d, float s, uint ql0, uint ql1, uint qh0, uint qh1,
     const float ds = d * s;
     const uint g = klocal / GEMM_VEC;
 #if GEMM_VEC == 2
-    const uint sw = row_l & 15u;
-    sW[row_l][(g + 0u) ^ sw] = float2(q6_deq(ds, ql0, qh0, 0u, ql_sh, qh_sh),
+    sW[row_l][g + 0u] = float2(q6_deq(ds, ql0, qh0, 0u, ql_sh, qh_sh),
                                q6_deq(ds, ql0, qh0, 8u, ql_sh, qh_sh));
-    sW[row_l][(g + 1u) ^ sw] = float2(q6_deq(ds, ql0, qh0, 16u, ql_sh, qh_sh),
+    sW[row_l][g + 1u] = float2(q6_deq(ds, ql0, qh0, 16u, ql_sh, qh_sh),
                                q6_deq(ds, ql0, qh0, 24u, ql_sh, qh_sh));
-    sW[row_l][(g + 2u) ^ sw] = float2(q6_deq(ds, ql1, qh1, 0u, ql_sh, qh_sh),
+    sW[row_l][g + 2u] = float2(q6_deq(ds, ql1, qh1, 0u, ql_sh, qh_sh),
                                q6_deq(ds, ql1, qh1, 8u, ql_sh, qh_sh));
-    sW[row_l][(g + 3u) ^ sw] = float2(q6_deq(ds, ql1, qh1, 16u, ql_sh, qh_sh),
+    sW[row_l][g + 3u] = float2(q6_deq(ds, ql1, qh1, 16u, ql_sh, qh_sh),
                                q6_deq(ds, ql1, qh1, 24u, ql_sh, qh_sh));
 #else
     sW[row_l][g + 0u] = float4(q6_deq(ds, ql0, qh0, 0u, ql_sh, qh_sh),
@@ -173,11 +172,10 @@ void load_x_raw(uint xb, out uint4 xa, out uint4 xb4) {
 void store_x_raw(uint4 xa, uint4 xb4, uint row_l, uint klocal) {
     const uint g = klocal / GEMM_VEC;
 #if GEMM_VEC == 2
-    const uint sw = row_l & 15u;
-    sX[row_l][(g + 0u) ^ sw] = float2(asfloat(xa.x), asfloat(xa.y));
-    sX[row_l][(g + 1u) ^ sw] = float2(asfloat(xa.z), asfloat(xa.w));
-    sX[row_l][(g + 2u) ^ sw] = float2(asfloat(xb4.x), asfloat(xb4.y));
-    sX[row_l][(g + 3u) ^ sw] = float2(asfloat(xb4.z), asfloat(xb4.w));
+    sX[row_l][g + 0u] = float2(asfloat(xa.x), asfloat(xa.y));
+    sX[row_l][g + 1u] = float2(asfloat(xa.z), asfloat(xa.w));
+    sX[row_l][g + 2u] = float2(asfloat(xb4.x), asfloat(xb4.y));
+    sX[row_l][g + 3u] = float2(asfloat(xb4.z), asfloat(xb4.w));
 #else
     sX[row_l][g + 0u] = float4(asfloat(xa.x), asfloat(xa.y), asfloat(xa.z), asfloat(xa.w));
     sX[row_l][g + 1u] = float4(asfloat(xb4.x), asfloat(xb4.y), asfloat(xb4.z), asfloat(xb4.w));
@@ -240,13 +238,13 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 #if GEMM_VEC == 2
             [unroll]
             for (uint kk = 0u; kk < K_TILE / 2u; ++kk) {
-                const float2 x0 = sX[ty + 0u][kk ^ ty];
-                const float2 x1 = sX[ty + 16u][kk ^ ty];
-                const float2 x2 = sX[ty + 32u][kk ^ ty];
-                const float2 x3 = sX[ty + 48u][kk ^ ty];
+                const float2 x0 = sX[ty + 0u][kk];
+                const float2 x1 = sX[ty + 16u][kk];
+                const float2 x2 = sX[ty + 32u][kk];
+                const float2 x3 = sX[ty + 48u][kk];
                 [unroll]
                 for (uint ar = 0u; ar < 4u; ++ar) {
-                    const float2 w = sW[tx + 16u * ar][kk ^ tx];
+                    const float2 w = sW[tx + 16u * ar][kk];
                     acc[ar][0] += w.x * x0.x;
                     acc[ar][0] += w.y * x0.y;
                     acc[ar][1] += w.x * x1.x;
