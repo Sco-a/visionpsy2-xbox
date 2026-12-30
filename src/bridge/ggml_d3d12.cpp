@@ -6194,7 +6194,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         cl->SetComputeRootUnorderedAccessView(2, g.fa_partial_va);
                         cl->Dispatch(op.sc_s, op.fa_splits, 1);
                         cl->ResourceBarrier(1, &uav);
-                        after_dispatch();
+                        // One dispatch-timing slot per Op: the second dispatch
+                        // (reduce) gets the single after_dispatch below.
                         const std::uint32_t rc[8] = {op.sc_t, op.fa_dk, op.fa_splits, 0, 0, 0,
                                                      0,       0};
                         cl->SetComputeRoot32BitConstants(0, 8, rc, 0);
