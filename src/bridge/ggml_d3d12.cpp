@@ -1464,9 +1464,9 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_Q4K_VEC4 1
             #include "ggml_d3d12_gemm_q4_k_f32x_vec4_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_vec8_dxil.h")
-            #define XLLAMA_D3D12_HAS_Q4K_VEC8 1
-            #include "ggml_d3d12_gemm_q4_k_f32x_vec8_dxil.h"
+        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_t4x8_dxil.h")
+            #define XLLAMA_D3D12_HAS_Q4K_T4X8 1
+            #include "ggml_d3d12_gemm_q4_k_f32x_t4x8_dxil.h"
         #endif
         #if __has_include("ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h")
             #define XLLAMA_D3D12_HAS_Q6K_VEC2 1
@@ -1590,8 +1590,8 @@ struct Gpu {
     bool gemm_vec_q6k_ready = false;
     bool gemm_vec_q80_ready = false;
     bool gemm_vec_q6k_a4_ready = false;
-    bool gemm_vec8 = false; // d3d12-gemm-vec8.txt: 8x8 register tile Q4_K GEMM
-    bool gemm_vec8_q4k_ready = false;
+    bool gemm_t4x8 = false; // d3d12-gemm-t4x8.txt: 4x8 register tile Q4_K GEMM
+    bool gemm_t4x8_q4k_ready = false;
     bool gemm_tile4x8 = false; // d3d12-gemm-tile4x8.txt: Q8_0 4x8 thread tile
     bool gemm_tile4x8_q80_ready = false;
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
@@ -2039,12 +2039,12 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             return false; // no vectorized q4k blob: keep the default PSO
             #endif
         case 13:
-            #ifdef XLLAMA_D3D12_HAS_Q4K_VEC8
-            blob = kGgmlD3d12GemmQ4KF32xVec8Dxil;
-            size = kGgmlD3d12GemmQ4KF32xVec8DxilSize;
+            #ifdef XLLAMA_D3D12_HAS_Q4K_T4X8
+            blob = kGgmlD3d12GemmQ4KF32xT4x8Dxil;
+            size = kGgmlD3d12GemmQ4KF32xT4x8DxilSize;
             break;
             #else
-            return false; // no 8x8 q4k blob: keep the vec2 PSO
+            return false; // no 4x8 q4k blob: keep the vec2 PSO
             #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
@@ -2695,7 +2695,7 @@ bool init_gpu(Gpu& g) {
     g.gemm_vec = read_local_int_in("d3d12-gemm-vec.txt", 2, 0, 4);
     if (g.gemm_vec != 2 && g.gemm_vec != 4)
         g.gemm_vec = 0;
-    g.gemm_vec8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-vec8.txt"));
+    g.gemm_t4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-t4x8.txt"));
     g.gemm_tile4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile4x8.txt"));
     g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
@@ -3141,11 +3141,11 @@ bool init_gpu(Gpu& g) {
                 log_output(std::string("[xllama] d3d12: GEMM vec") + std::to_string(g.gemm_vec) +
                            " blob/PSO unavailable; using default GEMM for missing types\n");
         }
-        if (g.gemm_vec8) {
+        if (g.gemm_t4x8) {
             ID3D12PipelineState* p = nullptr;
-            g.gemm_vec8_q4k_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 13, &p);
-            if (!g.gemm_vec8_q4k_ready)
-                log_output("[xllama] d3d12: GEMM q4k vec8 blob/PSO unavailable\n");
+            g.gemm_t4x8_q4k_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 13, &p);
+            if (!g.gemm_t4x8_q4k_ready)
+                log_output("[xllama] d3d12: GEMM q4k t4x8 blob/PSO unavailable\n");
         }
         if (g.gemm_vec == 2 && g.repack_q6k) {
             ID3D12PipelineState* p = nullptr;
@@ -6555,7 +6555,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 if (fx_pipe) {
                     ID3D12PipelineState* pso = nullptr;
                     bool selected = false;
-                    if (g.gemm_vec8 && sw_w->type == GGML_TYPE_Q4_K && g.gemm_vec8_q4k_ready &&
+                    if (g.gemm_t4x8 && sw_w->type == GGML_TYPE_Q4_K && g.gemm_t4x8_q4k_ready &&
                         raw_f32x_pso(g, GGML_TYPE_Q4_K, 13, &pso)) {
                         cl->SetPipelineState(pso);
                         selected = true;

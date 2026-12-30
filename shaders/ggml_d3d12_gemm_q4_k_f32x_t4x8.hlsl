@@ -1,41 +1,30 @@
-// Vectorized-LDS Q4_K x F32 GEMM, 8x8 register tile per thread.
+// Vectorized-LDS Q4_K x F32 GEMM, 4x8 register tile per thread (128 threads).
 //
 // Contract: same root constants b0 (8 dwords: c[0]=n, c[1]=k_dim multiple
 // of 256, c[2]=ncols, c[3]=w_row_bytes, c[4]=x_stride bytes, c[5]=y_stride
 // floats, c[6]=unused, c[7]=flags), bindings, dispatch
-// (ceil(n/64), ceil(ncols/64), 1), 64x64 tile, 64 threads, 8x8 output
+// (ceil(n/64), ceil(ncols/64), 1), 64x64 tile, 128 threads, 4x8 output
 // sub-tile per thread, K_TILE=32, dequant math, pipeline and K summation
 // order as ggml_d3d12_gemm_q4_k_f32x_vec.hlsl.
 //
-// Why the larger tile: the 4x4/256-thread kernel reads 2 B of LDS per FMA,
-// which saturates the 128 B/cycle LDS bandwidth at half of the FP32 peak
-// (measured ~0.74 TFLOPS). An 8x8 tile halves the LDS traffic per FMA
-// (1 B/FMA), so the inner loop can approach the FMA issue limit.
+// The 4x8 sub-tile raises the FMA per LDS read ratio over the 4x4 kernel
+// (12 loads per 32 outputs/k instead of 8 per 16) while keeping the register
+// footprint small enough that fxc does not spill.
 //
-// LDS layout: the two 64x32 tiles are row-major along k with a float2 stride
-// of 17 (per thread row), same as the vec2 kernel. Bank map: W rows
-// tx + 8*ar hit the 16 banks 2*(tx + 8*ar) mod 32 (8 addresses per wave,
-// each broadcast to 8 lanes); X rows ty + 8*ac likewise. No conflicts.
+// Thread ownership: rx = tid & 15 (row lane), ty = tid >> 4 (column group);
+// rows are rx + 16*sr (sr in 0..3), columns ty + 8*sc (sc in 0..7). Lanes
+// 0..15 share one column group and write 16 consecutive rows (64-byte
+// coalesced Y segment). W rows rx + 16*sr hit 16 distinct even bank pairs;
+// X rows ty + 8*sc broadcast to the 16 lanes of each ty.
 //
-// Thread ownership: tx = tid & 7 (row group), ty = tid >> 3 (column group);
-// rows are tx + 8*sr and columns ty + 8*sc (sr, sc in 0..7). Lanes 0..7 share
-// one column and write 8 consecutive rows, so the Y store is a 32-byte
-// coalesced segment.
-//
-// Load phase: 64 threads cover 64 rows x 32 k = 2048 values with 32 values
-// per thread: four rows (tid >> 2 + 16*step) at 8 k-values (tid & 3)*8.
+// Load phase: 128 threads cover 64 rows x 32 k = 2048 values with 16 values
+// per thread: two rows (tid >> 2 + 32*step) at (tid & 3)*8 k-values.
 
 #ifndef NUM_THREADS
-#define NUM_THREADS 64
+#define NUM_THREADS 128
 #endif
-#if NUM_THREADS != 64
-#error this 8x8 vector LDS variant requires 64 threads
-#endif
-#ifndef GEMM_VEC
-#define GEMM_VEC 2
-#endif
-#if GEMM_VEC != 2
-#error the 8x8 variant uses float2 LDS tiles
+#if NUM_THREADS != 128
+#error this 4x8 vector LDS variant requires 128 threads
 #endif
 
 cbuffer Params : register(b0) {
@@ -132,27 +121,27 @@ void store_x_raw(uint4 xa, uint4 xb4, uint row_l, uint klocal) {
 
 [numthreads(NUM_THREADS, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
-    const uint tx = tid & 7u;
-    const uint ty = tid >> 3;
+    const uint rx = tid & 15u;
+    const uint ty = tid >> 4; // 0..7
     const uint row0 = gid.x * TILE;
     const uint col0 = gid.y * TILE;
 
-    float acc[8][8];
+    float acc[4][8];
     [unroll]
-    for (uint ai = 0; ai < 8u; ++ai) {
+    for (uint ai = 0; ai < 4u; ++ai) {
         [unroll]
         for (uint aj = 0; aj < 8u; ++aj)
             acc[ai][aj] = 0.0f;
     }
 
-    const uint ld_row = tid >> 2;              // 0..15
-    const uint klocal = (tid & 3u) * 8u;       // 0,8,16,24
+    const uint ld_row = tid >> 2;        // 0..31
+    const uint klocal = (tid & 3u) * 8u; // 0,8,16,24
 
     if (k_dim != 0u) {
         {
             [unroll]
-            for (uint s = 0u; s < 4u; ++s) {
-                const uint rl = ld_row + 16u * s;
+            for (uint s = 0u; s < 2u; ++s) {
+                const uint rl = ld_row + 32u * s;
                 const uint w_row = min(row0 + rl, n - 1u) * w_row_bytes;
                 float d1;
                 float m1;
@@ -171,15 +160,15 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         for (uint k0 = 0u; k0 < k_dim; k0 += K_TILE) {
             const bool has_next = (k0 + K_TILE < k_dim);
             const uint knext0 = has_next ? k0 + K_TILE : k0;
-            float d1_n[4];
-            float m1_n[4];
-            uint q0_n[4];
-            uint q1_n[4];
-            uint4 xa_n[4];
-            uint4 xb_n[4];
+            float d1_n[2];
+            float m1_n[2];
+            uint q0_n[2];
+            uint q1_n[2];
+            uint4 xa_n[2];
+            uint4 xb_n[2];
             [unroll]
-            for (uint s = 0u; s < 4u; ++s) {
-                const uint rl = ld_row + 16u * s;
+            for (uint s = 0u; s < 2u; ++s) {
+                const uint rl = ld_row + 32u * s;
                 const uint w_row = min(row0 + rl, n - 1u) * w_row_bytes;
                 load_w_raw(knext0, w_row, klocal, d1_n[s], m1_n[s], q0_n[s], q1_n[s]);
                 load_x_raw(min(col0 + rl, ncols - 1u) * x_stride + (knext0 + klocal) * 4u,
@@ -188,15 +177,15 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
             [unroll]
             for (uint kk = 0u; kk < K_TILE / 2u; ++kk) {
-                float2 w[8];
+                float2 w[4];
                 [unroll]
-                for (uint ar = 0u; ar < 8u; ++ar)
-                    w[ar] = sW[tx + 8u * ar][kk];
+                for (uint ar = 0u; ar < 4u; ++ar)
+                    w[ar] = sW[rx + 16u * ar][kk];
                 [unroll]
                 for (uint ac = 0u; ac < 8u; ++ac) {
                     const float2 xv = sX[ty + 8u * ac][kk];
                     [unroll]
-                    for (uint ar = 0u; ar < 8u; ++ar) {
+                    for (uint ar = 0u; ar < 4u; ++ar) {
                         acc[ar][ac] += w[ar].x * xv.x;
                         acc[ar][ac] += w[ar].y * xv.y;
                     }
@@ -206,8 +195,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             if (!has_next)
                 break;
             [unroll]
-            for (uint s = 0u; s < 4u; ++s) {
-                const uint rl = ld_row + 16u * s;
+            for (uint s = 0u; s < 2u; ++s) {
+                const uint rl = ld_row + 32u * s;
                 store_w_deq(d1_n[s], m1_n[s], q0_n[s], q1_n[s], knext0, rl, klocal);
                 store_x_raw(xa_n[s], xb_n[s], rl, klocal);
             }
@@ -216,10 +205,10 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     }
 
     [unroll]
-    for (uint sr = 0; sr < 8u; ++sr) {
+    for (uint sr = 0; sr < 4u; ++sr) {
         [unroll]
         for (uint sc = 0; sc < 8u; ++sc) {
-            const uint row = row0 + tx + 8u * sr;
+            const uint row = row0 + rx + 16u * sr;
             const uint col = col0 + ty + 8u * sc;
             if (row < n && col < ncols) {
                 float y = acc[sr][sc];
