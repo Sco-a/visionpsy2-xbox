@@ -58,7 +58,7 @@ RWStructuredBuffer<float4> State : register(u1);
 groupshared float qL[128];
 groupshared float kL[128];
 groupshared float vL[128];
-groupshared float tile[32][129];
+groupshared float tile[32][136];
 groupshared float2 part[32][8];
 groupshared float deltaS[32];
 groupshared float outS[32];
@@ -82,7 +82,6 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint fb = S * Hv * T * B + wg * (S * S);
     const uint rowoff = tid >> 3;     // tile row 0..31
     const uint sub = tid & 7u;        // column group 0..7
-    const uint cbase = sub * 16u;
 
     // ---- Load the token vectors (T == 1: token 0) and the scalar gate. ----
     if (tid < 128u) {
@@ -120,12 +119,16 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         GroupMemoryBarrierWithGroupSync();
 
         // ---- Per-row k/q dots: 16 columns per thread, 8 partials. ----
+        // Column c*8+sub: with the 136-float tile stride the 4 rows x 8 subs
+        // of a warp land on 32 distinct LDS banks (no conflicts).
         float dk = 0.0f;
         float dq = 0.0f;
+        [unroll]
         for (uint c = 0u; c < 16u; ++c) {
-            const float x = tile[rowoff][cbase + c];
-            dk += x * kL[cbase + c];
-            dq += x * qL[cbase + c];
+            const uint col = c * 8u + sub;
+            const float x = tile[rowoff][col];
+            dk += x * kL[col];
+            dq += x * qL[col];
         }
         part[rowoff][sub] = float2(dk, dq);
         GroupMemoryBarrierWithGroupSync();

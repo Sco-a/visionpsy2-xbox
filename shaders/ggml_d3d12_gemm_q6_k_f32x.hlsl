@@ -102,13 +102,27 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         {
             const uint row = min(row0 + row_l, n - 1u);
             const uint bb = row * w_row_bytes + blk * bstride;
-            const float d = f16tof32(ld16(bb + 208u));
-            const uint sc_word = ld32(bb + 192u + (sc_idx & ~3u));
+            uint sc_word, ql0, ql1, qh0, qh1;
+            float d;
+            if ((bstride & 3u) == 0u) {
+                // The upload repacked the 210 B block to 212 B, so every
+                // header/ql/qh word below is dword-aligned: one load each.
+                d = f16tof32(W.Load(bb + 208u) & 0xffffu);
+                sc_word = W.Load(bb + 192u + (sc_idx & ~3u));
+                ql0 = W.Load(bb + ql_off);
+                ql1 = W.Load(bb + ql_off + 4u);
+                qh0 = W.Load(bb + qh_off);
+                qh1 = W.Load(bb + qh_off + 4u);
+            } else {
+                d = f16tof32(ld16(bb + 208u));
+                sc_word = ld32(bb + 192u + (sc_idx & ~3u));
+                ql0 = ld32(bb + ql_off);
+                ql1 = ld32(bb + ql_off + 4u);
+                qh0 = ld32(bb + qh_off);
+                qh1 = ld32(bb + qh_off + 4u);
+            }
             const float s = (float)sbyte(sc_word, sc_idx & 3u);
-            const uint ql0 = ld32(bb + ql_off);
-            const uint ql1 = ld32(bb + ql_off + 4u);
-            const uint qh0 = ld32(bb + qh_off);
-            const uint qh1 = ld32(bb + qh_off + 4u);
+            const float ds = d * s;
             [unroll]
             for (uint i = 0u; i < 8u; ++i) {
                 const uint qlw = i < 4u ? ql0 : ql1;
@@ -117,7 +131,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 const uint nib = (qlw >> (sh + ql_sh)) & 0xFu;
                 const uint top = ((qhw >> (sh + qh_sh)) & 0x3u) << 4;
                 const int q = int(nib | top) - 32;
-                sW[row_l][klocal + i] = d * s * (float)q;
+                sW[row_l][klocal + i] = ds * (float)q;
             }
         }
 
