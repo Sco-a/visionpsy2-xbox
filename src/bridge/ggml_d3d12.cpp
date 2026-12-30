@@ -8056,7 +8056,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                       k->ne[1] >= 512 && mask != nullptr;
                 bool gqa_ok = false;
         #ifdef XLLAMA_D3D12_HAS_FA_GQA
-                gqa_ok = split_ok && k->ne[2] > 0 && q->ne[2] == k->ne[2] * 4 && k->ne[1] >= 1024;
+                gqa_ok = split_ok && k->ne[2] > 0 && q->ne[2] == k->ne[2] * 4 && k->ne[1] >= 512;
         #endif
                 o.fa_gqa = gqa_ok;
                 o.fa_split = split_ok && !gqa_ok;
