@@ -1147,6 +1147,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_FA_D256_DEC 1
             #include "ggml_d3d12_flash_attn_f16_d256_dec_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_flash_attn_f16_d256_gdec_dxil.h")
+            #define XLLAMA_D3D12_HAS_FA_D256_GDEC 1
+            #include "ggml_d3d12_flash_attn_f16_d256_gdec_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_flash_attn_f16_tower_dxil.h")
             #define XLLAMA_D3D12_HAS_FA_TOWER 1
             #include "ggml_d3d12_flash_attn_f16_tower_dxil.h"
@@ -1750,6 +1754,9 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pso_fa_d256_dec;
     bool fa_d256_dec = true; // d3d12-fa-d256-dec.txt = 0 disables the dk=256 decode FA
     bool fa_d256_dec_ready = false;
+    ComPtr<ID3D12PipelineState> pso_fa_d256_gdec;
+    bool fa_d256_gdec = true; // d3d12-fa-d256-gdec.txt = 0 disables the GQA split decode FA
+    bool fa_d256_gdec_ready = false;
     ComPtr<ID3D12PipelineState> pso_fa_tower; // vision-tower FA, dk=64 no-mask
     bool fa_tower = true;                     // d3d12-fa-tower.txt = 0 disables (opt-out)
     bool fa_tower_ready = false;
@@ -2538,6 +2545,10 @@ bool init_gpu(Gpu& g) {
     {
         const std::string fa256dec_knob = read_local_text("d3d12-fa-d256-dec.txt");
         g.fa_d256_dec = fa256dec_knob.empty() || d3d12_flag_enabled(fa256dec_knob);
+    }
+    {
+        const std::string fa256gdec_knob = read_local_text("d3d12-fa-d256-gdec.txt");
+        g.fa_d256_gdec = fa256gdec_knob.empty() || d3d12_flag_enabled(fa256gdec_knob);
     }
             #ifdef XLLAMA_D3D12_HAS_FA_TOWER
     {
@@ -3330,6 +3341,23 @@ bool init_gpu(Gpu& g) {
             }
         }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_FA_D256_GDEC
+        if (g.flash_attn && g.fa_d256_gdec) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd256g = {};
+            pd256g.pRootSignature = g.root.Get();
+            pd256g.CS.pShaderBytecode = kGgmlD3D12FlashAttnF16D256GdecDxil;
+            pd256g.CS.BytecodeLength = kGgmlD3d12FlashAttnF16D256GdecDxilSize;
+            const HRESULT hr256g = g.device->CreateComputePipelineState(
+                &pd256g, IID_PPV_ARGS(&g.pso_fa_d256_gdec));
+            if (FAILED(hr256g)) {
+                log_output("[xllama] d3d12: FLASH_ATTN d256 gdec PSO unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState", hr256g) + "\n");
+                g.pso_fa_d256_gdec.Reset();
+            } else {
+                g.fa_d256_gdec_ready = true;
+            }
+        }
+            #endif
             #ifdef XLLAMA_D3D12_HAS_FA_TOWER
         if (g.flash_attn && g.fa_tower) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pdt = {};
@@ -3459,7 +3487,7 @@ bool init_gpu(Gpu& g) {
         }
             #endif
             #ifdef XLLAMA_D3D12_HAS_FA_SPLIT
-        if (g.fa_split) {
+        if (g.fa_split || g.fa_d256_gdec) {
             std::string perr;
             g.fa_partial = d3d12c::create_buffer(
                 g.device.Get(), 16ull * 32ull * 130ull * 4ull, D3D12_HEAP_TYPE_DEFAULT,
@@ -4820,6 +4848,8 @@ struct Op {
     bool fa_gqa = false;
     // dk=256 decode variant (N == 1, one workgroup per Q head).
     bool fa_d256_dec = false;
+    // dk=256 GQA split-K decode variant (one workgroup per KV head and split).
+    bool fa_d256_gdec = false;
     // Tower variant (dk=64, no mask, GQA 1:1): dedicated PSO, same fa_c.
     bool fa_tower = false;
     // Tower48 variant (QT=48, transposed dispatch): wins over fa_tower.
@@ -5642,6 +5672,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         missing_pso = true;
                         return;
         #endif
+                    } else if (op.fa_d256_gdec) {
+                        cl->SetPipelineState(g.pso_fa_d256_gdec.Get());
                     } else if (op.fa_d256_dec) {
                         cl->SetPipelineState(g.pso_fa_d256_dec.Get());
                     } else if (op.fa_gqa) {
@@ -6145,6 +6177,37 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         return;
         #endif
                         (void)fa_split_raw;
+                    } else if (op.fa_d256_gdec) {
+        #ifdef XLLAMA_D3D12_HAS_FA_SPLIT
+                        static ID3D12PipelineState* gdec_reduce_raw = nullptr;
+                        if (!gdec_reduce_raw)
+                            gdec_reduce_raw = create_raw_pso(g, kGgmlD3d12FlashAttnReduceDxil,
+                                                             kGgmlD3d12FlashAttnReduceDxilSize);
+                        if (!gdec_reduce_raw) {
+                            missing_pso = true;
+                            return;
+                        }
+                        std::uint32_t fc[16];
+                        std::memcpy(fc, op.fa_c, sizeof(fc));
+                        fc[14] = op.fa_splits;
+                        cl->SetComputeRoot32BitConstants(0, 16, fc, 0);
+                        cl->SetComputeRootUnorderedAccessView(2, g.fa_partial_va);
+                        cl->Dispatch(op.sc_s, op.fa_splits, 1);
+                        cl->ResourceBarrier(1, &uav);
+                        after_dispatch();
+                        const std::uint32_t rc[8] = {op.sc_t, op.fa_dk, op.fa_splits, 0, 0, 0,
+                                                     0,       0};
+                        cl->SetComputeRoot32BitConstants(0, 8, rc, 0);
+                        cl->SetComputeRootShaderResourceView(1, g.fa_partial_va);
+                        cl->SetComputeRootUnorderedAccessView(2, tensor_va(node));
+                        cl->SetPipelineState(gdec_reduce_raw);
+                        cl->Dispatch(op.sc_t, 1, 1);
+                        cl->ResourceBarrier(1, &uav);
+                        after_dispatch();
+        #else
+                        missing_pso = true;
+                        return;
+        #endif
                     } else if (op.fa_d256_dec) {
                         cl->Dispatch(op.sc_t, 1, 1);
                     } else if (op.fa_tower64) {
@@ -8205,15 +8268,28 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         #endif
                 o.fa_gqa = gqa_ok;
                 o.fa_split = split_ok && !gqa_ok;
+                o.fa_d256_gdec = g.fa_d256_gdec && g.fa_d256_gdec_ready && g.fa_partial_va &&
+                                 f16kv && node->ne[2] == 1 && q->ne[0] == 256 &&
+                                 k->ne[2] > 0 && q->ne[2] == k->ne[2] * 4 &&
+                                 (!mask || mask->type == GGML_TYPE_F16) && !o.fa_split &&
+                                 !o.fa_gqa &&
+                                 6ull * static_cast<std::uint64_t>(q->ne[2]) * 258ull * 4ull <=
+                                     16ull * 32ull * 130ull * 4ull;
                 o.fa_d256_dec = g.fa_d256_dec && g.fa_d256_dec_ready && f16kv &&
-                                node->ne[2] == 1 && q->ne[0] == 256 && !o.fa_split && !o.fa_gqa;
+                                node->ne[2] == 1 && q->ne[0] == 256 && !o.fa_split &&
+                                !o.fa_gqa && !o.fa_d256_gdec;
                 o.fa_splits =
-                    gqa_ok
+                    o.fa_d256_gdec
                         ? static_cast<std::uint32_t>(std::min<std::int64_t>(
-                              16, std::max<std::int64_t>(2, (k->ne[1] + 255) / 256)))
-                        : (o.fa_split ? static_cast<std::uint32_t>(std::min<std::int64_t>(
-                                            8, std::max<std::int64_t>(2, (k->ne[1] + 255) / 256)))
-                                      : 0);
+                              6, std::max<std::int64_t>(1, k->ne[1] / 32)))
+                        : gqa_ok
+                              ? static_cast<std::uint32_t>(std::min<std::int64_t>(
+                                    16, std::max<std::int64_t>(2, (k->ne[1] + 255) / 256)))
+                              : (o.fa_split
+                                     ? static_cast<std::uint32_t>(std::min<std::int64_t>(
+                                           8, std::max<std::int64_t>(
+                                                  2, (k->ne[1] + 255) / 256)))
+                                     : 0);
             }
             // Tower FA (dk=64, bidirectional, GQA 1:1, F16 KV): same fa_c
             // layout as the generic kernel, dedicated PSO behind the
@@ -8287,7 +8363,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                 g.gdn_prefill_v3_ready && g.pso_gdn_prefill_v3 &&
                                 2ull * gdn_hv * gdn_ns <= 64ull;
             // Decode T==1 uses two row-split groups per head (see the shader).
-            o.sc_d = gdn_t1 ? gdn_hv * 4u
+            o.sc_d = gdn_t1 ? gdn_hv * 2u
                             : gdn_hv * ((gdn_mode == 2 || gdn_v3) ? 2u : 1u); // Hv x split
             o.sc_s = static_cast<std::uint32_t>(v->ne[3]);           // B: dispatch y
             o.total = static_cast<std::uint32_t>(ggml_nelements(node));
