@@ -16,16 +16,17 @@
 // gdn_prefill_v2: t0=q t1=k t2=v (ByteAddressBuffer, byte offsets from the
 // ggml float strides), t3=g t4=beta (StructuredBuffer<float>), u0=dst,
 // u1=state in place. u2 (U scratch) is not touched.
-// Dispatch(Hv * GDN_DEC_SPLITS, B, 1), 256 threads.
+// Dispatch(Hv, B, 1), 256 threads: one workgroup per (value head, seq).
 //
-// Thread map: each thread owns 16 consecutive columns of one state row
-// (row = tid>>3, sub = tid&7, columns sub*16..sub*16+15), loads them with
-// four coalesced float4 reads into registers, dots against k/q held in LDS,
-// and after the 8-way row reduction writes the updated row back with the
-// same four float4 stores. No LDS tile round trip: the row stays in
-// registers from load to store. The snapshot write is the same unconditional
-// Dst layout v2 produces (rows past the token outputs: one S*S slot per
-// (seq, head)).
+// Thread map: 32-row state tiles (4 tiles of 32 rows over S = 128). Tile
+// rows are staged in LDS with stride 129 (pad avoids row conflicts) by 256
+// coalesced float4 loads; thread (r = tid>>3, sub = tid&7) dots 16 columns
+// of its row against k and q, eight partials per row reduce in LDS, and
+// row threads (tid<32) form delta and the output pair. The update reads the
+// tiled rows once more from LDS and writes the state and the dst snapshot
+// slot together (coalesced float4 stores per row). The snapshot write is
+// the same unconditional Dst layout v2 produces (rows past the token
+// outputs: one S*S slot per (seq, head)).
 
 cbuffer Params : register(b0) {
     uint S;
@@ -57,6 +58,7 @@ RWStructuredBuffer<float4> State : register(u1);
 groupshared float qL[128];
 groupshared float kL[128];
 groupshared float vL[128];
+groupshared float tile[32][136];
 groupshared float2 part[32][8];
 groupshared float deltaS[32];
 groupshared float outS[32];
@@ -78,9 +80,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint wg = seq * Hv + head;
     const uint stateBase = seq * stateSeq + head * (S * S);
     const uint fb = S * Hv * T * B + wg * (S * S);
-    const uint rowoff = tid >> 3;     // state row 0..31 of the 32-row pass
+    const uint rowoff = tid >> 3;     // tile row 0..31
     const uint sub = tid & 7u;        // column group 0..7
-    const uint cbase = sub * 16u;     // first column of this thread's 16
 
     // ---- Load the token vectors (T == 1: token 0) and the scalar gate. ----
     if (tid < 128u) {
@@ -104,23 +105,30 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     GroupMemoryBarrierWithGroupSync();
 
     for (uint t0 = rpart * GDN_DEC_ROWS; t0 < (rpart + 1u) * GDN_DEC_ROWS; t0 += 32u) {
-        // ---- Load this thread's 16 state floats (row, columns sub*16..) ----
-        const uint sbase = stateBase + (t0 + rowoff) * S + cbase;
-        const float4 v0 = State[(sbase + 0u) >> 2];
-        const float4 v1 = State[(sbase + 4u) >> 2];
-        const float4 v2 = State[(sbase + 8u) >> 2];
-        const float4 v3 = State[(sbase + 12u) >> 2];
-        const float x[16] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w,
-                             v2.x, v2.y, v2.z, v2.w, v3.x, v3.y, v3.z, v3.w};
+        // ---- Stage a 32-row state tile (128 floats per row) in LDS. ----
+        for (uint it = 0u; it < 4u; ++it) {
+            const uint v = tid + it * 256u;
+            const uint row = v >> 5;
+            const uint col4 = (v & 31u) * 4u;
+            const float4 sv = State[(stateBase + (t0 + row) * S + col4) >> 2];
+            tile[row][col4 + 0u] = sv.x;
+            tile[row][col4 + 1u] = sv.y;
+            tile[row][col4 + 2u] = sv.z;
+            tile[row][col4 + 3u] = sv.w;
+        }
+        GroupMemoryBarrierWithGroupSync();
 
         // ---- Per-row k/q dots: 16 columns per thread, 8 partials. ----
+        // Column c*8+sub: with the 136-float tile stride the 4 rows x 8 subs
+        // of a warp land on 32 distinct LDS banks (no conflicts).
         float dk = 0.0f;
         float dq = 0.0f;
         [unroll]
-        for (uint i = 0u; i < 16u; ++i) {
-            const uint col = cbase + i;
-            dk += x[i] * kL[col];
-            dq += x[i] * qL[col];
+        for (uint c = 0u; c < 16u; ++c) {
+            const uint col = c * 8u + sub;
+            const float x = tile[rowoff][col];
+            dk += x * kL[col];
+            dq += x * qL[col];
         }
         part[rowoff][sub] = float2(dk, dq);
         GroupMemoryBarrierWithGroupSync();
@@ -140,30 +148,26 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             Dst[eo >> 1] = float2(outS[tid * 2u], outS[tid * 2u + 1u]);
         }
 
-        // ---- Update the row in registers and store it back. ----
-        const float del = deltaS[rowoff];
-        const float gam = scal.x;
-        const float4 n0 = gam * v0 + del * float4(kL[cbase], kL[cbase + 1u], kL[cbase + 2u], kL[cbase + 3u]);
-        const float4 n1 = gam * v1 + del * float4(kL[cbase + 4u], kL[cbase + 5u], kL[cbase + 6u], kL[cbase + 7u]);
-        const float4 n2 = gam * v2 + del * float4(kL[cbase + 8u], kL[cbase + 9u], kL[cbase + 10u], kL[cbase + 11u]);
-        const float4 n3 = gam * v3 + del * float4(kL[cbase + 12u], kL[cbase + 13u], kL[cbase + 14u], kL[cbase + 15u]);
-        State[(sbase + 0u) >> 2] = n0;
-        State[(sbase + 4u) >> 2] = n1;
-        State[(sbase + 8u) >> 2] = n2;
-        State[(sbase + 12u) >> 2] = n3;
-        if ((ksnap & 8u) == 0u) {
-            // Snapshot copy for the standalone layout; the fused state
-            // path updates the persistent cache row in place (u1) and
-            // skips this redundant copy via ksnap bit3.
-            const uint e = fb + (t0 + rowoff) * S + cbase;
-            Dst[(e + 0u) >> 1] = float2(n0.x, n0.y);
-            Dst[(e + 2u) >> 1] = float2(n0.z, n0.w);
-            Dst[(e + 4u) >> 1] = float2(n1.x, n1.y);
-            Dst[(e + 6u) >> 1] = float2(n1.z, n1.w);
-            Dst[(e + 8u) >> 1] = float2(n2.x, n2.y);
-            Dst[(e + 10u) >> 1] = float2(n2.z, n2.w);
-            Dst[(e + 12u) >> 1] = float2(n3.x, n3.y);
-            Dst[(e + 14u) >> 1] = float2(n3.z, n3.w);
+        // ---- Update the tile rows: full-row coalesced float4 stores. ----
+        for (uint v = tid; v < 1024u; v += 256u) {
+            const uint rr = v >> 5;
+            const uint col4 = (v & 31u) * 4u;
+            const uint j = t0 + rr;
+            const float del = deltaS[rr];
+            const float gam = scal.x;
+            const float4 nv =
+                gam * float4(tile[rr][col4 + 0u], tile[rr][col4 + 1u], tile[rr][col4 + 2u],
+                             tile[rr][col4 + 3u]) +
+                del * float4(kL[col4 + 0u], kL[col4 + 1u], kL[col4 + 2u], kL[col4 + 3u]);
+            State[(stateBase + j * S + col4) >> 2] = nv;
+            if ((ksnap & 8u) == 0u) {
+                // Snapshot copy for the standalone layout; the fused state
+                // path updates the persistent cache row in place (u1) and
+                // skips this redundant copy via ksnap bit3.
+                const uint e = fb + j * S + col4;
+                Dst[e >> 1] = float2(nv.x, nv.y);
+                Dst[(e + 2u) >> 1] = float2(nv.z, nv.w);
+            }
         }
         GroupMemoryBarrierWithGroupSync();
     }

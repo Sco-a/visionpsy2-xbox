@@ -18,6 +18,7 @@
     #include <cstdlib>
     #include <cstring>
     #include <ctime>
+    #include <functional>
     #include <limits>
     #include <optional>
     #include <string>
@@ -6827,10 +6828,98 @@ struct GraphFusionPlan {
     std::unordered_set<const ggml_tensor*> gemm_epi_skip;
 };
 
+struct ReplayPlan {
+    bool valid = false;
+    std::uint64_t key = 0;
+    const std::uint8_t* xq_base = nullptr;
+    std::size_t xq_bytes = 0;
+    std::uint64_t cols = 0;
+    std::vector<Op> ops;
+    std::vector<std::function<void()>> restage;
+    // GDN state row ids are baked into the fused plan; check them before replay.
+    std::vector<std::pair<const std::int32_t*, std::int32_t>> row_ids;
+};
+static ReplayPlan replay_plan;
+
+// Re-execute the recorded command list of the single-submission decode graph
+// (the graph is reused token after token and the list depends only on buffer
+// addresses; the per-token host inputs were refreshed by restage()).
+bool replay_execute(Gpu& g, ReplayPlan& rp) {
+    auto& s = g.slots[0];
+    if (s.in_flight)
+        return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    ID3D12CommandList* lists[] = {s.cl.Get()};
+    g.queue->ExecuteCommandLists(1, lists);
+    const auto t1 = std::chrono::steady_clock::now();
+    const UINT64 v = ++g.backend_fence_value;
+    if (FAILED(g.queue->Signal(g.backend_fence.Get(), v)))
+        return false;
+    s.fence_value = v;
+    const auto t2 = std::chrono::steady_clock::now();
+    double wait_ms = 0.0;
+    if (!wait_fence_value(g, v, &wait_ms))
+        return false;
+    SubmittedBatch tok;
+    tok.slot = 0;
+    tok.record_ms = 0.0;
+    tok.submit_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    tok.signal_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    tok.ts_used = s.ts && s.ts_rb;
+    tok.dt_used = false;
+    harvest_batch(g, tok, wait_ms);
+    g.phase.dispatches += rp.ops.size();
+    g.n_dispatches += rp.ops.size();
+    g.phase.max_ops = std::max(g.phase.max_ops, static_cast<std::uint64_t>(rp.ops.size()));
+    g.phase.columns += rp.cols;
+    g.phase.max_cols = std::max(g.phase.max_cols, rp.cols);
+    return true;
+}
+
 ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     Gpu& g = gpu();
     std::lock_guard<std::mutex> lock(g.mu);
     const auto plan_t0 = std::chrono::steady_clock::now();
+    std::uint64_t replay_key = 0;
+    {
+        const int rn = ggml_graph_n_nodes(cgraph);
+        const std::uint64_t ra = reinterpret_cast<std::uintptr_t>(cgraph);
+        const std::uint64_t rc =
+            rn > 0 ? reinterpret_cast<std::uintptr_t>(ggml_graph_node(cgraph, 0)) : 0;
+        const std::uint64_t rd =
+            rn > 0 ? reinterpret_cast<std::uintptr_t>(ggml_graph_node(cgraph, rn - 1)) : 0;
+        replay_key = ra * 0x9E3779B97F4A7C15ull ^ (static_cast<std::uint64_t>(rn) << 17) ^
+                     (rc * 0xC2B2AE3D27D4EB4Full) ^ (rd << 7) ^
+                     (g.config_gen * 0x165667B19E3779F9ull) ^
+                     (static_cast<std::uint64_t>(g_model_arch) << 33);
+    }
+    bool replay_ids_ok = replay_plan.valid;
+    for (const auto& e : replay_plan.row_ids)
+        if (!e.first || *e.first != e.second)
+            replay_ids_ok = false;
+    if (replay_ids_ok && replay_plan.key == replay_key &&
+        replay_plan.xq_base == g.slots[0].xq_ptr &&
+        replay_plan.xq_bytes == g.slots[0].xq_bytes && !g.dispatch_timing && !g.vision) {
+        g.xq_ptr = g.slots[0].xq_ptr;
+        g.xq_bytes = g.slots[0].xq_bytes;
+        g.cur_slot = 0;
+        for (auto& fn : replay_plan.restage)
+            fn();
+        g.last_gpu_ms = 0.0;
+        g.last_error.clear();
+        if (replay_execute(g, replay_plan)) {
+            const double call_ms = std::chrono::duration<double, std::milli>(
+                                       std::chrono::steady_clock::now() - plan_t0)
+                                       .count();
+            ++g.n_calls;
+            g.gpu_ms += g.last_gpu_ms;
+            g.wall_ms += call_ms;
+            ++g.phase.calls;
+            g.phase.wall_ms += call_ms;
+            return GGML_STATUS_SUCCESS;
+        }
+        replay_plan.valid = false;
+    }
     std::vector<const ggml_tensor*> mm;
     for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
         const ggml_tensor* node = ggml_graph_node(cgraph, i);
@@ -7689,6 +7778,16 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     };
     std::vector<FaMaskTable> fa_masks;
     std::size_t used = 0;
+    // Dynamic host -> xq copies done by planning; replayed before re-executing
+    // the cached command list. Unsupported staging forms disable the cache.
+    std::vector<std::function<void()>> restage;
+    bool restage_ok = true;
+    const auto restage_memcpy = [&](std::size_t off, const ggml_tensor* src, std::size_t bytes) {
+        const std::uint8_t* base = g.xq_ptr;
+        restage.push_back([base, off, src, bytes]() {
+            std::memcpy(const_cast<std::uint8_t*>(base) + off, src->data, bytes);
+        });
+    };
     // Async ring: `produced` tracks the batch being collected;
     // produced_inflight tracks outputs of submitted-but-not-yet-harvested
     // batches by owning token. The collector stages into slots[cur_slot]
@@ -7788,9 +7887,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     if (async_mode && g.xq_peak > g.slots[1].xq_bytes && !ensure_xq_slot(g, 1, g.xq_peak))
         return fail();
     set_cur_slot(0);
+    int flushes_done = 0;
     auto flush = [&]() -> bool {
         if (ops.empty())
             return true;
+        ++flushes_done;
         g.xq_peak = std::max(g.xq_peak, used);
         if (!async_mode) {
             const bool ok = submit_ops(g, ops, cur_slot);
@@ -8011,8 +8112,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                                 static_cast<const std::uint8_t*>(x->data) +
                                                     s * x->nb[3] + t * x->nb[2] + h * x->nb[1],
                                                 row_bytes);
+                        restage_ok = false;
                     } else {
                         std::memcpy(g.xq_ptr + used, x->data, bytes);
+                        restage_memcpy(used, x, bytes);
                     }
                     o.xq_off = used;
                     used += (bytes + 255) & ~std::size_t(255);
@@ -8161,6 +8264,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 if (!hazard_guard(second))
                     return false;
                 std::memcpy(g.xq_ptr + used, second->data, bytes);
+                restage_memcpy(used, second, bytes);
                 o.b_off = used;
                 o.staged1 = true;
                 used += (bytes + 255) & ~std::size_t(255);
@@ -8636,8 +8740,10 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                             static_cast<const std::uint8_t*>(a->data) +
                                                 s * a->nb[3] + t * a->nb[2] + h * a->nb[1],
                                             row_bytes);
+                    restage_ok = false;
                 } else {
                     std::memcpy(g.xq_ptr + used, a->data, abytes);
+                    restage_memcpy(used, a, abytes);
                 }
                 g.phase.staged_bytes += abytes;
                 o.xq_off = used;
@@ -8647,6 +8753,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
             if (bbytes) {
                 std::memcpy(g.xq_ptr + used, b->data, bbytes);
+                restage_memcpy(used, b, bbytes);
                 g.phase.staged_bytes += bbytes;
                 o.b_off = used;
                 o.bcast_b_staged = stage_b;
@@ -8882,6 +8989,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                     static_cast<const std::uint8_t*>(a->data) + t * a->nb[2] +
                                         r * a->nb[1],
                                     row_bytes);
+                restage_ok = false;
                 o.xq_off = used;
                 used += (xbytes + 255) & ~std::size_t(255);
             } else if (!direct) {
@@ -8889,6 +8997,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     return fail();
                 // Another host buffer: a dense copy (contiguous, so one memcpy).
                 std::memcpy(g.xq_ptr + used, a->data, xbytes);
+                restage_memcpy(used, a, xbytes);
                 o.xq_off = used;
                 used += (xbytes + 255) & ~std::size_t(255);
             } else {
@@ -8903,10 +9012,24 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     d3d12_rope_cache(rp, ids[i], t + i * rp.n_dims);
                 tables.push_back({pos->data, nt, rp, used});
                 tab = &tables.back();
+                {
+                    const std::uint8_t* base = g.xq_ptr;
+                    const std::size_t toff = used;
+                    const ggml_tensor* pt = pos;
+                    const D3d12RopeParams prp = rp;
+                    const std::int64_t pnt = nt;
+                    restage.push_back([base, toff, pt, prp, pnt]() {
+                        const auto* ids = static_cast<const std::int32_t*>(pt->data);
+                        auto* t = reinterpret_cast<float*>(const_cast<std::uint8_t*>(base) + toff);
+                        for (std::int64_t i = 0; i < pnt; ++i)
+                            d3d12_rope_cache(prp, ids[i], t + i * prp.n_dims);
+                    });
+                }
                 used += (tab_bytes + 255) & ~std::size_t(255);
             }
             if (staged_pos) {
                 std::memcpy(g.xq_ptr + used, pos->data, pos_bytes);
+                restage_memcpy(used, pos, pos_bytes);
                 o.tab_off = used; // u2 for the vision/mrope kernel: staged positions
                 used += (pos_bytes + 255) & ~std::size_t(255);
             } else {
@@ -8943,6 +9066,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 for (std::int64_t c = 0; c < a->ne[1]; ++c)
                     std::memcpy(g.xq_ptr + used + c * row,
                                 static_cast<const std::uint8_t*>(a->data) + c * a->nb[1], row);
+                restage_ok = false;
                 ops.push_back({node, used, 0, true});
                 used += (bytes + 255) & ~std::size_t(255);
             }
@@ -8985,6 +9109,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 if (!hazard_guard(w))
                     return fail();
                 std::memcpy(g.xq_ptr + used, w->data, bytes);
+                restage_memcpy(used, w, bytes);
                 o.xq_off = used;
                 used += (bytes + 255) & ~std::size_t(255);
             }
@@ -9038,6 +9163,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (!hazard_guard(x))
                 return fail();
             std::memcpy(g.xq_ptr + used, x->data, bytes);
+            restage_memcpy(used, x, bytes);
             // The kernel does not bound-check rows; ggml-cpu asserts the same.
             const auto* ids = reinterpret_cast<const std::int32_t*>(g.xq_ptr + used);
             for (std::int64_t i = 0; i < x->ne[0]; ++i)
@@ -9089,6 +9215,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 if (!hazard_guard(x))
                     return fail();
                 std::memcpy(g.xq_ptr + used, x->data, bytes);
+                restage_memcpy(used, x, bytes);
                 o.xq_off = used;
                 used += (bytes + 255) & ~std::size_t(255);
             }
@@ -9168,6 +9295,29 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         ops.push_back({node, q->off, q->row, true});
         produced.push_back(base_of(node));
+    }
+    if (restage_ok && flushes_done == 0 && !g.vision && !g.dispatch_timing && !ops.empty()) {
+        ReplayPlan rp;
+        rp.valid = true;
+        rp.key = replay_key;
+        rp.xq_base = g.xq_ptr;
+        rp.xq_bytes = g.xq_bytes;
+        rp.ops.assign(ops.begin(), ops.end());
+        for (const Op& o : rp.ops) {
+            const std::int64_t c = dispatch_columns(o.node);
+            if (c > 0)
+                rp.cols += static_cast<std::uint64_t>(c);
+        }
+        rp.restage = std::move(restage);
+        for (const ggml_tensor* n : mm) {
+            if (n->op != GGML_OP_GATED_DELTA_NET || !n->src[5])
+                continue;
+            const ggml_tensor* gr = base_of(n->src[5]);
+            if (gr->op == GGML_OP_GET_ROWS && gr->src[1] && gr->src[1]->data)
+                rp.row_ids.emplace_back(static_cast<const std::int32_t*>(gr->src[1]->data),
+                                        *static_cast<const std::int32_t*>(gr->src[1]->data));
+        }
+        replay_plan = std::move(rp);
     }
     if (!flush_r("end"))
         return fail();
