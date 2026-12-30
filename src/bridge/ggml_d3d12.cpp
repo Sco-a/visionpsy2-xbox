@@ -1709,6 +1709,7 @@ struct Gpu {
     // Cumulative matched layers over every prescan; the selftest uses the
     // delta to prove the fused path ran (the unfused chain is also correct).
     std::size_t shortconv_fused_seen = 0;
+    std::uint64_t config_gen = 0; // bumped by the per-request knob refresh
     std::size_t ln_affine_seen = 0;
     std::size_t gemm_epi_seen = 0;
     std::size_t norm_scale_seen = 0;
@@ -6783,8 +6784,52 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
     return harvest_batch(g, tok, wait_ms);
 }
 
+struct FusedShortconv {
+    const ggml_tensor* ssm;
+    const ggml_tensor* bx;
+    const ggml_tensor* state;
+    const ggml_tensor* state_dst;
+    const ggml_tensor* silu;
+};
+struct FusedGdnState {
+    const ggml_tensor* gr;
+    const ggml_tensor* cpy;
+    const ggml_tensor* row;
+};
+struct LnAffine {
+    const ggml_tensor* w;
+    const ggml_tensor* b;
+    const ggml_tensor* out;
+};
+struct GemmEpi {
+    const ggml_tensor* out;
+    const ggml_tensor* bias;
+    const ggml_tensor* resid;
+    std::uint32_t flags;
+};
+struct GraphFusionPlan {
+    bool valid = false;
+    std::uint64_t sig = 0;
+    std::size_t n_sc = 0, n_scale = 0, n_epi = 0, n_ln = 0;
+    std::unordered_map<const ggml_tensor*, FusedShortconv> sc_fuse;
+    std::unordered_set<const ggml_tensor*> sc_skip;
+    std::unordered_map<const ggml_tensor*, FusedGdnState> gdn_fuse;
+    std::unordered_set<const ggml_tensor*> gdn_skip;
+    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_mul;
+    std::unordered_set<const ggml_tensor*> norm_mul_skip;
+    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_add;
+    std::unordered_set<const ggml_tensor*> norm_add_skip;
+    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_scale;
+    std::unordered_set<const ggml_tensor*> norm_scale_skip;
+    std::unordered_map<const ggml_tensor*, LnAffine> ln_affine;
+    std::unordered_set<const ggml_tensor*> ln_affine_skip;
+    std::unordered_map<const ggml_tensor*, GemmEpi> gemm_epi;
+    std::unordered_set<const ggml_tensor*> gemm_epi_skip;
+};
+
 ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     Gpu& g = gpu();
+    std::lock_guard<std::mutex> lock(g.mu);
     const auto plan_t0 = std::chrono::steady_clock::now();
     std::vector<const ggml_tensor*> mm;
     for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
@@ -6838,756 +6883,787 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     if (mm.empty())
         return GGML_STATUS_SUCCESS;
 
-    // Recognise the shortconv chain (CONCAT(state,bx) -> CPY(state)
-    // and SSM_CONV; LFM2 taps=3, qwen35 taps=4) and replace it with two
-    // kernels that read the state directly. Anything other than the
-    // single-slot, n_seq=1 causal path is left untouched; this only builds
-    // a plan.
-    struct FusedShortconv {
-        const ggml_tensor* ssm;
-        const ggml_tensor* bx;
-        const ggml_tensor* state;     // read: direct leaf or GET_ROWS temporary
-        const ggml_tensor* state_dst; // write: cpy_dst (nullptr => state_dst == state)
-        const ggml_tensor* silu;      // optional UNARY SiLU fused into the conv output
+    // The fusion prescan depends only on the graph structure (and the GDN
+    // state row ids), so cache it: llama.cpp replays the same decode graph
+    // token after token. config_gen invalidates after a knob refresh.
+    std::uint64_t plan_sig = 1469598103934665603ull;
+    const auto sig_mix = [&](std::uint64_t v) {
+        plan_sig ^= v;
+        plan_sig *= 1099511628211ull;
     };
-    std::unordered_map<const ggml_tensor*, FusedShortconv> sc_fuse;
-    std::unordered_set<const ggml_tensor*> sc_skip;
-    // Arch-aware shortconv fusion: default on for qwen35/qwen35moe (the builder
-    // pins the reads); lfm2/lfm2moe stay opt-in via d3d12-shortconv-fused.txt=1.
-    // Other architectures keep the knob ignored.
-    const bool shortconv_qwen35 = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35) ||
-                                  g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35MOE);
-    const bool shortconv_lfm2 = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2) ||
-                                g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2MOE);
-    const bool shortconv_arch_ok =
-        shortconv_qwen35 || (shortconv_lfm2 && g.shortconv_fused_explicit);
+    for (const ggml_tensor* n : mm) {
+        sig_mix(reinterpret_cast<std::uintptr_t>(n));
+        sig_mix(reinterpret_cast<std::uintptr_t>(n->data));
+        sig_mix(static_cast<std::uint64_t>(n->op));
+        sig_mix(static_cast<std::uint64_t>(n->ne[0]));
+        sig_mix(static_cast<std::uint64_t>(n->ne[1]));
+        sig_mix(static_cast<std::uint64_t>(n->ne[2]));
+        sig_mix(static_cast<std::uint64_t>(n->ne[3]));
+        for (int si = 0; si < 4; ++si)
+            sig_mix(reinterpret_cast<std::uintptr_t>(n->src[si]));
+        sig_mix(reinterpret_cast<std::uintptr_t>(n->buffer ? n->buffer->buft : nullptr));
+    }
+    for (const ggml_tensor* n : mm) {
+        if (n->op != GGML_OP_GATED_DELTA_NET || !n->src[5])
+            continue;
+        const ggml_tensor* gr = base_of(n->src[5]);
+        if (gr->op == GGML_OP_GET_ROWS && gr->src[1] && gr->src[1]->data)
+            sig_mix(static_cast<std::uint64_t>(
+                *static_cast<const std::int32_t*>(gr->src[1]->data)));
+    }
+    sig_mix(g.config_gen);
+    sig_mix(static_cast<std::uint64_t>(g_model_arch));
+    static GraphFusionPlan plan;
+    const bool plan_dirty = !plan.valid || plan.sig != plan_sig;
+    if (plan_dirty) {
+        plan = GraphFusionPlan{};
+        plan.sig = plan_sig;
+        plan.valid = true;
+        auto& sc_fuse = plan.sc_fuse;
+        auto& sc_skip = plan.sc_skip;
+        auto& gdn_fuse = plan.gdn_fuse;
+        auto& gdn_skip = plan.gdn_skip;
+        auto& norm_mul = plan.norm_mul;
+        auto& norm_mul_skip = plan.norm_mul_skip;
+        auto& norm_add = plan.norm_add;
+        auto& norm_add_skip = plan.norm_add_skip;
+        auto& norm_scale = plan.norm_scale;
+        auto& norm_scale_skip = plan.norm_scale_skip;
+        auto& ln_affine = plan.ln_affine;
+        auto& ln_affine_skip = plan.ln_affine_skip;
+        auto& gemm_epi = plan.gemm_epi;
+        auto& gemm_epi_skip = plan.gemm_epi_skip;
+        // Recognise the shortconv chain (CONCAT(state,bx) -> CPY(state)
+        // and SSM_CONV; LFM2 taps=3, qwen35 taps=4) and replace it with two
+        // kernels that read the state directly. Anything other than the
+        // single-slot, n_seq=1 causal path is left untouched; this only builds
+        // a plan.
+        // Arch-aware shortconv fusion: default on for qwen35/qwen35moe (the builder
+        // pins the reads); lfm2/lfm2moe stay opt-in via d3d12-shortconv-fused.txt=1.
+        // Other architectures keep the knob ignored.
+        const bool shortconv_qwen35 = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35) ||
+                                      g_model_arch == static_cast<model_arch_t>(LLM_ARCH_QWEN35MOE);
+        const bool shortconv_lfm2 = g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2) ||
+                                    g_model_arch == static_cast<model_arch_t>(LLM_ARCH_LFM2MOE);
+        const bool shortconv_arch_ok =
+            shortconv_qwen35 || (shortconv_lfm2 && g.shortconv_fused_explicit);
 
-    if (g.shortconv_fused_ready && shortconv_arch_ok) {
-        for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
-            const ggml_tensor* node = ggml_graph_node(cgraph, i);
-            if (node->op != GGML_OP_CONCAT || !node->src[0] || !node->src[1] ||
-                node->op_params[0] != 0)
-                continue;
-            const ggml_tensor* ssm = nullptr;
-            const ggml_tensor* cpy = nullptr;
-            int cpy_count = 0;
-            bool other_consumer = false;
-            for (const ggml_tensor* m : mm) {
-                if (m == node)
+        if (g.shortconv_fused_ready && shortconv_arch_ok) {
+            for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
+                const ggml_tensor* node = ggml_graph_node(cgraph, i);
+                if (node->op != GGML_OP_CONCAT || !node->src[0] || !node->src[1] ||
+                    node->op_params[0] != 0)
                     continue;
-                if (m->op == GGML_OP_SSM_CONV && m->src[0] == node) {
-                    ssm = m;
-                } else if (m->op == GGML_OP_CPY && m->src[0] && base_of(m->src[0]) == node) {
-                    cpy = m;
-                    ++cpy_count;
+                const ggml_tensor* ssm = nullptr;
+                const ggml_tensor* cpy = nullptr;
+                int cpy_count = 0;
+                bool other_consumer = false;
+                for (const ggml_tensor* m : mm) {
+                    if (m == node)
+                        continue;
+                    if (m->op == GGML_OP_SSM_CONV && m->src[0] == node) {
+                        ssm = m;
+                    } else if (m->op == GGML_OP_CPY && m->src[0] && base_of(m->src[0]) == node) {
+                        cpy = m;
+                        ++cpy_count;
+                    } else {
+                        for (int s = 0; s < GGML_MAX_SRC; ++s)
+                            if (m->src[s] == node)
+                                other_consumer = true;
+                    }
+                }
+                if (!ssm || !cpy || cpy_count != 1 || other_consumer)
+                    continue;
+                const ggml_tensor* state = base_of(node->src[0]);
+                const ggml_tensor* bx = node->src[1];
+                const ggml_tensor* weight = ssm->src[1];
+                if (!bx->buffer || bx->buffer->buft != &kHostBuft || !weight)
+                    continue;
+                const std::int64_t taps = weight->ne[0];
+                if (taps < 2 || taps > 4 || node->src[0]->ne[0] != taps - 1 || node->ne[2] != 1 ||
+                    ssm->ne[2] != 1 || ssm->ne[0] <= 0 || ssm->ne[0] % 256 != 0 || ssm->ne[1] <= 0)
+                    continue;
+                // The shaders use scalar F32 addressing. Admit only the
+                // contiguous k-major state/weight layouts and byte strides that
+                // those addresses can represent; everything else stays unfused.
+                if (node->src[0]->type != GGML_TYPE_F32 || bx->type != GGML_TYPE_F32 ||
+                    weight->type != GGML_TYPE_F32 || !ggml_is_contiguous(node->src[0]) ||
+                    !ggml_is_contiguous(weight) || node->src[0]->nb[0] != sizeof(float) ||
+                    weight->nb[0] != sizeof(float) || weight->nb[1] != taps * sizeof(float) ||
+                    weight->ne[1] != ssm->ne[0] || bx->nb[0] == 0 || bx->nb[1] == 0 ||
+                    bx->nb[0] % sizeof(float) != 0 || bx->nb[1] % sizeof(float) != 0)
+                    continue;
+                // Only slot 0 (default n_rs_seq=0) may be written; rollback slots
+                // still need the real CPY and are left on the existing path.
+                const ggml_tensor* cpy_dst = cpy->src[1];
+                if (!cpy_dst)
+                    continue;
+                const ggml_tensor* dst_base = base_of(cpy_dst);
+                const ggml_tensor* state_dst = nullptr;
+                if (base_of(cpy_dst) == state && cpy_dst->data == state->data &&
+                    node->src[0]->data == state->data) {
+                    // Direct pattern (selftest): read and write are one tensor,
+                    // and the CONCAT input starts at that same offset.
                 } else {
-                    for (int s = 0; s < GGML_MAX_SRC; ++s)
-                        if (m->src[s] == node)
-                            other_consumer = true;
+                    // build_rs pattern (production): concat.src[0] chains down to
+                    // the GET_ROWS output (ggml_get_rows in build_rs, one gathered
+                    // row); cpy_dst is the persistent slot of the same cache.
+                    // NRS: the gather must be the single seq row, its source must
+                    // be the same persistent tensor the CPY writes, and the state
+                    // view must sit at offset 0 of the temporary. Rollback
+                    // (n_rs gathered > n_seqs) and extra consumers reject.
+                    const ggml_tensor* gr = state; // base_of(concat.src[0])
+                    if (gr->op != GGML_OP_GET_ROWS || !gr->src[0] || !gr->src[1] ||
+                        base_of(gr->src[0]) != dst_base || gr->ne[1] != node->ne[2] ||
+                        gr->ne[0] != node->src[0]->ne[0] * node->src[0]->ne[1] ||
+                        node->src[0]->data != gr->data || cpy_dst->ne[0] != gr->ne[0] ||
+                        cpy_dst->ne[1] != node->ne[2])
+                        continue;
+                    bool gr_other = false;
+                    for (const ggml_tensor* m : mm) {
+                        if (m == gr || m == node || m == cpy || m == ssm)
+                            continue;
+                        if (m->op == GGML_OP_CPY && m->src[0] && base_of(m->src[0]) == gr)
+                            // These CPYs remain in mm and read the gather temporary;
+                            // the fused plan does not skip gr itself.
+                            continue;
+                        for (int s = 0; s < GGML_MAX_SRC; ++s)
+                            if (m->src[s] && base_of(m->src[s]) == gr)
+                                gr_other = true;
+                    }
+                    if (gr_other)
+                        continue;
+                    // Prove which persistent row the gather and CPY denote and
+                    // keep the original temporary read. This preserves rollback
+                    // and the RS selftest semantics without aliasing the state
+                    // read and write in elem13.
+                    const ggml_tensor* ids = gr->src[1];
+                    if (ids->type != GGML_TYPE_I32 || ids->ne[0] != 1 || !ids->data || !ids->buffer ||
+                        !ggml_backend_buffer_is_host(ids->buffer) ||
+                        (ids->op != GGML_OP_NONE && ids->op != GGML_OP_VIEW) || !gr->src[0]->data ||
+                        !cpy_dst->data)
+                        continue;
+                    std::int32_t row = 0;
+                    std::memcpy(&row, ids->data, sizeof(row));
+                    if (row < 0 || row >= gr->src[0]->ne[1])
+                        continue;
+                    state_dst = cpy_dst;
+                    // Keep the gather temporary as the read side. Reading and
+                    // writing the same persistent row in elem13 would alias
+                    // StateR and State without a snapshot proof; that optimization
+                    // is deliberately not admitted here.
+                }
+                const ggml_tensor* state_write = state_dst ? state_dst : state;
+                if (state->type != GGML_TYPE_F32 || state_write->type != GGML_TYPE_F32 ||
+                    !ggml_is_contiguous(state) || !ggml_is_contiguous(state_write) ||
+                    state->nb[0] != sizeof(float) || state->nb[1] != state->ne[0] * sizeof(float) ||
+                    state_write->nb[0] != sizeof(float) ||
+                    state_write->nb[1] != state_write->ne[0] * sizeof(float) || !state->buffer ||
+                    state->buffer->buft != &kHostBuft || !state_write->buffer ||
+                    !is_ours(state_write->buffer->buft))
+                    continue;
+                // Optional SiLU fusion: only with the v2 shortconv kernel and the
+                // explicit shortconv-silu knob. The SSM_CONV output must have the
+                // single UNARY(SILU) consumer (any view/other reader rejects).
+                const ggml_tensor* silu_node = nullptr;
+                if (g.shortconv_v2 && g.shortconv_v2_ready && g.shortconv_silu) {
+                    const ggml_tensor* unary = nullptr;
+                    bool only = true;
+                    for (const ggml_tensor* m : mm) {
+                        if (m == ssm)
+                            continue;
+                        bool refs = m->view_src == ssm;
+                        for (int s = 0; s < GGML_MAX_SRC; ++s)
+                            if (m->src[s] == ssm)
+                                refs = true;
+                        if (!refs)
+                            continue;
+                        if (!unary && m->op == GGML_OP_UNARY &&
+                            ggml_get_unary_op(m) == GGML_UNARY_OP_SILU && m->src[0] == ssm) {
+                            unary = m;
+                            continue;
+                        }
+                        only = false;
+                        break;
+                    }
+                    if (only && unary && unary->type == GGML_TYPE_F32 && ggml_is_contiguous(unary) &&
+                        ggml_are_same_shape(unary, ssm) && unary->buffer &&
+                        is_ours(unary->buffer->buft)) {
+                        silu_node = unary;
+                    }
+                }
+                const ggml_tensor* sc_out = silu_node ? silu_node : ssm;
+                // The allocator planned drops for the unfused graph: the
+                // temporary (and bx) die at the CONCAT, so SSM_CONV's output
+                // may reuse their storage. Elem12 reads both while writing
+                // that output in parallel threads, so any overlap between
+                // the output range and either read range rejects (fail
+                // closed; verified on a CPU gallocr replica of this graph).
+                const auto ranges_overlap = [](const ggml_tensor* a, const ggml_tensor* b) {
+                    if (!a->data || !b->data)
+                        return true;
+                    const auto abeg = reinterpret_cast<std::uintptr_t>(a->data);
+                    const auto bbeg = reinterpret_cast<std::uintptr_t>(b->data);
+                    return abeg < bbeg + ggml_nbytes(b) && bbeg < abeg + ggml_nbytes(a);
+                };
+                if (ranges_overlap(sc_out, base_of(state)) || ranges_overlap(sc_out, base_of(bx)) ||
+                    ranges_overlap(base_of(state), base_of(bx))) {
+                    if (g.vision_oplog) {
+                        char msg[256];
+                        std::snprintf(msg, sizeof(msg),
+                                      "[xllama] d3d12be: shortconv fuse REJECT overlap ssm=%s state=%s "
+                                      "bx=%s ssm_bytes=%zu state_bytes=%zu bx_bytes=%zu\n",
+                                      sc_out->name, base_of(state)->name, base_of(bx)->name,
+                                      ggml_nbytes(sc_out), ggml_nbytes(base_of(state)),
+                                      ggml_nbytes(base_of(bx)));
+                        log_output(msg);
+                    }
+                    continue;
+                }
+                sc_fuse.emplace(ssm, FusedShortconv{ssm, bx, state, state_dst, silu_node});
+                sc_skip.insert(node);
+                sc_skip.insert(cpy);
+                if (silu_node)
+                    sc_skip.insert(silu_node);
+            }
+            if (!sc_fuse.empty()) {
+                static bool fuse_logged = false;
+                if (!fuse_logged && g.shortconv_fused_seen + sc_fuse.size() >= 10) {
+                    fuse_logged = true;
+                    char msg[160];
+                    std::snprintf(msg, sizeof(msg),
+                                  "[xllama] d3d12: shortconv_fused layers=%zu arch=%s v2=%d silu=%d\n",
+                                  g.shortconv_fused_seen,
+                                  llm_arch_name(static_cast<llm_arch>(g_model_arch)),
+                                  g.shortconv_v2 ? 1 : 0, g.shortconv_silu ? 1 : 0);
+                    log_output(msg);
                 }
             }
-            if (!ssm || !cpy || cpy_count != 1 || other_consumer)
-                continue;
-            const ggml_tensor* state = base_of(node->src[0]);
-            const ggml_tensor* bx = node->src[1];
-            const ggml_tensor* weight = ssm->src[1];
-            if (!bx->buffer || bx->buffer->buft != &kHostBuft || !weight)
-                continue;
-            const std::int64_t taps = weight->ne[0];
-            if (taps < 2 || taps > 4 || node->src[0]->ne[0] != taps - 1 || node->ne[2] != 1 ||
-                ssm->ne[2] != 1 || ssm->ne[0] <= 0 || ssm->ne[0] % 256 != 0 || ssm->ne[1] <= 0)
-                continue;
-            // The shaders use scalar F32 addressing. Admit only the
-            // contiguous k-major state/weight layouts and byte strides that
-            // those addresses can represent; everything else stays unfused.
-            if (node->src[0]->type != GGML_TYPE_F32 || bx->type != GGML_TYPE_F32 ||
-                weight->type != GGML_TYPE_F32 || !ggml_is_contiguous(node->src[0]) ||
-                !ggml_is_contiguous(weight) || node->src[0]->nb[0] != sizeof(float) ||
-                weight->nb[0] != sizeof(float) || weight->nb[1] != taps * sizeof(float) ||
-                weight->ne[1] != ssm->ne[0] || bx->nb[0] == 0 || bx->nb[1] == 0 ||
-                bx->nb[0] % sizeof(float) != 0 || bx->nb[1] % sizeof(float) != 0)
-                continue;
-            // Only slot 0 (default n_rs_seq=0) may be written; rollback slots
-            // still need the real CPY and are left on the existing path.
-            const ggml_tensor* cpy_dst = cpy->src[1];
-            if (!cpy_dst)
-                continue;
-            const ggml_tensor* dst_base = base_of(cpy_dst);
-            const ggml_tensor* state_dst = nullptr;
-            if (base_of(cpy_dst) == state && cpy_dst->data == state->data &&
-                node->src[0]->data == state->data) {
-                // Direct pattern (selftest): read and write are one tensor,
-                // and the CONCAT input starts at that same offset.
-            } else {
-                // build_rs pattern (production): concat.src[0] chains down to
-                // the GET_ROWS output (ggml_get_rows in build_rs, one gathered
-                // row); cpy_dst is the persistent slot of the same cache.
-                // NRS: the gather must be the single seq row, its source must
-                // be the same persistent tensor the CPY writes, and the state
-                // view must sit at offset 0 of the temporary. Rollback
-                // (n_rs gathered > n_seqs) and extra consumers reject.
-                const ggml_tensor* gr = state; // base_of(concat.src[0])
-                if (gr->op != GGML_OP_GET_ROWS || !gr->src[0] || !gr->src[1] ||
-                    base_of(gr->src[0]) != dst_base || gr->ne[1] != node->ne[2] ||
-                    gr->ne[0] != node->src[0]->ne[0] * node->src[0]->ne[1] ||
-                    node->src[0]->data != gr->data || cpy_dst->ne[0] != gr->ne[0] ||
-                    cpy_dst->ne[1] != node->ne[2])
+        }
+
+        // GDN state direct-cache fusion (decode T == 1): llama.cpp gathers the
+        // persistent recurrent-state row into a temporary (GET_ROWS), updates the
+        // temporary in place, writes the new state into the GDN result's snapshot
+        // slot and copies that snapshot back into the persistent row (CPY). When
+        // the gather is one row of a persistent cache and the sole CPY writes the
+        // same row, bind the GDN state pointer to that row directly, keep the
+        // state write in place and skip the gather, the copy and the snapshot.
+        if (g.gdn_decode_t1 && g.gdn_decode_t1_ready && g.pso_gdn_decode_t1) {
+            for (const ggml_tensor* gdn : mm) {
+                if (gdn->op != GGML_OP_GATED_DELTA_NET)
                     continue;
-                bool gr_other = false;
-                for (const ggml_tensor* m : mm) {
-                    if (m == gr || m == node || m == cpy || m == ssm)
-                        continue;
-                    if (m->op == GGML_OP_CPY && m->src[0] && base_of(m->src[0]) == gr)
-                        // These CPYs remain in mm and read the gather temporary;
-                        // the fused plan does not skip gr itself.
-                        continue;
-                    for (int s = 0; s < GGML_MAX_SRC; ++s)
-                        if (m->src[s] && base_of(m->src[s]) == gr)
-                            gr_other = true;
-                }
-                if (gr_other)
+                const ggml_tensor* v = gdn->src[2];
+                const ggml_tensor* state = gdn->src[5];
+                if (!v || !state || v->ne[2] != 1 || v->ne[3] != 1)
                     continue;
-                // Prove which persistent row the gather and CPY denote and
-                // keep the original temporary read. This preserves rollback
-                // and the RS selftest semantics without aliasing the state
-                // read and write in elem13.
+                if (state->type != GGML_TYPE_F32 || !ggml_is_contiguous(state))
+                    continue;
+                const ggml_tensor* gr = base_of(state);
+                if (gr->op != GGML_OP_GET_ROWS || !gr->src[0] || !gr->src[1])
+                    continue;
+                const ggml_tensor* cache = gr->src[0];
+                const ggml_tensor* cache_base = base_of(cache);
                 const ggml_tensor* ids = gr->src[1];
+                if (!cache->buffer || !is_ours(cache->buffer->buft) || !cache->data ||
+                    cache->ne[1] <= 0 || !cache->nb[1])
+                    continue;
                 if (ids->type != GGML_TYPE_I32 || ids->ne[0] != 1 || !ids->data || !ids->buffer ||
-                    !ggml_backend_buffer_is_host(ids->buffer) ||
-                    (ids->op != GGML_OP_NONE && ids->op != GGML_OP_VIEW) || !gr->src[0]->data ||
-                    !cpy_dst->data)
+                    !ggml_backend_buffer_is_host(ids->buffer))
                     continue;
                 std::int32_t row = 0;
                 std::memcpy(&row, ids->data, sizeof(row));
-                if (row < 0 || row >= gr->src[0]->ne[1])
+                if (row < 0 || row >= cache->ne[1])
                     continue;
-                state_dst = cpy_dst;
-                // Keep the gather temporary as the read side. Reading and
-                // writing the same persistent row in elem13 would alias
-                // StateR and State without a snapshot proof; that optimization
-                // is deliberately not admitted here.
-            }
-            const ggml_tensor* state_write = state_dst ? state_dst : state;
-            if (state->type != GGML_TYPE_F32 || state_write->type != GGML_TYPE_F32 ||
-                !ggml_is_contiguous(state) || !ggml_is_contiguous(state_write) ||
-                state->nb[0] != sizeof(float) || state->nb[1] != state->ne[0] * sizeof(float) ||
-                state_write->nb[0] != sizeof(float) ||
-                state_write->nb[1] != state_write->ne[0] * sizeof(float) || !state->buffer ||
-                state->buffer->buft != &kHostBuft || !state_write->buffer ||
-                !is_ours(state_write->buffer->buft))
-                continue;
-            // Optional SiLU fusion: only with the v2 shortconv kernel and the
-            // explicit shortconv-silu knob. The SSM_CONV output must have the
-            // single UNARY(SILU) consumer (any view/other reader rejects).
-            const ggml_tensor* silu_node = nullptr;
-            if (g.shortconv_v2 && g.shortconv_v2_ready && g.shortconv_silu) {
-                const ggml_tensor* unary = nullptr;
-                bool only = true;
+                const std::size_t row_bytes = static_cast<std::size_t>(ggml_nbytes(gr));
+                if (row_bytes == 0 || ggml_nbytes(state) != row_bytes ||
+                    row_bytes != static_cast<std::size_t>(cache->nb[1]))
+                    continue;
+                const std::uint8_t* row_ptr = static_cast<const std::uint8_t*>(cache->data) +
+                                              static_cast<std::size_t>(row) * cache->nb[1];
+                const ggml_tensor* cpy = nullptr;
+                const ggml_tensor* keepalive = nullptr;
+                bool bad = false;
+                int cpy_matches = 0;
                 for (const ggml_tensor* m : mm) {
-                    if (m == ssm)
+                    if (m == gdn || m == gr || m->op != GGML_OP_CPY || !m->src[0] || !m->src[1])
                         continue;
-                    bool refs = m->view_src == ssm;
-                    for (int s = 0; s < GGML_MAX_SRC; ++s)
-                        if (m->src[s] == ssm)
-                            refs = true;
-                    if (!refs)
-                        continue;
-                    if (!unary && m->op == GGML_OP_UNARY &&
-                        ggml_get_unary_op(m) == GGML_UNARY_OP_SILU && m->src[0] == ssm) {
-                        unary = m;
-                        continue;
-                    }
-                    only = false;
-                    break;
-                }
-                if (only && unary && unary->type == GGML_TYPE_F32 && ggml_is_contiguous(unary) &&
-                    ggml_are_same_shape(unary, ssm) && unary->buffer &&
-                    is_ours(unary->buffer->buft)) {
-                    silu_node = unary;
-                }
-            }
-            const ggml_tensor* sc_out = silu_node ? silu_node : ssm;
-            // The allocator planned drops for the unfused graph: the
-            // temporary (and bx) die at the CONCAT, so SSM_CONV's output
-            // may reuse their storage. Elem12 reads both while writing
-            // that output in parallel threads, so any overlap between
-            // the output range and either read range rejects (fail
-            // closed; verified on a CPU gallocr replica of this graph).
-            const auto ranges_overlap = [](const ggml_tensor* a, const ggml_tensor* b) {
-                if (!a->data || !b->data)
-                    return true;
-                const auto abeg = reinterpret_cast<std::uintptr_t>(a->data);
-                const auto bbeg = reinterpret_cast<std::uintptr_t>(b->data);
-                return abeg < bbeg + ggml_nbytes(b) && bbeg < abeg + ggml_nbytes(a);
-            };
-            if (ranges_overlap(sc_out, base_of(state)) || ranges_overlap(sc_out, base_of(bx)) ||
-                ranges_overlap(base_of(state), base_of(bx))) {
-                if (g.vision_oplog) {
-                    char msg[256];
-                    std::snprintf(msg, sizeof(msg),
-                                  "[xllama] d3d12be: shortconv fuse REJECT overlap ssm=%s state=%s "
-                                  "bx=%s ssm_bytes=%zu state_bytes=%zu bx_bytes=%zu\n",
-                                  sc_out->name, base_of(state)->name, base_of(bx)->name,
-                                  ggml_nbytes(sc_out), ggml_nbytes(base_of(state)),
-                                  ggml_nbytes(base_of(bx)));
-                    log_output(msg);
-                }
-                continue;
-            }
-            sc_fuse.emplace(ssm, FusedShortconv{ssm, bx, state, state_dst, silu_node});
-            sc_skip.insert(node);
-            sc_skip.insert(cpy);
-            if (silu_node)
-                sc_skip.insert(silu_node);
-        }
-        if (!sc_fuse.empty()) {
-            g.shortconv_fused_seen += sc_fuse.size();
-            static bool fuse_logged = false;
-            if (!fuse_logged && g.shortconv_fused_seen >= 10) {
-                fuse_logged = true;
-                char msg[160];
-                std::snprintf(msg, sizeof(msg),
-                              "[xllama] d3d12: shortconv_fused layers=%zu arch=%s v2=%d silu=%d\n",
-                              g.shortconv_fused_seen,
-                              llm_arch_name(static_cast<llm_arch>(g_model_arch)),
-                              g.shortconv_v2 ? 1 : 0, g.shortconv_silu ? 1 : 0);
-                log_output(msg);
-            }
-        }
-    }
-
-    // GDN state direct-cache fusion (decode T == 1): llama.cpp gathers the
-    // persistent recurrent-state row into a temporary (GET_ROWS), updates the
-    // temporary in place, writes the new state into the GDN result's snapshot
-    // slot and copies that snapshot back into the persistent row (CPY). When
-    // the gather is one row of a persistent cache and the sole CPY writes the
-    // same row, bind the GDN state pointer to that row directly, keep the
-    // state write in place and skip the gather, the copy and the snapshot.
-    struct FusedGdnState {
-        const ggml_tensor* gr;
-        const ggml_tensor* cpy;
-        const ggml_tensor* row;
-    };
-    std::unordered_map<const ggml_tensor*, FusedGdnState> gdn_fuse;
-    std::unordered_set<const ggml_tensor*> gdn_skip;
-    if (g.gdn_decode_t1 && g.gdn_decode_t1_ready && g.pso_gdn_decode_t1) {
-        for (const ggml_tensor* gdn : mm) {
-            if (gdn->op != GGML_OP_GATED_DELTA_NET)
-                continue;
-            const ggml_tensor* v = gdn->src[2];
-            const ggml_tensor* state = gdn->src[5];
-            if (!v || !state || v->ne[2] != 1 || v->ne[3] != 1)
-                continue;
-            if (state->type != GGML_TYPE_F32 || !ggml_is_contiguous(state))
-                continue;
-            const ggml_tensor* gr = base_of(state);
-            if (gr->op != GGML_OP_GET_ROWS || !gr->src[0] || !gr->src[1])
-                continue;
-            const ggml_tensor* cache = gr->src[0];
-            const ggml_tensor* cache_base = base_of(cache);
-            const ggml_tensor* ids = gr->src[1];
-            if (!cache->buffer || !is_ours(cache->buffer->buft) || !cache->data ||
-                cache->ne[1] <= 0 || !cache->nb[1])
-                continue;
-            if (ids->type != GGML_TYPE_I32 || ids->ne[0] != 1 || !ids->data || !ids->buffer ||
-                !ggml_backend_buffer_is_host(ids->buffer))
-                continue;
-            std::int32_t row = 0;
-            std::memcpy(&row, ids->data, sizeof(row));
-            if (row < 0 || row >= cache->ne[1])
-                continue;
-            const std::size_t row_bytes = static_cast<std::size_t>(ggml_nbytes(gr));
-            if (row_bytes == 0 || ggml_nbytes(state) != row_bytes ||
-                row_bytes != static_cast<std::size_t>(cache->nb[1]))
-                continue;
-            const std::uint8_t* row_ptr = static_cast<const std::uint8_t*>(cache->data) +
-                                          static_cast<std::size_t>(row) * cache->nb[1];
-            const ggml_tensor* cpy = nullptr;
-            const ggml_tensor* keepalive = nullptr;
-            bool bad = false;
-            int cpy_matches = 0;
-            for (const ggml_tensor* m : mm) {
-                if (m == gdn || m == gr || m->op != GGML_OP_CPY || !m->src[0] || !m->src[1])
-                    continue;
-                const ggml_tensor* s0 = base_of(m->src[0]);
-                if (s0 == base_of(gdn)) {
-                    if (m->src[0]->data && ggml_nbytes(m->src[0]) == row_bytes &&
-                        m->src[1]->data == row_ptr && base_of(m->src[1]) == cache_base) {
-                        cpy = m;
-                        ++cpy_matches;
-                    } else {
-                        bad = true;
-                    }
-                } else if (s0 == gr) {
-                    if (ggml_nbytes(m->src[0]) == 0 && !keepalive)
-                        keepalive = m;
-                    else
-                        bad = true;
-                }
-            }
-            if (bad || cpy_matches != 1)
-                continue;
-            for (const ggml_tensor* m : mm) {
-                if (m == gdn || m == gr || m == cpy || m == keepalive)
-                    continue;
-                for (int s = 0; s < GGML_MAX_SRC; ++s) {
-                    const ggml_tensor* src = m->src[s];
-                    if (!src)
-                        continue;
-                    const ggml_tensor* b = base_of(src);
-                    if (b == gr)
-                        bad = true;
-                    if (b == cache_base) {
-                        const bool noop_fill =
-                            m->op == GGML_OP_FILL && ggml_nbytes(m->src[0]) == 0;
-                        if (!noop_fill)
+                    const ggml_tensor* s0 = base_of(m->src[0]);
+                    if (s0 == base_of(gdn)) {
+                        if (m->src[0]->data && ggml_nbytes(m->src[0]) == row_bytes &&
+                            m->src[1]->data == row_ptr && base_of(m->src[1]) == cache_base) {
+                            cpy = m;
+                            ++cpy_matches;
+                        } else {
+                            bad = true;
+                        }
+                    } else if (s0 == gr) {
+                        if (ggml_nbytes(m->src[0]) == 0 && !keepalive)
+                            keepalive = m;
+                        else
                             bad = true;
                     }
                 }
-            }
-            if (bad)
-                continue;
-            gdn_fuse.emplace(gdn, FusedGdnState{gr, cpy, cpy->src[1]});
-            gdn_skip.insert(gr);
-            gdn_skip.insert(cpy);
-            if (keepalive)
-                gdn_skip.insert(keepalive);
-        }
-        if (!gdn_fuse.empty()) {
-            static bool gdn_fuse_logged = false;
-            if (!gdn_fuse_logged) {
-                gdn_fuse_logged = true;
-                char msg[128];
-                std::snprintf(msg, sizeof(msg),
-                              "[xllama] d3d12: gdn_state_fused layers=%zu\n", gdn_fuse.size());
-                log_output(msg);
-            }
-        }
-    }
-
-    // RMSNorm followed by a same-shape MUL(weight): fold the weight into the
-    // norm shader and skip the MUL dispatch. Only when the norm's output has
-    // exactly one consumer (the MUL) and the weight is a contiguous F32 row.
-    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_mul;
-    std::unordered_set<const ggml_tensor*> norm_mul_skip;
-    if (g.elementwise && g.rmsnorm_ready && g.t1_param >= 0) {
-        for (const ggml_tensor* node : mm) {
-            if (node->op != GGML_OP_MUL || !node->src[0] || !node->src[1])
-                continue;
-            const ggml_tensor* norm = node->src[0];
-            if (norm->op != GGML_OP_RMS_NORM || !norm->src[0])
-                continue;
-            const ggml_tensor* w = node->src[1];
-            if (w->type != GGML_TYPE_F32 || !ggml_is_contiguous(w) || w->ne[0] != node->ne[0] ||
-                w->ne[1] != 1 || w->ne[2] != 1 || w->ne[3] != 1)
-                continue;
-            if (node->ne[0] != norm->ne[0] || ggml_nrows(node) != ggml_nrows(norm))
-                continue;
-            if (!norm->buffer || norm->buffer->buft != &kHostBuft || !node->buffer ||
-                !is_ours(node->buffer->buft))
-                continue;
-            if (node->data == norm->src[0]->data)
-                continue; // the output aliases the norm's input
-            if (!norm->src[0]->buffer || !ggml_backend_buffer_is_host(norm->src[0]->buffer))
-                continue; // the fused shader reads the norm input in place
-            int uses = 0;
-            bool other = false;
-            for (const ggml_tensor* m : mm) {
-                for (int s = 0; s < 4; ++s) {
-                    if (m->src[s] == norm) {
-                        ++uses;
-                        if (m != node)
-                            other = true;
+                if (bad || cpy_matches != 1)
+                    continue;
+                for (const ggml_tensor* m : mm) {
+                    if (m == gdn || m == gr || m == cpy || m == keepalive)
+                        continue;
+                    for (int s = 0; s < GGML_MAX_SRC; ++s) {
+                        const ggml_tensor* src = m->src[s];
+                        if (!src)
+                            continue;
+                        const ggml_tensor* b = base_of(src);
+                        if (b == gr)
+                            bad = true;
+                        if (b == cache_base) {
+                            const bool noop_fill =
+                                m->op == GGML_OP_FILL && ggml_nbytes(m->src[0]) == 0;
+                            if (!noop_fill)
+                                bad = true;
+                        }
                     }
                 }
+                if (bad)
+                    continue;
+                gdn_fuse.emplace(gdn, FusedGdnState{gr, cpy, cpy->src[1]});
+                gdn_skip.insert(gr);
+                gdn_skip.insert(cpy);
+                if (keepalive)
+                    gdn_skip.insert(keepalive);
             }
-            if (uses != 1 || other)
-                continue;
-            // The fused dispatch is emitted when the collector reaches the
-            // norm, so the pairing is only valid when the norm itself runs on
-            // this backend. With the norm on the CPU the MUL would be skipped
-            // here and the fused dispatch never emitted.
-            if (std::find(mm.begin(), mm.end(), norm) == mm.end())
-                continue;
-            norm_mul.emplace(norm, node);
-            norm_mul_skip.insert(node);
+            if (!gdn_fuse.empty()) {
+                static bool gdn_fuse_logged = false;
+                if (!gdn_fuse_logged) {
+                    gdn_fuse_logged = true;
+                    char msg[128];
+                    std::snprintf(msg, sizeof(msg),
+                                  "[xllama] d3d12: gdn_state_fused layers=%zu\n", gdn_fuse.size());
+                    log_output(msg);
+                }
+            }
         }
-    }
 
-    // ADD + RMSNorm: the norm chain starts at add(residual, x). Read both
-    // summands in the norm shader and also write the sum, which the later
-    // residual add consumes. Every other consumer must come after the norm.
-    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_add; // norm -> add
-    std::unordered_set<const ggml_tensor*> norm_add_skip;                // add nodes
-    if (g.elementwise && g.rmsnorm_ready && g.t2_param >= 0 && !norm_mul.empty()) {
+        // RMSNorm followed by a same-shape MUL(weight): fold the weight into the
+        // norm shader and skip the MUL dispatch. Only when the norm's output has
+        // exactly one consumer (the MUL) and the weight is a contiguous F32 row.
+        if (g.elementwise && g.rmsnorm_ready && g.t1_param >= 0) {
+            for (const ggml_tensor* node : mm) {
+                if (node->op != GGML_OP_MUL || !node->src[0] || !node->src[1])
+                    continue;
+                const ggml_tensor* norm = node->src[0];
+                if (norm->op != GGML_OP_RMS_NORM || !norm->src[0])
+                    continue;
+                const ggml_tensor* w = node->src[1];
+                if (w->type != GGML_TYPE_F32 || !ggml_is_contiguous(w) || w->ne[0] != node->ne[0] ||
+                    w->ne[1] != 1 || w->ne[2] != 1 || w->ne[3] != 1)
+                    continue;
+                if (node->ne[0] != norm->ne[0] || ggml_nrows(node) != ggml_nrows(norm))
+                    continue;
+                if (!norm->buffer || norm->buffer->buft != &kHostBuft || !node->buffer ||
+                    !is_ours(node->buffer->buft))
+                    continue;
+                if (node->data == norm->src[0]->data)
+                    continue; // the output aliases the norm's input
+                if (!norm->src[0]->buffer || !ggml_backend_buffer_is_host(norm->src[0]->buffer))
+                    continue; // the fused shader reads the norm input in place
+                int uses = 0;
+                bool other = false;
+                for (const ggml_tensor* m : mm) {
+                    for (int s = 0; s < 4; ++s) {
+                        if (m->src[s] == norm) {
+                            ++uses;
+                            if (m != node)
+                                other = true;
+                        }
+                    }
+                }
+                if (uses != 1 || other)
+                    continue;
+                // The fused dispatch is emitted when the collector reaches the
+                // norm, so the pairing is only valid when the norm itself runs on
+                // this backend. With the norm on the CPU the MUL would be skipped
+                // here and the fused dispatch never emitted.
+                if (std::find(mm.begin(), mm.end(), norm) == mm.end())
+                    continue;
+                norm_mul.emplace(norm, node);
+                norm_mul_skip.insert(node);
+            }
+        }
+
+        // ADD + RMSNorm: the norm chain starts at add(residual, x). Read both
+        // summands in the norm shader and also write the sum, which the later
+        // residual add consumes. Every other consumer must come after the norm.
+        if (g.elementwise && g.rmsnorm_ready && g.t2_param >= 0 && !norm_mul.empty()) {
         std::unordered_map<const ggml_tensor*, int> node_pos;
         for (int i = 0; i < static_cast<int>(mm.size()); ++i)
             node_pos.emplace(mm[static_cast<std::size_t>(i)], i);
-        for (const ggml_tensor* node : mm) {
-            if (node->op != GGML_OP_RMS_NORM || !node->src[0] ||
-                norm_mul.find(node) == norm_mul.end())
-                continue;
-            const ggml_tensor* add = node->src[0];
-            if (add->op != GGML_OP_ADD || !add->src[0] || !add->src[1])
-                continue;
-            const ggml_tensor* a = add->src[0];
-            const ggml_tensor* b = add->src[1];
-            if (a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32 || !ggml_is_contiguous(a) ||
-                !ggml_is_contiguous(b))
-                continue;
-            if (a->ne[0] != node->ne[0] || a->ne[1] != node->ne[1] || a->ne[2] != node->ne[2] ||
-                a->ne[3] != node->ne[3])
-                continue;
-            if (b->ne[0] != a->ne[0] || b->ne[1] != a->ne[1] || b->ne[2] != a->ne[2] ||
-                b->ne[3] != a->ne[3])
-                continue;
-            if (!a->buffer || !ggml_backend_buffer_is_host(a->buffer) || !b->buffer ||
-                b->buffer->buft != &kHostBuft)
-                continue;
-            if (!add->buffer || add->buffer->buft != &kHostBuft)
-                continue;
-            // Same rule for the ADD: if it still runs (e.g. the CPU backend
-            // owns it), it writes the sum in place over src[0] before this
-            // dispatch, and the fused norm would add the residual twice.
-            if (std::find(mm.begin(), mm.end(), add) == mm.end())
-                continue;
-            const auto it = node_pos.find(node);
-            if (it == node_pos.end())
-                continue;
-            bool ok = true;
-            for (const ggml_tensor* m : mm) {
-                if (m == node)
+            for (const ggml_tensor* node : mm) {
+                if (node->op != GGML_OP_RMS_NORM || !node->src[0] ||
+                    norm_mul.find(node) == norm_mul.end())
                     continue;
-                for (int s = 0; s < 4; ++s) {
-                    if (m->src[s] != add)
+                const ggml_tensor* add = node->src[0];
+                if (add->op != GGML_OP_ADD || !add->src[0] || !add->src[1])
+                    continue;
+                const ggml_tensor* a = add->src[0];
+                const ggml_tensor* b = add->src[1];
+                if (a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32 || !ggml_is_contiguous(a) ||
+                    !ggml_is_contiguous(b))
+                    continue;
+                if (a->ne[0] != node->ne[0] || a->ne[1] != node->ne[1] || a->ne[2] != node->ne[2] ||
+                    a->ne[3] != node->ne[3])
+                    continue;
+                if (b->ne[0] != a->ne[0] || b->ne[1] != a->ne[1] || b->ne[2] != a->ne[2] ||
+                    b->ne[3] != a->ne[3])
+                    continue;
+                if (!a->buffer || !ggml_backend_buffer_is_host(a->buffer) || !b->buffer ||
+                    b->buffer->buft != &kHostBuft)
+                    continue;
+                if (!add->buffer || add->buffer->buft != &kHostBuft)
+                    continue;
+                // Same rule for the ADD: if it still runs (e.g. the CPU backend
+                // owns it), it writes the sum in place over src[0] before this
+                // dispatch, and the fused norm would add the residual twice.
+                if (std::find(mm.begin(), mm.end(), add) == mm.end())
+                    continue;
+                const auto it = node_pos.find(node);
+                if (it == node_pos.end())
+                    continue;
+                bool ok = true;
+                for (const ggml_tensor* m : mm) {
+                    if (m == node)
                         continue;
-                    const auto mt = node_pos.find(m);
-                    if (mt == node_pos.end() || mt->second <= it->second) {
-                        ok = false;
-                        break;
+                    for (int s = 0; s < 4; ++s) {
+                        if (m->src[s] != add)
+                            continue;
+                        const auto mt = node_pos.find(m);
+                        if (mt == node_pos.end() || mt->second <= it->second) {
+                            ok = false;
+                            break;
+                        }
                     }
+                    if (!ok)
+                        break;
                 }
                 if (!ok)
-                    break;
+                    continue;
+                norm_add.emplace(node, add);
+                norm_add_skip.insert(add);
             }
-            if (!ok)
-                continue;
-            norm_add.emplace(node, add);
-            norm_add_skip.insert(add);
         }
-    }
 
-    // RMSNorm + SCALE: the GDN l2-norm chain is RMS_NORM -> SCALE(1/sqrt(n))
-    // with zero bias. Fold the scalar multiply into the RMSNorm store and skip
-    // the SCALE dispatch. Only the plain RMS_NORM path (no norm_mul/norm_add)
-    // is claimed here.
-    std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_scale; // rms_norm -> scale
-    std::unordered_set<const ggml_tensor*> norm_scale_skip;                // scale nodes
-    if (g.elementwise && g.rmsnorm_ready) {
-        for (const ggml_tensor* node : mm) {
-            if (node->op != GGML_OP_SCALE || !node->src[0])
-                continue;
-            const ggml_tensor* norm = node->src[0];
-            if (norm->op != GGML_OP_RMS_NORM || !norm->src[0])
-                continue;
-            if (norm_mul.count(norm) || norm_add.count(norm))
-                continue;
-            float s = 0.0f, b = 0.0f;
-            std::memcpy(&s, node->op_params, sizeof(s));
-            std::memcpy(&b, node->op_params + 1, sizeof(b));
-            if (b != 0.0f)
-                continue;
-            if (node->type != GGML_TYPE_F32 || !ggml_is_contiguous(node) ||
-                node->nb[0] != sizeof(float) || node->ne[0] != norm->ne[0] ||
-                node->ne[1] != norm->ne[1] || node->ne[2] != norm->ne[2] ||
-                node->ne[3] != norm->ne[3] || !node->buffer || !is_ours(node->buffer->buft))
-                continue;
-            if (!norm->buffer || !is_ours(norm->buffer->buft))
-                continue;
-            int uses = 0;
-            bool other = false;
-            for (const ggml_tensor* m : mm) {
-                if (m == norm)
+        // RMSNorm + SCALE: the GDN l2-norm chain is RMS_NORM -> SCALE(1/sqrt(n))
+        // with zero bias. Fold the scalar multiply into the RMSNorm store and skip
+        // the SCALE dispatch. Only the plain RMS_NORM path (no norm_mul/norm_add)
+        // is claimed here.
+        if (g.elementwise && g.rmsnorm_ready) {
+            for (const ggml_tensor* node : mm) {
+                if (node->op != GGML_OP_SCALE || !node->src[0])
                     continue;
-                bool refs = m->view_src == norm;
-                for (int k = 0; k < 4; ++k)
-                    if (m->src[k] == norm)
-                        refs = true;
-                if (!refs)
+                const ggml_tensor* norm = node->src[0];
+                if (norm->op != GGML_OP_RMS_NORM || !norm->src[0])
                     continue;
-                ++uses;
-                if (m != node)
-                    other = true;
-            }
-            if (uses != 1 || other)
-                continue;
-            if (std::find(mm.begin(), mm.end(), norm) == mm.end())
-                continue;
-            norm_scale.emplace(norm, node);
-            norm_scale_skip.insert(node);
-        }
-        if (!norm_scale.empty()) {
-            g.norm_scale_seen += norm_scale.size();
-            static bool ns_logged = false;
-            if (!ns_logged) {
-                ns_logged = true;
-                char msg[128];
-                std::snprintf(msg, sizeof(msg), "[xllama] d3d12: rmsnorm_scale fused=%zu\n",
-                              norm_scale.size());
-                log_output(msg);
-            }
-        }
-    }
-
-    // LayerNorm affine: NORM -> MUL(1-D weight) [-> ADD(1-D bias)] folded
-    // into the existing layernorm shader (flags bit0/bit1). Only when each
-    // output has exactly one consumer and the weight/bias are readable
-    // F32 rows in the host or weight buffer.
-    struct LnAffine {
-        const ggml_tensor* w;
-        const ggml_tensor* b;
-        const ggml_tensor* out;
-    };
-    std::unordered_map<const ggml_tensor*, LnAffine> ln_affine; // norm -> affine chain
-    std::unordered_set<const ggml_tensor*> ln_affine_skip;
-    if (g.vision && g.ln_affine && g.ln_ready && g.t1_param >= 0 && g.t2_param >= 0) {
-        const auto readable_row = [](const ggml_tensor* t) {
-            return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && t->buffer &&
-                   (ggml_backend_buffer_is_host(t->buffer) || t->buffer->buft == &kWeightsBuft);
-        };
-        for (const ggml_tensor* ln : mm) {
-            if (ln->op != GGML_OP_NORM || !ln->src[0])
-                continue;
-            const ggml_tensor* mul = nullptr;
-            int uses = 0;
-            bool other = false;
-            for (const ggml_tensor* m : mm) {
-                if (m == ln)
+                if (norm_mul.count(norm) || norm_add.count(norm))
                     continue;
-                bool refs = m->view_src == ln;
-                for (int s = 0; s < 4; ++s)
-                    if (m->src[s] == ln)
-                        refs = true;
-                if (!refs)
+                float s = 0.0f, b = 0.0f;
+                std::memcpy(&s, node->op_params, sizeof(s));
+                std::memcpy(&b, node->op_params + 1, sizeof(b));
+                if (b != 0.0f)
                     continue;
-                ++uses;
-                if (!mul && m->op == GGML_OP_MUL && m->src[0] == ln && m->src[1])
-                    mul = m;
-                else
-                    other = true;
-            }
-            if (uses != 1 || other || !mul)
-                continue;
-            const ggml_tensor* x = ln->src[0];
-            const ggml_tensor* w = mul->src[1];
-            if (!readable_row(w) || w->ne[0] != mul->ne[0] || w->ne[1] != 1 || w->ne[2] != 1 ||
-                w->ne[3] != 1)
-                continue;
-            if (ln->type != GGML_TYPE_F32 || ln->nb[0] != sizeof(float) || !ln->src[0] ||
-                x->type != GGML_TYPE_F32 || !x->buffer || !ggml_backend_buffer_is_host(x->buffer) ||
-                x->nb[0] != sizeof(float) || !ggml_is_contiguous(x) || mul->ne[0] != ln->ne[0] ||
-                mul->ne[1] != ln->ne[1] || mul->ne[2] != ln->ne[2] || mul->ne[3] != ln->ne[3] ||
-                !mul->buffer || !is_ours(mul->buffer->buft) || mul->type != GGML_TYPE_F32 ||
-                mul->nb[0] != sizeof(float))
-                continue;
-            if (mul->data == x->data || ln->data == x->data)
-                continue; // fused shader reads x and writes the final output
-            const ggml_tensor* bias = nullptr;
-            const ggml_tensor* add = nullptr;
-            for (const ggml_tensor* m : mm) {
-                if (m->op != GGML_OP_ADD || !m->src[0] || !m->src[1])
+                if (node->type != GGML_TYPE_F32 || !ggml_is_contiguous(node) ||
+                    node->nb[0] != sizeof(float) || node->ne[0] != norm->ne[0] ||
+                    node->ne[1] != norm->ne[1] || node->ne[2] != norm->ne[2] ||
+                    node->ne[3] != norm->ne[3] || !node->buffer || !is_ours(node->buffer->buft))
                     continue;
-                if (m->src[0] != mul && m->src[1] != mul)
+                if (!norm->buffer || !is_ours(norm->buffer->buft))
                     continue;
-                const ggml_tensor* b = m->src[0] == mul ? m->src[1] : m->src[0];
-                if (!readable_row(b) || b->ne[0] != m->ne[0] || b->ne[1] != 1 || b->ne[2] != 1 ||
-                    b->ne[3] != 1)
-                    continue;
-                if (m->type != GGML_TYPE_F32 || !ggml_is_contiguous(m) ||
-                    m->nb[0] != sizeof(float) || m->ne[0] != mul->ne[0] || m->ne[1] != mul->ne[1] ||
-                    m->ne[2] != mul->ne[2] || m->ne[3] != mul->ne[3] || !m->buffer ||
-                    !is_ours(m->buffer->buft))
-                    continue;
-                bool mul_sole = true;
-                for (const ggml_tensor* o : mm) {
-                    if (o == mul || o == m)
+                int uses = 0;
+                bool other = false;
+                for (const ggml_tensor* m : mm) {
+                    if (m == norm)
                         continue;
-                    bool refs = o->view_src == mul;
-                    for (int s = 0; s < 4; ++s)
-                        if (o->src[s] == mul)
+                    bool refs = m->view_src == norm;
+                    for (int k = 0; k < 4; ++k)
+                        if (m->src[k] == norm)
                             refs = true;
-                    if (refs) {
-                        mul_sole = false;
-                        break;
-                    }
+                    if (!refs)
+                        continue;
+                    ++uses;
+                    if (m != node)
+                        other = true;
                 }
-                if (!mul_sole)
+                if (uses != 1 || other)
                     continue;
-                add = m;
-                bias = b;
-                break;
+                if (std::find(mm.begin(), mm.end(), norm) == mm.end())
+                    continue;
+                norm_scale.emplace(norm, node);
+                norm_scale_skip.insert(node);
             }
-            ln_affine.emplace(ln, LnAffine{w, bias, add ? add : mul});
-            ln_affine_skip.insert(mul);
-            if (add)
-                ln_affine_skip.insert(add);
+            if (!norm_scale.empty()) {
+                static bool ns_logged = false;
+                if (!ns_logged) {
+                    ns_logged = true;
+                    char msg[128];
+                    std::snprintf(msg, sizeof(msg), "[xllama] d3d12: rmsnorm_scale fused=%zu\n",
+                                  norm_scale.size());
+                    log_output(msg);
+                }
+            }
         }
-    }
 
-    // Q8_0 fast GEMM epilogue: fuse bias ADD, optional residual ADD and
-    // optional GELU after it into the GEMM store. The GEMM writes the final
-    // tensor directly and the absorbed nodes are skipped.
-    struct GemmEpi {
-        const ggml_tensor* out;
-        const ggml_tensor* bias;
-        const ggml_tensor* resid;
-        std::uint32_t flags;
-    };
-    std::unordered_map<const ggml_tensor*, GemmEpi> gemm_epi;
-    std::unordered_set<const ggml_tensor*> gemm_epi_skip;
-    if (g.gemm_epilogue && g.vision && g.t1_param >= 0 && g.t2_param >= 0) {
-        const auto sole_consumer = [&](const ggml_tensor* t) -> const ggml_tensor* {
-            const ggml_tensor* only = nullptr;
-            int uses = 0;
-            for (const ggml_tensor* m : mm) {
-                if (m == t)
+        // LayerNorm affine: NORM -> MUL(1-D weight) [-> ADD(1-D bias)] folded
+        // into the existing layernorm shader (flags bit0/bit1). Only when each
+        // output has exactly one consumer and the weight/bias are readable
+        // F32 rows in the host or weight buffer.
+        if (g.vision && g.ln_affine && g.ln_ready && g.t1_param >= 0 && g.t2_param >= 0) {
+            const auto readable_row = [](const ggml_tensor* t) {
+                return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && t->buffer &&
+                       (ggml_backend_buffer_is_host(t->buffer) || t->buffer->buft == &kWeightsBuft);
+            };
+            for (const ggml_tensor* ln : mm) {
+                if (ln->op != GGML_OP_NORM || !ln->src[0])
                     continue;
-                bool refs = m->view_src == t;
-                for (int s = 0; s < 4; ++s)
-                    if (m->src[s] == t)
-                        refs = true;
-                if (!refs)
-                    continue;
-                only = m;
-                if (++uses > 1)
-                    return nullptr;
-            }
-            return uses == 1 ? only : nullptr;
-        };
-        for (const ggml_tensor* mat : mm) {
-            if (mat->op != GGML_OP_MUL_MAT || !mat->src[0] || !mat->src[1])
-                continue;
-            const ggml_type wt = mat->src[0]->type;
-            bool epi_ok = false;
-            if (wt == GGML_TYPE_Q8_0) {
-                epi_ok = f32x_available(g, mat) && f32x_gemm(g, mat) &&
-                         f32x_gemm_cols(g, mat) == 64 &&
-                         ((g.gemm_v2 && g.gemm_q80_fast_ready) || g.gemm_tile4x8_q80_ready) &&
-                         !g.gemm_q8_v2 && !q8super_shape_ok(g, mat);
-            } else if (wt == GGML_TYPE_Q4_K || wt == GGML_TYPE_Q6_K) {
-                const bool vec_ready =
-                    g.gemm_vec != 0 &&
-                    (wt == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready : g.gemm_vec_q6k_ready);
-                epi_ok = vec_ready && g.gemm_pipe && f32x_available(g, mat) && f32x_gemm(g, mat) &&
-                         f32x_gemm_cols(g, mat) == 64 &&
-                         !(wt == GGML_TYPE_Q4_K && g.gemm_tile128 &&
-                           d3d12_gemm_q4k_tile128(mat->src[0]->ne[1], mat->ne[1]));
-            }
-            if (!epi_ok)
-                continue;
-            const ggml_tensor* add = sole_consumer(mat);
-            if (!add || add->op != GGML_OP_ADD || !add->src[0] || !add->src[1] ||
-                (add->src[0] != mat && add->src[1] != mat))
-                continue;
-            if (norm_add_skip.count(add))
-                continue; // already fused into RMSNorm; the norm reads both addends
-            const ggml_tensor* other = add->src[0] == mat ? add->src[1] : add->src[0];
-            if (!other || other->type != GGML_TYPE_F32 || !ggml_is_contiguous(other) ||
-                !other->buffer ||
-                !(ggml_backend_buffer_is_host(other->buffer) ||
-                  other->buffer->buft == &kWeightsBuft))
-                continue;
-            if (add->type != GGML_TYPE_F32 || !ggml_is_contiguous(add) ||
-                add->nb[0] != sizeof(float) || add->ne[0] != mat->ne[0] ||
-                add->ne[1] != mat->ne[1] || add->ne[2] != mat->ne[2] || add->ne[3] != mat->ne[3] ||
-                !add->buffer || !is_ours(add->buffer->buft))
-                continue;
-            const bool other_bias = other->ne[0] == mat->ne[0] && other->ne[1] == 1 &&
-                                    other->ne[2] == 1 && other->ne[3] == 1;
-            const bool other_resid = other->ne[0] == mat->ne[0] && other->ne[1] == mat->ne[1] &&
-                                     other->ne[2] == mat->ne[2] && other->ne[3] == mat->ne[3];
-            if (!other_bias && !other_resid)
-                continue;
-            std::uint32_t flags = 0;
-            const ggml_tensor* out = add;
-            const ggml_tensor* bias = nullptr;
-            const ggml_tensor* resid = nullptr;
-            if (other_bias) {
-                flags = 1u;
-                bias = other;
-                const ggml_tensor* next = sole_consumer(add);
-                if (next && next->op == GGML_OP_ADD && next->src[0] && next->src[1] &&
-                    (next->src[0] == add || next->src[1] == add)) {
-                    const ggml_tensor* r = next->src[0] == add ? next->src[1] : next->src[0];
-                    if (r && r->type == GGML_TYPE_F32 && ggml_is_contiguous(r) &&
-                        r->ne[0] == add->ne[0] && r->ne[1] == add->ne[1] &&
-                        r->ne[2] == add->ne[2] && r->ne[3] == add->ne[3] && r->buffer &&
-                        (ggml_backend_buffer_is_host(r->buffer) ||
-                         r->buffer->buft == &kWeightsBuft) &&
-                        next->type == GGML_TYPE_F32 && ggml_is_contiguous(next) &&
-                        next->nb[0] == sizeof(float) && next->ne[0] == add->ne[0] &&
-                        next->ne[1] == add->ne[1] && next->ne[2] == add->ne[2] &&
-                        next->ne[3] == add->ne[3] && next->buffer && is_ours(next->buffer->buft)) {
-                        flags |= 2u;
-                        resid = r;
-                        out = next;
-                        gemm_epi_skip.insert(next);
-                    }
+                const ggml_tensor* mul = nullptr;
+                int uses = 0;
+                bool other = false;
+                for (const ggml_tensor* m : mm) {
+                    if (m == ln)
+                        continue;
+                    bool refs = m->view_src == ln;
+                    for (int s = 0; s < 4; ++s)
+                        if (m->src[s] == ln)
+                            refs = true;
+                    if (!refs)
+                        continue;
+                    ++uses;
+                    if (!mul && m->op == GGML_OP_MUL && m->src[0] == ln && m->src[1])
+                        mul = m;
+                    else
+                        other = true;
                 }
-            } else {
-                flags = 2u;
-                resid = other;
+                if (uses != 1 || other || !mul)
+                    continue;
+                const ggml_tensor* x = ln->src[0];
+                const ggml_tensor* w = mul->src[1];
+                if (!readable_row(w) || w->ne[0] != mul->ne[0] || w->ne[1] != 1 || w->ne[2] != 1 ||
+                    w->ne[3] != 1)
+                    continue;
+                if (ln->type != GGML_TYPE_F32 || ln->nb[0] != sizeof(float) || !ln->src[0] ||
+                    x->type != GGML_TYPE_F32 || !x->buffer || !ggml_backend_buffer_is_host(x->buffer) ||
+                    x->nb[0] != sizeof(float) || !ggml_is_contiguous(x) || mul->ne[0] != ln->ne[0] ||
+                    mul->ne[1] != ln->ne[1] || mul->ne[2] != ln->ne[2] || mul->ne[3] != ln->ne[3] ||
+                    !mul->buffer || !is_ours(mul->buffer->buft) || mul->type != GGML_TYPE_F32 ||
+                    mul->nb[0] != sizeof(float))
+                    continue;
+                if (mul->data == x->data || ln->data == x->data)
+                    continue; // fused shader reads x and writes the final output
+                const ggml_tensor* bias = nullptr;
+                const ggml_tensor* add = nullptr;
+                for (const ggml_tensor* m : mm) {
+                    if (m->op != GGML_OP_ADD || !m->src[0] || !m->src[1])
+                        continue;
+                    if (m->src[0] != mul && m->src[1] != mul)
+                        continue;
+                    const ggml_tensor* b = m->src[0] == mul ? m->src[1] : m->src[0];
+                    if (!readable_row(b) || b->ne[0] != m->ne[0] || b->ne[1] != 1 || b->ne[2] != 1 ||
+                        b->ne[3] != 1)
+                        continue;
+                    if (m->type != GGML_TYPE_F32 || !ggml_is_contiguous(m) ||
+                        m->nb[0] != sizeof(float) || m->ne[0] != mul->ne[0] || m->ne[1] != mul->ne[1] ||
+                        m->ne[2] != mul->ne[2] || m->ne[3] != mul->ne[3] || !m->buffer ||
+                        !is_ours(m->buffer->buft))
+                        continue;
+                    bool mul_sole = true;
+                    for (const ggml_tensor* o : mm) {
+                        if (o == mul || o == m)
+                            continue;
+                        bool refs = o->view_src == mul;
+                        for (int s = 0; s < 4; ++s)
+                            if (o->src[s] == mul)
+                                refs = true;
+                        if (refs) {
+                            mul_sole = false;
+                            break;
+                        }
+                    }
+                    if (!mul_sole)
+                        continue;
+                    add = m;
+                    bias = b;
+                    break;
+                }
+                ln_affine.emplace(ln, LnAffine{w, bias, add ? add : mul});
+                ln_affine_skip.insert(mul);
+                if (add)
+                    ln_affine_skip.insert(add);
             }
-            const ggml_tensor* n2 = sole_consumer(out);
-            if (n2 && n2->op == GGML_OP_UNARY && ggml_get_unary_op(n2) == GGML_UNARY_OP_GELU &&
-                n2->src[0] == out && n2->type == GGML_TYPE_F32 && ggml_is_contiguous(n2) &&
-                n2->nb[0] == sizeof(float) && n2->ne[0] == out->ne[0] && n2->ne[1] == out->ne[1] &&
-                n2->ne[2] == out->ne[2] && n2->ne[3] == out->ne[3] && n2->buffer &&
-                is_ours(n2->buffer->buft)) {
-                flags |= 4u;
-                out = n2;
-                gemm_epi_skip.insert(n2);
-            }
-            if (g.vision_oplog) {
-                char msg[512];
-                std::snprintf(msg, sizeof(msg),
-                              "[xllama] d3d12: epi %s k=%lld n=%lld nc=%lld flags=%u "
-                              "bias=%s resid=%s out=%s resid_alias_out=%d\n",
-                              ggml_type_name(wt), static_cast<long long>(mat->src[0]->ne[0]),
-                              static_cast<long long>(mat->src[0]->ne[1]),
-                              static_cast<long long>(mat->ne[1]), flags, bias ? bias->name : "-",
-                              resid ? resid->name : "-", out->name,
-                              resid && out && resid->data == out->data ? 1 : 0);
-                log_output(msg);
-            }
-            gemm_epi.emplace(mat, GemmEpi{out, bias, resid, flags});
-            gemm_epi_skip.insert(add);
         }
-        if (!gemm_epi.empty()) {
-            g.gemm_epi_seen += gemm_epi.size();
-            static bool epi_logged = false;
-            if (!epi_logged) {
-                epi_logged = true;
+
+        // Q8_0 fast GEMM epilogue: fuse bias ADD, optional residual ADD and
+        // optional GELU after it into the GEMM store. The GEMM writes the final
+        // tensor directly and the absorbed nodes are skipped.
+        if (g.gemm_epilogue && g.vision && g.t1_param >= 0 && g.t2_param >= 0) {
+            const auto sole_consumer = [&](const ggml_tensor* t) -> const ggml_tensor* {
+                const ggml_tensor* only = nullptr;
+                int uses = 0;
+                for (const ggml_tensor* m : mm) {
+                    if (m == t)
+                        continue;
+                    bool refs = m->view_src == t;
+                    for (int s = 0; s < 4; ++s)
+                        if (m->src[s] == t)
+                            refs = true;
+                    if (!refs)
+                        continue;
+                    only = m;
+                    if (++uses > 1)
+                        return nullptr;
+                }
+                return uses == 1 ? only : nullptr;
+            };
+            for (const ggml_tensor* mat : mm) {
+                if (mat->op != GGML_OP_MUL_MAT || !mat->src[0] || !mat->src[1])
+                    continue;
+                const ggml_type wt = mat->src[0]->type;
+                bool epi_ok = false;
+                if (wt == GGML_TYPE_Q8_0) {
+                    epi_ok = f32x_available(g, mat) && f32x_gemm(g, mat) &&
+                             f32x_gemm_cols(g, mat) == 64 &&
+                             ((g.gemm_v2 && g.gemm_q80_fast_ready) || g.gemm_tile4x8_q80_ready) &&
+                             !g.gemm_q8_v2 && !q8super_shape_ok(g, mat);
+                } else if (wt == GGML_TYPE_Q4_K || wt == GGML_TYPE_Q6_K) {
+                    const bool vec_ready =
+                        g.gemm_vec != 0 &&
+                        (wt == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready : g.gemm_vec_q6k_ready);
+                    epi_ok = vec_ready && g.gemm_pipe && f32x_available(g, mat) && f32x_gemm(g, mat) &&
+                             f32x_gemm_cols(g, mat) == 64 &&
+                             !(wt == GGML_TYPE_Q4_K && g.gemm_tile128 &&
+                               d3d12_gemm_q4k_tile128(mat->src[0]->ne[1], mat->ne[1]));
+                }
+                if (!epi_ok)
+                    continue;
+                const ggml_tensor* add = sole_consumer(mat);
+                if (!add || add->op != GGML_OP_ADD || !add->src[0] || !add->src[1] ||
+                    (add->src[0] != mat && add->src[1] != mat))
+                    continue;
+                if (norm_add_skip.count(add))
+                    continue; // already fused into RMSNorm; the norm reads both addends
+                const ggml_tensor* other = add->src[0] == mat ? add->src[1] : add->src[0];
+                if (!other || other->type != GGML_TYPE_F32 || !ggml_is_contiguous(other) ||
+                    !other->buffer ||
+                    !(ggml_backend_buffer_is_host(other->buffer) ||
+                      other->buffer->buft == &kWeightsBuft))
+                    continue;
+                if (add->type != GGML_TYPE_F32 || !ggml_is_contiguous(add) ||
+                    add->nb[0] != sizeof(float) || add->ne[0] != mat->ne[0] ||
+                    add->ne[1] != mat->ne[1] || add->ne[2] != mat->ne[2] || add->ne[3] != mat->ne[3] ||
+                    !add->buffer || !is_ours(add->buffer->buft))
+                    continue;
+                const bool other_bias = other->ne[0] == mat->ne[0] && other->ne[1] == 1 &&
+                                        other->ne[2] == 1 && other->ne[3] == 1;
+                const bool other_resid = other->ne[0] == mat->ne[0] && other->ne[1] == mat->ne[1] &&
+                                         other->ne[2] == mat->ne[2] && other->ne[3] == mat->ne[3];
+                if (!other_bias && !other_resid)
+                    continue;
+                std::uint32_t flags = 0;
+                const ggml_tensor* out = add;
+                const ggml_tensor* bias = nullptr;
+                const ggml_tensor* resid = nullptr;
+                if (other_bias) {
+                    flags = 1u;
+                    bias = other;
+                    const ggml_tensor* next = sole_consumer(add);
+                    if (next && next->op == GGML_OP_ADD && next->src[0] && next->src[1] &&
+                        (next->src[0] == add || next->src[1] == add)) {
+                        const ggml_tensor* r = next->src[0] == add ? next->src[1] : next->src[0];
+                        if (r && r->type == GGML_TYPE_F32 && ggml_is_contiguous(r) &&
+                            r->ne[0] == add->ne[0] && r->ne[1] == add->ne[1] &&
+                            r->ne[2] == add->ne[2] && r->ne[3] == add->ne[3] && r->buffer &&
+                            (ggml_backend_buffer_is_host(r->buffer) ||
+                             r->buffer->buft == &kWeightsBuft) &&
+                            next->type == GGML_TYPE_F32 && ggml_is_contiguous(next) &&
+                            next->nb[0] == sizeof(float) && next->ne[0] == add->ne[0] &&
+                            next->ne[1] == add->ne[1] && next->ne[2] == add->ne[2] &&
+                            next->ne[3] == add->ne[3] && next->buffer && is_ours(next->buffer->buft)) {
+                            flags |= 2u;
+                            resid = r;
+                            out = next;
+                            gemm_epi_skip.insert(next);
+                        }
+                    }
+                } else {
+                    flags = 2u;
+                    resid = other;
+                }
+                const ggml_tensor* n2 = sole_consumer(out);
+                if (n2 && n2->op == GGML_OP_UNARY && ggml_get_unary_op(n2) == GGML_UNARY_OP_GELU &&
+                    n2->src[0] == out && n2->type == GGML_TYPE_F32 && ggml_is_contiguous(n2) &&
+                    n2->nb[0] == sizeof(float) && n2->ne[0] == out->ne[0] && n2->ne[1] == out->ne[1] &&
+                    n2->ne[2] == out->ne[2] && n2->ne[3] == out->ne[3] && n2->buffer &&
+                    is_ours(n2->buffer->buft)) {
+                    flags |= 4u;
+                    out = n2;
+                    gemm_epi_skip.insert(n2);
+                }
+                if (g.vision_oplog) {
+                    char msg[512];
+                    std::snprintf(msg, sizeof(msg),
+                                  "[xllama] d3d12: epi %s k=%lld n=%lld nc=%lld flags=%u "
+                                  "bias=%s resid=%s out=%s resid_alias_out=%d\n",
+                                  ggml_type_name(wt), static_cast<long long>(mat->src[0]->ne[0]),
+                                  static_cast<long long>(mat->src[0]->ne[1]),
+                                  static_cast<long long>(mat->ne[1]), flags, bias ? bias->name : "-",
+                                  resid ? resid->name : "-", out->name,
+                                  resid && out && resid->data == out->data ? 1 : 0);
+                    log_output(msg);
+                }
+                gemm_epi.emplace(mat, GemmEpi{out, bias, resid, flags});
+                gemm_epi_skip.insert(add);
+            }
+            if (!gemm_epi.empty()) {
+                static bool epi_logged = false;
+                if (!epi_logged) {
+                    epi_logged = true;
+                    char msg[128];
+                    std::snprintf(msg, sizeof(msg), "[xllama] d3d12: gemm_epilogue fused=%zu\n",
+                                  gemm_epi.size());
+                    log_output(msg);
+                }
+            }
+        }
+        if (!ln_affine.empty()) {
+            static bool ln_logged = false;
+            if (!ln_logged) {
+                ln_logged = true;
                 char msg[128];
-                std::snprintf(msg, sizeof(msg), "[xllama] d3d12: gemm_epilogue fused=%zu\n",
-                              gemm_epi.size());
+                std::snprintf(msg, sizeof(msg), "[xllama] d3d12: ln_affine fused=%zu\n",
+                              ln_affine.size());
                 log_output(msg);
             }
         }
-    }
-    if (!ln_affine.empty()) {
-        g.ln_affine_seen += ln_affine.size();
-        static bool ln_logged = false;
-        if (!ln_logged) {
-            ln_logged = true;
-            char msg[128];
-            std::snprintf(msg, sizeof(msg), "[xllama] d3d12: ln_affine fused=%zu\n",
-                          ln_affine.size());
-            log_output(msg);
-        }
-    }
 
-    std::lock_guard<std::mutex> lock(g.mu);
+        plan.n_sc = plan.sc_fuse.size();
+        plan.n_scale = plan.norm_scale.size();
+        plan.n_epi = plan.gemm_epi.size();
+        plan.n_ln = plan.ln_affine.size();
+    }
+    const auto& sc_fuse = plan.sc_fuse;
+    const auto& sc_skip = plan.sc_skip;
+    const auto& gdn_fuse = plan.gdn_fuse;
+    const auto& gdn_skip = plan.gdn_skip;
+    const auto& norm_mul = plan.norm_mul;
+    const auto& norm_mul_skip = plan.norm_mul_skip;
+    const auto& norm_add = plan.norm_add;
+    const auto& norm_add_skip = plan.norm_add_skip;
+    const auto& norm_scale = plan.norm_scale;
+    const auto& norm_scale_skip = plan.norm_scale_skip;
+    const auto& ln_affine = plan.ln_affine;
+    const auto& ln_affine_skip = plan.ln_affine_skip;
+    const auto& gemm_epi = plan.gemm_epi;
+    const auto& gemm_epi_skip = plan.gemm_epi_skip;
+    g.shortconv_fused_seen += plan.n_sc;
+    g.norm_scale_seen += plan.n_scale;
+    g.gemm_epi_seen += plan.n_epi;
+    g.ln_affine_seen += plan.n_ln;
     const auto t0 = std::chrono::steady_clock::now();
     g.phase.plan_ms +=
         std::chrono::duration<double, std::milli>(t0 - plan_t0).count();
@@ -9179,6 +9255,7 @@ bool ggml_d3d12_refresh_knobs_for_request(D3d12RequestKnobs* out) {
     const auto r_grkv = d3d12_refresh_default_on_flag(std::string_view(c_grkv));
 
     std::lock_guard<std::mutex> lock(g.mu);
+    ++g.config_gen;
     const auto put = [](const char* file, const auto& resolved, auto& field) {
         if (resolved) {
             field = *resolved;
