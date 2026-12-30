@@ -64,9 +64,17 @@ groupshared float deltaS[32];
 groupshared float outS[32];
 groupshared float4 scal; // x=gamma, y=beta, z=q.k, w=1/sqrt(S)
 
+// Two workgroups per (head, seq) split the 128 stored rows (64 each) so the
+// dispatch has 32 groups for Hv=16 and fills all 12 CUs in three balanced
+// waves; rows are independent (only q/k/v/g are shared), so no cross-group
+// communication is needed. Host dispatch: Hv * 2 on x, B on y.
+#define GDN_DEC_SPLITS 2u
+#define GDN_DEC_ROWS (128u / GDN_DEC_SPLITS)
+
 [numthreads(256, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
-    const uint head = gid.x;
+    const uint head = gid.x / GDN_DEC_SPLITS;
+    const uint rpart = gid.x % GDN_DEC_SPLITS;
     const uint seq = gid.y;
     const uint kh = head % Hk;
     const uint wg = seq * Hv + head;
@@ -97,7 +105,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     }
     GroupMemoryBarrierWithGroupSync();
 
-    for (uint t0 = 0u; t0 < 128u; t0 += 32u) {
+    for (uint t0 = rpart * GDN_DEC_ROWS; t0 < (rpart + 1u) * GDN_DEC_ROWS; t0 += 32u) {
         // ---- Stage a 32-row state tile (128 floats per row) in LDS. ----
         for (uint it = 0u; it < 4u; ++it) {
             const uint v = tid + it * 256u;
