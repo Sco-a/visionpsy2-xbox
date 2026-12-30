@@ -8539,8 +8539,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const bool gdn_v3 = !gdn_t1 && gdn_mode == 0 && g.gdn_split &&
                                 g.gdn_prefill_v3_ready && g.pso_gdn_prefill_v3 &&
                                 2ull * gdn_hv * gdn_ns <= 64ull;
-            // Decode T==1 uses four row-split groups per head (see the shader).
-            o.sc_d = gdn_t1 ? gdn_hv * 4u
+            // Decode T==1 uses two row-split groups per head (see the shader).
+            o.sc_d = gdn_t1 ? gdn_hv * 2u
                             : gdn_hv * ((gdn_mode == 2 || gdn_v3) ? 2u : 1u); // Hv x split
             o.sc_s = static_cast<std::uint32_t>(v->ne[3]);           // B: dispatch y
             o.total = static_cast<std::uint32_t>(ggml_nelements(node));
@@ -9311,17 +9311,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (gr->op == GGML_OP_GET_ROWS && gr->src[1] && gr->src[1]->data)
                 rp.row_ids.emplace_back(static_cast<const std::int32_t*>(gr->src[1]->data),
                                         *static_cast<const std::int32_t*>(gr->src[1]->data));
-        }
-        {
-            static bool cap_logged = false;
-            if (!cap_logged) {
-                cap_logged = true;
-                char capbuf[160];
-                std::snprintf(capbuf, sizeof(capbuf),
-                              "[xllama] d3d12replay: capture ops=%zu restage=%zu\n",
-                              rp.ops.size(), rp.restage.size());
-                log_output(capbuf);
-            }
         }
         pending_plan = std::move(rp);
     }
