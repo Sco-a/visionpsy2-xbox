@@ -544,9 +544,12 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     add_sampler_stages(sampler.get(), params.sampling(), vocab);
 
     const auto t_gen0 = std::chrono::steady_clock::now();
+    FastSamplerState fast_sampler;
+    fast_sampler.init(params.sampling());
     DecodeLoopParams dlp;
     dlp.ctx = ctx.get();
     dlp.sampler = sampler.get();
+    dlp.fast_sampler = &fast_sampler;
     dlp.vocab = vocab;
     dlp.n_predict = params.n_predict;
     dlp.stop_sequences = &params.stop_sequences;

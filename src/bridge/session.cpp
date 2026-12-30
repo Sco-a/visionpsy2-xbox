@@ -222,6 +222,7 @@ class LlamaSession final : public Session {
     // 64-token window is deliberate — see sampling.h.
     LlamaSamplerPtr m_sampler;
     SamplingConfig m_sampler_cfg;
+    FastSamplerState m_fast_sampler;
     // #170a: the tokens whose KV is currently resident (prefilled + generated,
     // in position order). A full-prompt turn diffs its tokenization against
     // this and rewinds only the divergent tail (llama_memory_seq_rm) instead
@@ -832,6 +833,7 @@ class LlamaSession final : public Session {
             m_sampler.reset(llama_sampler_chain_init(sparams));
             add_sampler_stages(m_sampler.get(), sc, vocab);
             m_sampler_cfg = sc;
+            m_fast_sampler.init(sc);
         }
         llama_sampler* sampler_chain = m_sampler.get();
 
@@ -882,6 +884,7 @@ class LlamaSession final : public Session {
         dlp.preserved_tokens = preserved.empty() ? nullptr : &preserved;
         dlp.grammar = grammar.get();
         dlp.greedy = sc.is_greedy();
+        dlp.fast_sampler = &m_fast_sampler;
         if (dlp.greedy && dlp.grammar == nullptr)
             dlp.argmax_gpu = d3d12_gpu_argmax_proc();
         // reasoning_effort: resolve the template's delimiters to token ids the
@@ -976,6 +979,7 @@ class LlamaSession final : public Session {
     void invalidate_cache() {
         llama_synchronize(m_ctx.get());
         m_sampler.reset();
+        m_fast_sampler.active = false;
         m_kv_tokens.clear();
         drop_prefix_snapshot();
         llama_memory_clear(llama_get_memory(m_ctx.get()), true);

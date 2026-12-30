@@ -9,6 +9,7 @@
 #include "xllama/inference_params.h"
 #include "xllama/inference_progress.h" // prefill/decode progress + stall watchdog
 #include "xllama/platform.h"           // log_output
+#include "sampler_chain.h"             // FastSamplerState
 
 #include <atomic>
 #include <chrono>
@@ -125,6 +126,9 @@ struct DecodeLoopParams {
     // Greedy fast path: a backend GPU argmax (no grammar), or the sampler chain.
     bool greedy = false;
     int (*argmax_gpu)(const float*, int) = nullptr;
+    // Non-greedy fast path: one scan of the logits row instead of the full
+    // vocabulary token-data copy (sampler_chain.h). Null = the llama chain.
+    FastSamplerState* fast_sampler = nullptr;
     // Finite reasoning cap (reasoning_effort): the block's delimiter token ids
     // (-1 = none), the cap in reasoning tokens, and whether the prompt already
     // opened the block. The loop forces reasoning_close when the cap is spent;
@@ -382,13 +386,29 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
         const bool force_close =
             reasoning_cap && in_reasoning && reasoning_tokens >= p.reasoning_budget;
         const auto t_samp = std::chrono::steady_clock::now();
-        llama_token token = force_close
-                                ? p.reasoning_close
-                                : (p.grammar ? detail::sample_with_grammar(p)
-                                             : (p.greedy && p.argmax_gpu
-                                                    ? detail::sample_greedy_gpu(p)
-                                                    : llama_sampler_sample(p.sampler, p.ctx, -1)));
+        bool fast_used = false;
+        llama_token token;
+        if (force_close) {
+            token = p.reasoning_close;
+        } else if (p.grammar) {
+            token = detail::sample_with_grammar(p);
+        } else if (p.greedy && p.argmax_gpu) {
+            token = detail::sample_greedy_gpu(p);
+        } else if (p.fast_sampler && p.fast_sampler->active &&
+                   llama_get_logits_ith(p.ctx, -1) != nullptr) {
+            token = p.fast_sampler->sample(llama_get_logits_ith(p.ctx, -1),
+                                           llama_vocab_n_tokens(p.vocab));
+            fast_used = true;
+        } else {
+            token = llama_sampler_sample(p.sampler, p.ctx, -1);
+        }
         out.sample_ms += detail::since_ms(t_samp);
+        if (fast_used) {
+            p.fast_sampler->accept(token);
+            llama_sampler_accept(p.sampler, token); // the chain saw every token
+        } else if (p.fast_sampler && p.fast_sampler->active && !p.greedy) {
+            p.fast_sampler->accept(token);
+        }
         if (force_close)
             llama_sampler_accept(p.sampler, token); // the chain saw every token
         if (detail::stops_at_eog(p, token)) {

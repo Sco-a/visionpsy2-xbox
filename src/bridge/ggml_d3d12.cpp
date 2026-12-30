@@ -1464,10 +1464,6 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_Q4K_VEC4 1
             #include "ggml_d3d12_gemm_q4_k_f32x_vec4_dxil.h"
         #endif
-        #if __has_include("ggml_d3d12_gemm_q4_k_f32x_t4x8_dxil.h")
-            #define XLLAMA_D3D12_HAS_Q4K_T4X8 1
-            #include "ggml_d3d12_gemm_q4_k_f32x_t4x8_dxil.h"
-        #endif
         #if __has_include("ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h")
             #define XLLAMA_D3D12_HAS_Q6K_VEC2 1
             #include "ggml_d3d12_gemm_q6_k_f32x_vec2_dxil.h"
@@ -1590,8 +1586,6 @@ struct Gpu {
     bool gemm_vec_q6k_ready = false;
     bool gemm_vec_q80_ready = false;
     bool gemm_vec_q6k_a4_ready = false;
-    bool gemm_t4x8 = false; // d3d12-gemm-t4x8.txt: 4x8 register tile Q4_K GEMM
-    bool gemm_t4x8_q4k_ready = false;
     bool gemm_tile4x8 = false; // d3d12-gemm-tile4x8.txt: Q8_0 4x8 thread tile
     bool gemm_tile4x8_q80_ready = false;
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
@@ -1952,10 +1946,10 @@ ID3D12PipelineState* create_raw_pso(Gpu& g, const void* blob, std::size_t size) 
 // variant, 9/10 row-major vectorized-LDS variant (float2/float4), 11 Q8_0
 // 4x8 64x128 tile, 12 Q6_K vec2 reading 212-byte repacked blocks.
 ID3D12PipelineState** raw_f32x_cache(ggml_type type) {
-    static ID3D12PipelineState* q4k[14] = {};
-    static ID3D12PipelineState* q6k[14] = {};
-    static ID3D12PipelineState* q80[14] = {};
-    static ID3D12PipelineState* f16[14] = {};
+    static ID3D12PipelineState* q4k[13] = {};
+    static ID3D12PipelineState* q6k[13] = {};
+    static ID3D12PipelineState* q80[13] = {};
+    static ID3D12PipelineState* f16[13] = {};
     switch (type) {
     case GGML_TYPE_Q4_K:
         return q4k;
@@ -2037,14 +2031,6 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             break;
             #else
             return false; // no vectorized q4k blob: keep the default PSO
-            #endif
-        case 13:
-            #ifdef XLLAMA_D3D12_HAS_Q4K_T4X8
-            blob = kGgmlD3d12GemmQ4KF32xT4x8Dxil;
-            size = kGgmlD3d12GemmQ4KF32xT4x8DxilSize;
-            break;
-            #else
-            return false; // no 4x8 q4k blob: keep the vec2 PSO
             #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
@@ -2695,7 +2681,6 @@ bool init_gpu(Gpu& g) {
     g.gemm_vec = read_local_int_in("d3d12-gemm-vec.txt", 2, 0, 4);
     if (g.gemm_vec != 2 && g.gemm_vec != 4)
         g.gemm_vec = 0;
-    g.gemm_t4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-t4x8.txt"));
     g.gemm_tile4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile4x8.txt"));
     g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
@@ -3140,12 +3125,6 @@ bool init_gpu(Gpu& g) {
             if (!g.gemm_vec_q4k_ready || !g.gemm_vec_q6k_ready || !g.gemm_vec_q80_ready)
                 log_output(std::string("[xllama] d3d12: GEMM vec") + std::to_string(g.gemm_vec) +
                            " blob/PSO unavailable; using default GEMM for missing types\n");
-        }
-        if (g.gemm_t4x8) {
-            ID3D12PipelineState* p = nullptr;
-            g.gemm_t4x8_q4k_ready = raw_f32x_pso(g, GGML_TYPE_Q4_K, 13, &p);
-            if (!g.gemm_t4x8_q4k_ready)
-                log_output("[xllama] d3d12: GEMM q4k t4x8 blob/PSO unavailable\n");
         }
         if (g.gemm_vec == 2 && g.repack_q6k) {
             ID3D12PipelineState* p = nullptr;
@@ -5311,8 +5290,96 @@ bool harvest_batch(Gpu& g, const SubmittedBatch& tok, double wait_ms) {
 // direct probes). With async_submit the batch is only recorded, executed and
 // signalled: the caller owns the fence wait and the harvest through the
 // token, and must have acquired the slot (idle) beforehand.
+// Which ops need a UAV barrier before them: dispatched ops may overlap unless
+// an address-range hazard (RAW/WAR/WAW, including allocator reuse) forces a
+// fence. Special ops keep the conservative two-sided fence; simple elementwise
+// and F32X ops use the precise range test.
+std::vector<std::uint8_t> compute_barrier_mask(const std::vector<Op>& ops) {
+    struct MemRange {
+        std::uintptr_t begin = 0;
+        std::uintptr_t end = 0;
+        bool valid = false;
+    };
+    const auto range_of = [](const ggml_tensor* t) {
+        MemRange r;
+        if (!t)
+            return r;
+        const ggml_tensor* b = base_of(t);
+        if (!b->data)
+            return r;
+        r.begin = reinterpret_cast<std::uintptr_t>(b->data);
+        r.end = r.begin + ggml_nbytes(b);
+        r.valid = r.end > r.begin;
+        return r;
+    };
+    const auto overlaps = [](const MemRange& a, const MemRange& b) {
+        return a.valid && b.valid && a.begin < b.end && b.begin < a.end;
+    };
+    const auto overlaps_any = [&](const MemRange& r, const std::vector<MemRange>& ranges) {
+        for (const MemRange& p : ranges)
+            if (overlaps(r, p))
+                return true;
+        return false;
+    };
+    std::vector<std::uint8_t> mask(ops.size(), 0);
+    std::vector<MemRange> produced_ranges;
+    std::vector<MemRange> read_ranges;
+    produced_ranges.reserve(ops.size());
+    read_ranges.reserve(ops.size() * GGML_MAX_SRC);
+    bool prev = false, prev_force = false;
+    for (std::size_t oi = 0; oi < ops.size(); ++oi) {
+        const Op& op = ops[oi];
+        const ggml_tensor* node = op.node;
+        const bool simple_elem = op.elem == 1 || op.elem == 2 || op.elem == 3 || op.elem == 4 ||
+                                 op.elem == 7 || op.elem == 25;
+        const bool generic =
+            (op.elem == 0 && !op.attn_f32) ||
+            (simple_elem && !op.norm_w && !op.norm_add && !op.bcast_tok && !op.bcast_b_staged &&
+             !op.rms_strided && op.add_b_va == 0 && op.add_sum_va == 0);
+        MemRange out = range_of(op.hazard_write ? op.hazard_write : node);
+        MemRange input_ranges[GGML_MAX_SRC + 2];
+        std::size_t input_count = 0;
+        bool unknown = !out.valid;
+        bool hazard = op.uav_before;
+        const auto add_input = [&](const ggml_tensor* src) {
+            if (!src)
+                return;
+            MemRange r = range_of(src);
+            input_ranges[input_count++] = r;
+            unknown = unknown || !r.valid;
+            if (generic && overlaps_any(r, produced_ranges))
+                hazard = true; // RAW
+        };
+        for (int si = 0; si < GGML_MAX_SRC; ++si)
+            add_input(node->src[si]);
+        add_input(op.hazard_read0);
+        add_input(op.hazard_read1);
+        if (generic) {
+            if (unknown || overlaps_any(out, read_ranges) || overlaps_any(out, produced_ranges))
+                hazard = true; // unknown, WAR or WAW, including allocator reuse
+        }
+        const bool current_force = !generic;
+        if (prev && (current_force || prev_force || hazard)) {
+            mask[oi] = 1;
+            produced_ranges.clear();
+            read_ranges.clear();
+        }
+        prev = true;
+        prev_force = current_force || unknown;
+        if (out.valid)
+            produced_ranges.push_back(out);
+        for (std::size_t i = 0; i < input_count; ++i)
+            if (input_ranges[i].valid)
+                read_ranges.push_back(input_ranges[i]);
+    }
+    return mask;
+}
+
 bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async_submit = false,
-                SubmittedBatch* token_out = nullptr, bool boundary_barrier = false) {
+                SubmittedBatch* token_out = nullptr, bool boundary_barrier = false,
+                const std::vector<std::uint8_t>* barrier_in = nullptr,
+                std::vector<std::uint8_t>* barrier_out = nullptr) {
+    (void)barrier_out;
     const auto vision_batch = [&]() {
         std::string s = "ops=" + std::to_string(ops.size());
         for (const Op& o : ops) {
@@ -5421,95 +5488,28 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             ++barrier_count;
             cl->EndQuery(slot_res.dts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ++stamp);
         };
-        // Dispatches in one command list may overlap unless a UAV barrier
-        // orders a real memory hazard. Track address ranges, not just tensor
-        // identity: gallocr can reuse an earlier input's allocation for a
-        // later output. Special ops keep the conservative two-sided fence;
-        // simple elementwise and F32X ops use the precise RAW/WAR/WAW test.
-        struct MemRange {
-            std::uintptr_t begin = 0;
-            std::uintptr_t end = 0;
-            bool valid = false;
-        };
-        std::vector<MemRange> produced_ranges;
-        std::vector<MemRange> read_ranges;
-        produced_ranges.reserve(ops.size());
-        read_ranges.reserve(ops.size() * GGML_MAX_SRC);
+        // Hazard plan: one UAV barrier per op that needs it. Computed once per
+        // op list here or supplied by the replay-plan cache.
+        const std::vector<std::uint8_t>* mask = nullptr;
+        std::vector<std::uint8_t> local_mask;
+        if (barrier_in && barrier_in->size() == ops.size()) {
+            mask = barrier_in;
+        } else if (!dt) {
+            local_mask = compute_barrier_mask(ops);
+            mask = &local_mask;
+        }
         std::size_t hazard_count = 0;
-        const auto range_of = [](const ggml_tensor* t) {
-            MemRange r;
-            if (!t)
-                return r;
-            const ggml_tensor* b = base_of(t);
-            if (!b->data)
-                return r;
-            r.begin = reinterpret_cast<std::uintptr_t>(b->data);
-            r.end = r.begin + ggml_nbytes(b);
-            r.valid = r.end > r.begin;
-            return r;
-        };
-        const auto overlaps = [](const MemRange& a, const MemRange& b) {
-            return a.valid && b.valid && a.begin < b.end && b.begin < a.end;
-        };
-        const auto overlaps_any = [&](const MemRange& r, const std::vector<MemRange>& ranges) {
-            for (const MemRange& p : ranges)
-                if (overlaps(r, p))
-                    return true;
-            return false;
-        };
-        bool prev = false, prev_force = false;
-        for (const Op& op : ops) {
+        for (std::size_t oi = 0; oi < ops.size(); ++oi) {
+            const Op& op = ops[oi];
             const ggml_tensor* node = op.node;
             const ggml_tensor* w = node->src[0];
             const bool is_rope = node->op == GGML_OP_ROPE;
             const bool is_add = node->op == GGML_OP_ADD;
-            const bool simple_elem = op.elem == 1 || op.elem == 2 || op.elem == 3 || op.elem == 4 ||
-                                     op.elem == 7 || op.elem == 25;
-            const bool generic =
-                (op.elem == 0 && !op.attn_f32) ||
-                (simple_elem && !op.norm_w && !op.norm_add && !op.bcast_tok && !op.bcast_b_staged &&
-                 !op.rms_strided && op.add_b_va == 0 && op.add_sum_va == 0);
-            MemRange out = range_of(op.hazard_write ? op.hazard_write : node);
-            MemRange input_ranges[GGML_MAX_SRC + 2];
-            std::size_t input_count = 0;
-            bool unknown = !out.valid;
-            bool hazard = op.uav_before;
-            const auto add_input = [&](const ggml_tensor* src) {
-                if (!src)
-                    return;
-                MemRange r = range_of(src);
-                input_ranges[input_count++] = r;
-                unknown = unknown || !r.valid;
-                if (generic && overlaps_any(r, produced_ranges))
-                    hazard = true; // RAW
-            };
-            for (int s = 0; s < GGML_MAX_SRC; ++s)
-                add_input(node->src[s]);
-            add_input(op.hazard_read0);
-            add_input(op.hazard_read1);
-            if (generic) {
-                if (unknown || overlaps_any(out, read_ranges) || overlaps_any(out, produced_ranges))
-                    hazard = true; // unknown, WAR or WAW, including allocator reuse
-            }
-            const bool current_force = !generic;
-            if (prev && !dt && (current_force || prev_force || hazard)) {
+            if (mask && (*mask)[oi] != 0) {
                 cl->ResourceBarrier(1, &uav);
                 ++barrier_count;
-                // Everything before this barrier is ordered before the
-                // current op and every later op; older ranges need not be
-                // reconsidered for subsequent hazard tests.
-                produced_ranges.clear();
-                read_ranges.clear();
-            }
-            if (hazard)
                 ++hazard_count;
-            prev = true;
-            prev_force = current_force || unknown;
-            if (out.valid)
-                produced_ranges.push_back(out);
-            for (std::size_t i = 0; i < input_count; ++i)
-                if (input_ranges[i].valid)
-                    read_ranges.push_back(input_ranges[i]);
+            }
             if (op.elem) {
                 std::uint32_t c[11] = {};
                 static ID3D12PipelineState* fa_split_raw[3] = {};
@@ -6555,11 +6555,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 if (fx_pipe) {
                     ID3D12PipelineState* pso = nullptr;
                     bool selected = false;
-                    if (g.gemm_t4x8 && sw_w->type == GGML_TYPE_Q4_K && g.gemm_t4x8_q4k_ready &&
-                        raw_f32x_pso(g, GGML_TYPE_Q4_K, 13, &pso)) {
-                        cl->SetPipelineState(pso);
-                        selected = true;
-                    }
                     if (!selected && g.gemm_vec == 2 && g.repack_q6k && sw_w->type == GGML_TYPE_Q6_K &&
                         g.gemm_vec_q6k_a4_ready && raw_f32x_pso(g, GGML_TYPE_Q6_K, 12, &pso)) {
                         cl->SetPipelineState(pso);
@@ -6873,6 +6868,8 @@ struct ReplayPlan {
     std::uint64_t cols = 0;
     std::vector<Op> ops;
     std::vector<std::function<void()>> restage;
+    // UAV barrier positions (one byte per op), computed when the plan is built.
+    std::vector<std::uint8_t> barriers;
     // GDN state row ids are baked into the fused plan; check them before replay.
     std::vector<std::pair<const std::int32_t*, std::int32_t>> row_ids;
 };
@@ -6929,7 +6926,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             fn();
         g.last_gpu_ms = 0.0;
         g.last_error.clear();
-        if (submit_ops(g, replay_plan.ops, 0)) {
+        if (submit_ops(g, replay_plan.ops, 0, false, nullptr, false, &replay_plan.barriers)) {
             static bool replay_logged = false;
             if (!replay_logged) {
                 replay_logged = true;
@@ -9339,6 +9336,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 rp.cols += static_cast<std::uint64_t>(c);
         }
         rp.restage = restage;
+        rp.barriers = compute_barrier_mask(rp.ops);
         for (const ggml_tensor* n : mm) {
             if (n->op != GGML_OP_GATED_DELTA_NET || !n->src[5])
                 continue;
