@@ -2601,10 +2601,17 @@ bool init_gpu(Gpu& g) {
             #endif
             #ifdef XLLAMA_D3D12_HAS_FA_TOWER64
     {
-        // Opt-in: tower64 (QT=32, KVSTEP=64 with K/V packed F16 in LDS) wins
-        // over tower48/tower32 when the knob contains exact "1".
+        // tower64/v3 stay opt-in. tower_v2 (QT=48 float4-LDS, dk=64) measured
+        // faster than tower48 on the One S tower, so it is default-on with
+        // exact "0" as the opt-out.
         g.fa_tower64 = d3d12_flag_enabled(read_local_text("d3d12-fa-tower64.txt"));
-        g.fa_tower_v2 = d3d12_flag_enabled(read_local_text("d3d12-fa-tower-v2.txt"));
+        {
+            const std::string t2_knob = read_local_text("d3d12-fa-tower-v2.txt");
+            const auto t2_first = t2_knob.find_first_not_of(" \t\r\n");
+            g.fa_tower_v2 =
+                !(t2_first != std::string::npos && t2_knob[t2_first] == '0' &&
+                  t2_knob.find_first_not_of(" \t\r\n", t2_first + 1) == std::string::npos);
+        }
         g.fa_tower_v3 = d3d12_flag_enabled(read_local_text("d3d12-fa-tower-v3.txt"));
     }
             #endif
