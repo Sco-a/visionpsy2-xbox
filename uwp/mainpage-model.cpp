@@ -320,9 +320,9 @@ fire_and_forget MainPageController::EnsureModelNamedAsync(std::wstring model_nam
                             try {
                                 auto files = co_await candidate.GetFilesAsync();
                                 for (auto const& f : files) {
-                                    auto name = f.Name();
+                                    const std::wstring name = f.Name().c_str();
                                     if (name.size() > 5 &&
-                                        name.substr(name.size() - 5) == L".gguf") {
+                                        name.compare(name.size() - 5, 5, L".gguf") == 0) {
                                         found_model_file = true;
                                         break;
                                     }
