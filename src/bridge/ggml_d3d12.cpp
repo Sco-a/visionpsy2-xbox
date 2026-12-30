@@ -6204,7 +6204,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         cl->SetPipelineState(gdec_reduce_raw);
                         cl->Dispatch(op.sc_t, 1, 1);
                         cl->ResourceBarrier(1, &uav);
-                        after_dispatch();
         #else
                         missing_pso = true;
                         return;
