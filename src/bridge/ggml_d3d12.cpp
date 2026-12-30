@@ -8379,7 +8379,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 const auto* b1 = b0 + ggml_nbytes(b);
                 const auto* y0 = static_cast<const std::uint8_t*>(node->data);
                 const auto* y1 = y0 + ggml_nbytes(node);
-                b_in_place = y1 <= b0 || b1 <= y0;
+                // Disjoint reads-before-write; an exact same-shape alias is
+                // also safe because every thread reads its own b element
+                // before overwriting it (decode T == 1 makes the broadcast
+                // operand the same shape as the output).
+                const bool b_exact =
+                    b0 == y0 && b1 == y1 && ggml_are_same_shape(b, node);
+                b_in_place = y1 <= b0 || b1 <= y0 || b_exact;
             }
             if (is_bcast && b_from_gpu && !b_in_place && !flush_r("bcast-b-gpu"))
                 return fail();
