@@ -1,12 +1,11 @@
 // Decode-specialized FLASH_ATTN for dk=256 (GQA, N == 1, F16 K/V + F32 Q).
 // Same b0 constants, root SRV binds and Y layout as ggml_d3d12_flash_attn_f16
 // _d256.hlsl; Dispatch(n_head, 1, 1) with 512 threads: one workgroup per Q
-// head (kv_head = head*n_head_kv/n_head). Only the single decode row exists,
-// so 64-wide KV steps fill 16 warps per workgroup for latency hiding while
-// each thread owns one output dimension (two threads split the 64-slot PV
-// range, combined at the end in LDS). Q stays in LDS (1 KiB), the V step is
-// staged packed F16 in 32 KiB of LDS, and the QK dot splits over 8 dim slices
-// per KV slot with an 8-way LDS reduction.
+// head (kv_head = head*n_head_kv/n_head). 512 threads fill 16 warps per
+// workgroup for latency hiding: each 32-slot KV step splits the 256 dims into
+// 16 slices of 16 dims (qkPart[slot][slice], 16-way LDS reduce), V is staged
+// packed F16 in 16 KiB of LDS, and the PV phase uses two threads per output
+// dimension (16 slots each, combined in LDS at the end).
 //
 // b0: c[0]=n_kv c[1]=N c[2]=n_head c[3]=n_head_kv c[4]=dk=256 c[5]=scale bits
 //     c[6]=q_nb1 c[7]=q_nb2 c[8]=k_nb1 c[9]=k_nb2 c[10]=v_nb1 c[11]=v_nb2
@@ -39,10 +38,11 @@ ByteAddressBuffer Mask : register(t4);
 RWStructuredBuffer<float> Y : register(u0);
 
 #define DIM 256u
-#define KVS 64u
+#define KVS 32u
+#define SUBS 16u
 
 groupshared float qL[DIM];
-groupshared float qkPart[KVS][8];
+groupshared float qkPart[KVS][SUBS];
 groupshared float pL[KVS];
 groupshared uint vTile[KVS][DIM / 2u];
 groupshared float accL[DIM];
@@ -69,9 +69,9 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint head = gid.x;
     const uint kv_head = n_head_kv > 0u ? (head * n_head_kv) / n_head : 0u;
     const float scale = asfloat(scale_bits);
-    const uint slot = tid >> 3; // KV position inside the 64-wide step
-    const uint sub = tid & 7u;  // dim slice: 32 dims per thread
-    const uint d0 = sub * 32u;
+    const uint slot = tid >> 4; // KV position inside the 32-wide step
+    const uint sub = tid & 15u; // dim slice: 16 dims per thread
+    const uint d0 = sub * 16u;
     const uint k_off_base = kv_head * k_nb2 + d0 * 2u;
     const uint v_off_base = kv_head * v_nb2 + d0 * 2u;
 
@@ -93,38 +93,42 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         const bool valid_kv = kv < n_kv;
         const uint safe_kv = min(kv, n_kv - 1u);
 
-        // K slice (32 dims = 4 x uint4 of f16) and dot partial.
+        // K slice (16 dims = 2 x uint4 of f16) and dot partial.
         const uint k_off = k_off_base + safe_kv * k_nb1;
-        float dot = 0.0f;
-        [unroll]
-        for (uint u = 0u; u < 4u; ++u) {
-            const uint4 kv4 = K.Load4(k_off + u * 16u);
-            const uint db = d0 + u * 8u;
-            dot += qL[db + 0u] * f16lo(kv4.x) + qL[db + 1u] * f16hi(kv4.x) +
-                   qL[db + 2u] * f16lo(kv4.y) + qL[db + 3u] * f16hi(kv4.y) +
-                   qL[db + 4u] * f16lo(kv4.z) + qL[db + 5u] * f16hi(kv4.z) +
-                   qL[db + 6u] * f16lo(kv4.w) + qL[db + 7u] * f16hi(kv4.w);
-        }
+        const uint4 k0 = K.Load4(k_off);
+        const uint4 k1 = K.Load4(k_off + 16u);
+        const float dot =
+            qL[d0 + 0u] * f16lo(k0.x) + qL[d0 + 1u] * f16hi(k0.x) +
+            qL[d0 + 2u] * f16lo(k0.y) + qL[d0 + 3u] * f16hi(k0.y) +
+            qL[d0 + 4u] * f16lo(k0.z) + qL[d0 + 5u] * f16hi(k0.z) +
+            qL[d0 + 6u] * f16lo(k0.w) + qL[d0 + 7u] * f16hi(k0.w) +
+            qL[d0 + 8u] * f16lo(k1.x) + qL[d0 + 9u] * f16hi(k1.x) +
+            qL[d0 + 10u] * f16lo(k1.y) + qL[d0 + 11u] * f16hi(k1.y) +
+            qL[d0 + 12u] * f16lo(k1.z) + qL[d0 + 13u] * f16hi(k1.z) +
+            qL[d0 + 14u] * f16lo(k1.w) + qL[d0 + 15u] * f16hi(k1.w);
         qkPart[slot][sub] = dot;
 
-        // V slice (32 dims) staged packed in LDS for the PV phase.
+        // V slice (16 dims = 8 packed uint words) staged in LDS.
         const uint v_off = v_off_base + safe_kv * v_nb1;
-        [unroll]
-        for (uint u2 = 0u; u2 < 4u; ++u2) {
-            const uint4 vv = V.Load4(v_off + u2 * 16u);
-            const uint wb = sub * 16u + u2 * 4u;
-            vTile[slot][wb + 0u] = vv.x;
-            vTile[slot][wb + 1u] = vv.y;
-            vTile[slot][wb + 2u] = vv.z;
-            vTile[slot][wb + 3u] = vv.w;
-        }
+        const uint4 v0 = V.Load4(v_off);
+        const uint4 v1 = V.Load4(v_off + 16u);
+        const uint wb = sub * 8u;
+        vTile[slot][wb + 0u] = v0.x;
+        vTile[slot][wb + 1u] = v0.y;
+        vTile[slot][wb + 2u] = v0.z;
+        vTile[slot][wb + 3u] = v0.w;
+        vTile[slot][wb + 4u] = v1.x;
+        vTile[slot][wb + 5u] = v1.y;
+        vTile[slot][wb + 6u] = v1.z;
+        vTile[slot][wb + 7u] = v1.w;
         GroupMemoryBarrierWithGroupSync();
 
-        // Per-slot score (8-way reduce) into pL, then the online softmax.
+        // Per-slot score (16-way reduce) into pL, then the online softmax.
         if (tid < KVS) {
-            const float ssum = qkPart[tid][0] + qkPart[tid][1] + qkPart[tid][2] +
-                               qkPart[tid][3] + qkPart[tid][4] + qkPart[tid][5] +
-                               qkPart[tid][6] + qkPart[tid][7];
+            float ssum = 0.0f;
+            [unroll]
+            for (uint j = 0u; j < SUBS; ++j)
+                ssum += qkPart[tid][j];
             const uint kvi = kv0 + tid;
             const bool okv = kvi < n_kv;
             float bias = -1.0e30f;
@@ -157,8 +161,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
         GroupMemoryBarrierWithGroupSync();
 
-        // PV: threads 0..255 own dim |tid| over slots 0..31, threads
-        // 256..511 own dim |tid-256| over slots 32..63.
+        // PV: threads 0..255 own dim |tid| over slots 0..15, threads
+        // 256..511 own dim |tid-256| over slots 16..31.
         const uint dim = tid & (DIM - 1u);
         const uint sbeg = (tid >= DIM) ? (KVS / 2u) : 0u;
         const uint word = dim >> 1;

@@ -1436,7 +1436,21 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #include "ggml_d3d12_mmv_q6_k_f32x_t128_dxil.h"
             #include "ggml_d3d12_mmv_q6_k_f32x_t64_dxil.h"
         #endif
-  // Optional GEMM variants. Each blob is independent: a missing header
+  // Optional optimized decode MMVs (/O2 /Gfp): selected only behind the
+        // d3d12-mmv-o2.txt knob, with the /Od pair as the fallback.
+        #if __has_include("ggml_d3d12_mmv_q4_k_f32x_t64_o2_dxil.h") && \
+            __has_include("ggml_d3d12_mmv_q4_k_f32x_t128_o2_dxil.h")
+            #define XLLAMA_D3D12_HAS_MMV_Q4K_O2 1
+            #include "ggml_d3d12_mmv_q4_k_f32x_t64_o2_dxil.h"
+            #include "ggml_d3d12_mmv_q4_k_f32x_t128_o2_dxil.h"
+        #endif
+        #if __has_include("ggml_d3d12_mmv_q6_k_f32x_t64_o2_dxil.h") && \
+            __has_include("ggml_d3d12_mmv_q6_k_f32x_t128_o2_dxil.h")
+            #define XLLAMA_D3D12_HAS_MMV_Q6K_O2 1
+            #include "ggml_d3d12_mmv_q6_k_f32x_t64_o2_dxil.h"
+            #include "ggml_d3d12_mmv_q6_k_f32x_t128_o2_dxil.h"
+        #endif
+        // Optional GEMM variants. Each blob is independent: a missing header
         // leaves the corresponding shipping PSO untouched.
         #if __has_include("ggml_d3d12_gemm_q4_k_f32x_pipe_dxil.h")
             #define XLLAMA_D3D12_HAS_Q4K_PIPE 1
@@ -1651,6 +1665,7 @@ struct Gpu {
     // Q4_K F32X default is device-dependent: the One S (SM 5.1, no dot4
     // intrinsic) is faster on F32X; Series S/X stay on q8_K.
     bool q4k_f32x = false;
+    bool mmv_o2 = false; // d3d12-mmv-o2.txt: /O2 decode MMV blobs (opt-in)
     bool repack_q6k = false; // d3d12-repack-q6k.txt: 210B -> 212B aligned blocks
     unsigned shader_model = 0;
     bool f32x_mmv_ready[2] = {false, false};
@@ -2017,6 +2032,22 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             #else
             return false; // no vectorized q4k blob: keep the default PSO
             #endif
+        case 13:
+            #ifdef XLLAMA_D3D12_HAS_MMV_Q4K_O2
+            blob = kGgmlD3d12MmvQ4KF32xT64O2Dxil;
+            size = kGgmlD3d12MmvQ4KF32xT64O2DxilSize;
+            break;
+            #else
+            return false;
+            #endif
+        case 14:
+            #ifdef XLLAMA_D3D12_HAS_MMV_Q4K_O2
+            blob = kGgmlD3d12MmvQ4KF32xT128O2Dxil;
+            size = kGgmlD3d12MmvQ4KF32xT128O2DxilSize;
+            break;
+            #else
+            return false;
+            #endif
         default:
             blob = kGgmlD3d12GemmQ4KF32xDxil;
             size = kGgmlD3d12GemmQ4KF32xDxilSize;
@@ -2084,6 +2115,22 @@ bool raw_f32x_pso(Gpu& g, ggml_type type, int idx, ID3D12PipelineState** out) {
             break;
                 #else
             return false; // no aligned q6k blob: keep the vec2 PSO
+                #endif
+        case 13:
+                #ifdef XLLAMA_D3D12_HAS_MMV_Q6K_O2
+            blob = kGgmlD3d12MmvQ6KF32xT64O2Dxil;
+            size = kGgmlD3d12MmvQ6KF32xT64O2DxilSize;
+            break;
+                #else
+            return false;
+                #endif
+        case 14:
+                #ifdef XLLAMA_D3D12_HAS_MMV_Q6K_O2
+            blob = kGgmlD3d12MmvQ6KF32xT128O2Dxil;
+            size = kGgmlD3d12MmvQ6KF32xT128O2DxilSize;
+            break;
+                #else
+            return false;
                 #endif
         default:
             blob = kGgmlD3d12GemmQ6KF32xDxil;
@@ -2859,6 +2906,7 @@ bool init_gpu(Gpu& g) {
     const std::string q4k_f32x_knob = read_local_text("d3d12-q4k-f32x.txt");
     g.q4k_f32x = !q4k_f32x_knob.empty() ? d3d12_flag_enabled(q4k_f32x_knob)
                                         : d3d12_default_q4k_f32x(g.f32x, g.shader_model);
+    g.mmv_o2 = d3d12_flag_enabled(read_local_text("d3d12-mmv-o2.txt"));
     g.repack_q6k = !knob_opt_out("d3d12-repack-q6k.txt");
         #ifdef XLLAMA_D3D12_HAS_F32X
     if (g.f32x) {
@@ -6513,7 +6561,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                         : fx_cols == 32 ? 5
                                         : fx_cols == 64 ? 4
                                                         : wide;
-                        ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso);
+                        if (fx_cols == 0 && g.mmv_o2)
+                            ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, 13 + wide, &pso);
+                        if (!ok)
+                            ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, idx, &pso);
                     }
                     if (!ok) {
                         missing_pso = true;
@@ -6527,7 +6578,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                     : fx_cols == 64 ? 4
                                                     : wide;
                     ID3D12PipelineState* pso = nullptr;
-                    if (!raw_f32x_pso(g, GGML_TYPE_Q6_K, idx, &pso)) {
+                    bool pso_ok = fx_cols == 0 && g.mmv_o2 &&
+                                  raw_f32x_pso(g, GGML_TYPE_Q6_K, 13 + wide, &pso);
+                    if (!pso_ok)
+                        pso_ok = raw_f32x_pso(g, GGML_TYPE_Q6_K, idx, &pso);
+                    if (!pso_ok) {
                         missing_pso = true;
                         return;
                     }
