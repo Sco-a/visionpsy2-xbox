@@ -534,6 +534,7 @@ struct D3d12PhaseStats {
     std::uint64_t ts_valid = 0;      // submissions with an increasing timestamp pair
     std::uint64_t ts_missing = 0;    // unsupported, unmapped or non-increasing pair
     double wall_ms = 0.0;            // whole graph_compute calls
+    double plan_ms = 0.0;            // graph prescan/planning before record
     double quant_ms = 0.0;           // CPU q8 activation quantization
     double record_ms = 0.0;          // command-list reset/record/close
     double submit_ms = 0.0;          // ExecuteCommandLists only

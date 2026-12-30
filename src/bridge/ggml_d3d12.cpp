@@ -829,13 +829,14 @@ std::string format_d3d12_phase(const char* phase, const D3d12PhaseStats& s) {
     std::snprintf(
         buf, sizeof(buf),
         "[xllama] d3d12-phase phase=%s calls=%llu submissions=%llu dispatches=%llu "
-        "wall_ms=%.3f quant_ms=%.3f record_ms=%.3f "
+        "wall_ms=%.3f plan_ms=%.3f quant_ms=%.3f record_ms=%.3f "
         "columns=%llu quant_calls=%llu quant_cols=%llu quant_bytes=%llu staged_bytes=%llu "
         "max_ops=%llu max_cols=%llu submit_ms=%.3f fence_ms=%.3f "
         "exec_wait_ms=%.3f gpu_ms=%s ts_valid=%llu ts_missing=%llu\n",
         phase ? phase : "-", static_cast<unsigned long long>(s.calls),
         static_cast<unsigned long long>(s.submissions),
-        static_cast<unsigned long long>(s.dispatches), s.wall_ms, s.quant_ms, s.record_ms,
+        static_cast<unsigned long long>(s.dispatches), s.wall_ms, s.plan_ms, s.quant_ms,
+        s.record_ms,
         static_cast<unsigned long long>(s.columns), static_cast<unsigned long long>(s.quant_calls),
         static_cast<unsigned long long>(s.quant_columns),
         static_cast<unsigned long long>(s.quant_bytes),
@@ -6784,6 +6785,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
 
 ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     Gpu& g = gpu();
+    const auto plan_t0 = std::chrono::steady_clock::now();
     std::vector<const ggml_tensor*> mm;
     for (int i = 0; i < ggml_graph_n_nodes(cgraph); ++i) {
         const ggml_tensor* node = ggml_graph_node(cgraph, i);
@@ -7587,6 +7589,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
 
     std::lock_guard<std::mutex> lock(g.mu);
     const auto t0 = std::chrono::steady_clock::now();
+    g.phase.plan_ms +=
+        std::chrono::duration<double, std::milli>(t0 - plan_t0).count();
     g.last_gpu_ms = 0.0;
     g.last_error.clear();
     // Activations are quantized on the CPU before the GPU reads them, so a
