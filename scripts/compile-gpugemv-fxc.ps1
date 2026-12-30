@@ -349,6 +349,9 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v2_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV2F32Dxil" `
     -Dump "gdn_prefill_v2"
+Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_decode_f32.hlsl") `
+    -Out (Join-Path $Generated "ggml_d3d12_gdn_decode_f32_dxil.h") `
+    -Source "shaders/ggml_d3d12_gdn_decode_f32.hlsl" -Symbol "kGgmlD3d12GdnDecodeF32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v3_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v3_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV3F32Dxil"

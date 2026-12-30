@@ -132,6 +132,9 @@ compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_f32.hlsl" \
 compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v2_f32_dxil.h" \
 	"shaders/ggml_d3d12_gdn_prefill_v2_f32.hlsl" "kGgmlD3d12GdnPrefillV2F32Dxil"
+compile_one "$ROOT/shaders/ggml_d3d12_gdn_decode_f32.hlsl" \
+	"$ROOT/shaders/generated/ggml_d3d12_gdn_decode_f32_dxil.h" \
+	"shaders/ggml_d3d12_gdn_decode_f32.hlsl" "kGgmlD3d12GdnDecodeF32Dxil"
 compile_one "$ROOT/shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" \
 	"$ROOT/shaders/generated/ggml_d3d12_gdn_prefill_v3_f32_dxil.h" \
 	"shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" "kGgmlD3d12GdnPrefillV3F32Dxil"

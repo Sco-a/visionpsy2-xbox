@@ -1299,6 +1299,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GDN_PREFILL_V4_SPLIT 1
             #include "ggml_d3d12_gdn_prefill_v4_split_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gdn_decode_f32_dxil.h")
+            #define XLLAMA_D3D12_HAS_GDN_DECODE_T1 1
+            #include "ggml_d3d12_gdn_decode_f32_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_layernorm_f32_dxil.h") &&                       \
                           __has_include(                                              \
                               "ggml_d3d12_gelu_f32_dxil.h") &&                        \
@@ -1718,6 +1722,8 @@ struct Gpu {
     bool gdn_prefill_v4_ready = false, gdn_prefill_v4_split_ready = false;
     int gdn_v4 = 0;          // d3d12-gdn-v4.txt: 0 off, 1 v4, 2 v4 split
     bool gdn_decode = false; // d3d12-gdn-decode.txt opt-out: T == 1 via the v2 PSO
+    ComPtr<ID3D12PipelineState> pso_gdn_decode_t1;
+    bool gdn_decode_t1 = false, gdn_decode_t1_ready = false; // d3d12-gdn-decode-t1.txt
     // Phase-measurement mask forwarded as fa_c[6] (shader ksnap):
     // 1 = normal (default); bit1 (2) skips the v2 solve -- timing only,
     // results are wrong on purpose. Absent/invalid knob keeps 1.
@@ -2611,6 +2617,10 @@ bool init_gpu(Gpu& g) {
     // T == 1 decode through the v2 chunkwise PSO (the gate additionally
     // requires gdn_prefill_v2_ready; "0" keeps decode on the CPU).
     g.gdn_decode = !knob_opt_out("d3d12-gdn-decode.txt");
+    g.gdn_decode_t1 = !knob_opt_out("d3d12-gdn-decode-t1.txt");
+        #ifndef XLLAMA_D3D12_HAS_GDN_DECODE_T1
+    g.gdn_decode_t1 = false;
+        #endif
     g.gdn_split = d3d12_flag_enabled(read_local_text("d3d12-gdn-split.txt"));
     g.gdn_v4 = read_local_int_in("d3d12-gdn-v4.txt", 2, 0, 2);
     {
@@ -3954,6 +3964,28 @@ bool init_gpu(Gpu& g) {
                 #endif
         }
             #endif
+            #ifdef XLLAMA_D3D12_HAS_GDN_DECODE_T1
+        if (g.gdn_decode_t1 && g.gdn_prefill_v2 && g.gdn_prefill_v2_ready) {
+            // T == 1 decode: dedicated single-token recurrence, same root
+            // signature/constants/binds as v2; dispatch selects it first.
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd5 = {};
+            pd5.pRootSignature = g.root.Get();
+            pd5.CS.pShaderBytecode = kGgmlD3d12GdnDecodeF32Dxil;
+            pd5.CS.BytecodeLength = kGgmlD3d12GdnDecodeF32DxilSize;
+            const HRESULT ghr5 =
+                g.device->CreateComputePipelineState(&pd5, IID_PPV_ARGS(&g.pso_gdn_decode_t1));
+            if (FAILED(ghr5)) {
+                log_output(std::string("[xllama] d3d12: gdn_decode_t1 PSO unavailable: ") +
+                           d3d12c::hr_message("CreateComputePipelineState", ghr5) +
+                           " (falling back to v2)\n");
+                g.pso_gdn_decode_t1.Reset();
+            } else {
+                g.gdn_decode_t1_ready = true;
+            }
+        }
+            #else
+        g.gdn_decode_t1 = false;
+            #endif
         if (pso_ok) {
             // Fixed U scratch: 64 workgroups x (64 tokens x 128) floats.
             // supports_op refuses Hv * n_seqs above this; see the GDN case.
@@ -3972,10 +4004,12 @@ bool init_gpu(Gpu& g) {
                 g.pso_gdn_prefill_v3.Reset();
                 g.pso_gdn_prefill_v4.Reset();
                 g.pso_gdn_prefill_v4_split.Reset();
+                g.pso_gdn_decode_t1.Reset();
                 g.gdn_prefill_v2_ready = false;
                 g.gdn_prefill_v3_ready = false;
                 g.gdn_prefill_v4_ready = false;
                 g.gdn_prefill_v4_split_ready = false;
+                g.gdn_decode_t1_ready = false;
             }
         }
         if (!g.gdn_prefill_ready) {
@@ -3987,6 +4021,8 @@ bool init_gpu(Gpu& g) {
             g.gdn_prefill_v4_split_ready = false;
             g.gdn_split = false;
             g.gdn_decode = false;
+            g.gdn_decode_t1 = false;
+            g.gdn_decode_t1_ready = false;
         }
     }
     log_output(
@@ -3996,6 +4032,8 @@ bool init_gpu(Gpu& g) {
         " v3ready=" + (g.gdn_prefill_v3_ready ? "1" : "0") + " v4=" + std::to_string(g.gdn_v4) +
         " v4ready=" + (g.gdn_prefill_v4_ready ? "1" : "0") + " v4splitready=" +
         (g.gdn_prefill_v4_split_ready ? "1" : "0") + " decode=" + (g.gdn_decode ? "1" : "0") +
+        " decode_t1=" + (g.gdn_decode_t1 ? "1" : "0") +
+        " t1ready=" + (g.gdn_decode_t1_ready ? "1" : "0") +
         " phase_mask=" + std::to_string(g.gdn_phase_mask) + "\n");
         #endif
     if (SUCCEEDED(g.queue->GetTimestampFrequency(&g.ts_freq)) && g.ts_freq > 0) {
@@ -5748,7 +5786,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 } else if (op.elem == 21) {
                     const int gdn_mode = g.gdn_v4_mode(op.fa_c[1], op.fa_c[4], op.fa_c[3]);
                     ID3D12PipelineState* gdn_pso = nullptr;
-                    if (gdn_mode == 2 && g.pso_gdn_prefill_v4_split) {
+                    if (op.fa_c[3] == 1u && g.gdn_decode_t1 && g.gdn_decode_t1_ready &&
+                        g.pso_gdn_decode_t1) {
+                        gdn_pso = g.pso_gdn_decode_t1.Get();
+                    } else if (gdn_mode == 2 && g.pso_gdn_prefill_v4_split) {
                         gdn_pso = g.pso_gdn_prefill_v4_split.Get();
                     } else if (gdn_mode == 1 && g.pso_gdn_prefill_v4) {
                         gdn_pso = g.pso_gdn_prefill_v4.Get();
@@ -8093,8 +8134,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             const std::uint32_t gdn_ns = static_cast<std::uint32_t>(v->ne[3]);
             const int gdn_mode =
                 g.gdn_v4_mode(gdn_hv, gdn_ns, static_cast<std::uint32_t>(v->ne[2]));
-            const bool gdn_v3 = gdn_mode == 0 && g.gdn_split && g.gdn_prefill_v3_ready &&
-                                g.pso_gdn_prefill_v3 && 2ull * gdn_hv * gdn_ns <= 64ull;
+            const bool gdn_t1 = g.gdn_decode_t1 && g.gdn_decode_t1_ready && g.pso_gdn_decode_t1 &&
+                                v->ne[2] == 1;
+            const bool gdn_v3 = !gdn_t1 && gdn_mode == 0 && g.gdn_split &&
+                                g.gdn_prefill_v3_ready && g.pso_gdn_prefill_v3 &&
+                                2ull * gdn_hv * gdn_ns <= 64ull;
             o.sc_d = gdn_hv * ((gdn_mode == 2 || gdn_v3) ? 2u : 1u); // Hv x split
             o.sc_s = static_cast<std::uint32_t>(v->ne[3]);           // B: dispatch y
             o.total = static_cast<std::uint32_t>(ggml_nelements(node));
@@ -9535,8 +9579,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         // T > 1 keeps the prefill admission unchanged; T == 1 is admitted
         // only on the v2 PSO behind its own opt-out knob (v1 is not audited
         // for T == 1, so decode stays on the CPU without a ready v2).
-        const bool tok_ok = n_tok > 1 || (n_tok == 1 && gpu().gdn_decode && gpu().gdn_prefill_v2 &&
-                                          gpu().gdn_prefill_v2_ready);
+        const bool t1_pso = (gpu().gdn_prefill_v2 && gpu().gdn_prefill_v2_ready) ||
+                            (gpu().gdn_decode_t1 && gpu().gdn_decode_t1_ready);
+        const bool tok_ok = n_tok > 1 || (n_tok == 1 && gpu().gdn_decode && t1_pso);
         const bool ok = op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) && ours(op) &&
                         static_cast<std::int32_t>(op->op_params[0]) == 1 && tok_ok && s_v == 128 &&
                         q->ne[0] == 128 && k->ne[0] == 128 && h_v > 0 && h_k > 0 &&
