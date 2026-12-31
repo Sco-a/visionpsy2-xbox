@@ -8227,8 +8227,14 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             continue; // emitted by the fused ADD+RMSNorm below
         if (norm_scale_skip.count(node))
             continue; // emitted by the fused RMSNorm+SCALE on the RMS_NORM node
-        if (ssm_silu_skip.count(node))
+        if (ssm_silu_skip.count(node)) {
+            static bool ssm_skip_logged = false;
+            if (!ssm_skip_logged) {
+                ssm_skip_logged = true;
+                log_output("[xllama] d3d12: ssm_conv_silu skip engaged\n");
+            }
             continue; // emitted by the fused SSM_CONV+SiLU on the SSM_CONV node
+        }
         if (ln_affine_skip.count(node))
             continue; // emitted by the fused LayerNorm affine on the NORM node
         if (gemm_epi_skip.count(node))
