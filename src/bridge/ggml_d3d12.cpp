@@ -4424,7 +4424,7 @@ void weights_write(ggml_backend_buffer_t b, std::size_t dst_off, const void* dat
 // GEMM, which avoids the per-block dequant work in the inner loop.
 struct Q80Mirror {
     const ggml_tensor* t = nullptr;
-    ID3D12Resource* res = nullptr;
+    ComPtr<ID3D12Resource> res;
     D3D12_GPU_VIRTUAL_ADDRESS va = 0;
 };
 std::mutex& q80_mirror_mutex() {
@@ -4452,7 +4452,7 @@ void q80_mirror_upload(const ggml_tensor* t, const void* data, std::size_t size)
     const std::size_t blocks = size / 34u;
     if (blocks == 0)
         return;
-    ID3D12Resource* res = nullptr;
+    ComPtr<ID3D12Resource> res;
     D3D12_GPU_VIRTUAL_ADDRESS va = 0;
     {
         std::lock_guard<std::mutex> lk(q80_mirror_mutex());
@@ -4470,7 +4470,11 @@ void q80_mirror_upload(const ggml_tensor* t, const void* data, std::size_t size)
                                         "D3D12_Q80F16", &err);
             if (res) {
                 va = res->GetGPUVirtualAddress();
-                q80_mirror_table().push_back(Q80Mirror{t, res, va});
+                Q80Mirror m;
+                m.t = t;
+                m.res = res;
+                m.va = va;
+                q80_mirror_table().push_back(m);
             } else {
                 log_output("[xllama] d3d12: q8_0 f16 mirror allocation failed: " + err + "\n");
             }
@@ -4497,7 +4501,7 @@ void q80_mirror_upload(const ggml_tensor* t, const void* data, std::size_t size)
             std::memcpy(g.staging_ptr, tmp.data() + done, chunk);
             const std::size_t off = at * 64u + done;
             run_now(g, [&](ID3D12GraphicsCommandList* cl) {
-                cl->CopyBufferRegion(res, off, g.staging.Get(), 0, chunk);
+                cl->CopyBufferRegion(res.Get(), off, g.staging.Get(), 0, chunk);
             });
             done += chunk;
         }
