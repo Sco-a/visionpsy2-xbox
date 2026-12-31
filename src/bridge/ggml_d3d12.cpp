@@ -4448,12 +4448,7 @@ bool f16_mirror_eligible(const ggml_tensor* t) {
         return false;
     if (t->name[0] && std::strstr(t->name, "token_embd"))
         return false;
-    const std::int64_t k = t->ne[0];
-    if (t->type == GGML_TYPE_Q8_0)
-        return k % 32 == 0;
-    if (t->type == GGML_TYPE_Q4_K || t->type == GGML_TYPE_Q6_K)
-        return k % 256 == 0;
-    return false;
+    return t->type == GGML_TYPE_Q8_0 && t->ne[0] % 32 == 0;
 }
 // Dequantize the packed blocks into the F16 mirror through the staging ring.
 void f16_mirror_upload(const ggml_tensor* t, const void* data) {
@@ -6661,8 +6656,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             // 64-column GEMM on the pre-dequantized F16 mirror.
             const bool fx_wf16 =
                 fx_gemm && fx_cols == 64 && g.gemm_f16mirror_ready &&
-                (sw_w->type == GGML_TYPE_Q8_0 || sw_w->type == GGML_TYPE_Q4_K ||
-                 sw_w->type == GGML_TYPE_Q6_K) &&
+                sw_w->type == GGML_TYPE_Q8_0 &&
                 !q8super_shape_ok(g, node) && !g.gemm_q80_h2 && f16_mirror_va(sw_w) != 0;
             const std::uint32_t w_row_bytes =
                 fx_wf16     ? static_cast<std::uint32_t>(sw_w->ne[0] * 2u)
