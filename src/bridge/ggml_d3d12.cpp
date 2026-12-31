@@ -6655,11 +6655,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     if (!ok && fx_q4k_tile128)
                         ok = raw_f32x_pso(g, GGML_TYPE_Q4_K, 6, &pso);
                     if (!ok) {
-                        // No r32/r128 blob (or its PSO failed): the 64-row
-                        // tile covers the same shape, so fall back instead of
+                        // No r128 blob (or its PSO failed): the 64-row tile
+                        // covers the same shape, so fall back instead of
                         // failing the graph.
                         fx_q4k_tile128 = false;
-                        fx_q4k_r32 = false;
                         const int idx = fx_cols == 8    ? 2
                                         : fx_cols == 16 ? 3
                                         : fx_cols == 32 ? 5
