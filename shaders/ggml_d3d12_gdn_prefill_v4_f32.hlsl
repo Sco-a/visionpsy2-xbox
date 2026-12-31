@@ -98,7 +98,7 @@ groupshared float smem[4640];
 groupshared float gcs[64];
 
 float4 lds4(uint off) {
-    return float4(smem[off], smem[off + 1u], smem[off + 2u], smem[off + 3u]);
+    return *reinterpret_cast<const float4*>(&smem[off]);
 }
 groupshared float gexp[64];
 groupshared float betaL[64];
