@@ -4443,7 +4443,8 @@ D3D12_GPU_VIRTUAL_ADDRESS f16_mirror_va(const ggml_tensor* t) {
     return 0;
 }
 bool f16_mirror_eligible(const ggml_tensor* t) {
-    if (!gpu().gemm_f16mirror || !t || t->n_dims != 2 || ggml_nelements(t) <= 0)
+    if (!gpu().gemm_f16mirror || !t || t->ne[2] != 1 || t->ne[3] != 1 ||
+        ggml_nelements(t) <= 0)
         return false;
     if (t->name[0] && std::strstr(t->name, "token_embd"))
         return false;
