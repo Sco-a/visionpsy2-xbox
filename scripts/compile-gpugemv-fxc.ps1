@@ -547,6 +547,17 @@ catch {
     if (Test-Path $h2Q8Out) { Remove-Item -Force $h2Q8Out }
 }
 try {
+    Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_vecf16.hlsl") `
+        -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_vecf16_dxil.h") `
+        -Source "shaders/ggml_d3d12_gemm_q8_0_vecf16.hlsl" `
+        -Symbol "kGgmlD3d12GemmQ80VecF16Dxil" -FastMath -Dump "gemm_q8_0_vecf16"
+}
+catch {
+    Write-Host "WARNING: fxc refused gemm_q8_0_vecf16 (cs_5_1); skipping f16-mirror header"
+    $vecF16Out = Join-Path $Generated "ggml_d3d12_gemm_q8_0_vecf16_dxil.h"
+    if (Test-Path $vecF16Out) { Remove-Item -Force $vecF16Out }
+}
+try {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q8_0_vec4x8.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_gemm_q8_0_vec4x8_dxil.h") `
         -Source "shaders/ggml_d3d12_gemm_q8_0_vec4x8.hlsl" `
