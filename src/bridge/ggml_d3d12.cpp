@@ -8177,18 +8177,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
     }
     for (const ggml_tensor* node : mm) {
-        {
-            static int unary_dbg = 0;
-            if (unary_dbg < 30 && node->op == GGML_OP_UNARY) {
-                ++unary_dbg;
-                char msg[160];
-                std::snprintf(
-                    msg, sizeof(msg), "[xllama] d3d12: unary dbg %s uop=%d ne0=%lld in_skip=%d\n",
-                    node->name, static_cast<int>(ggml_get_unary_op(node)),
-                    static_cast<long long>(node->ne[0]), ssm_silu_skip.count(node) ? 1 : 0);
-                log_output(msg);
-            }
-        }
         if (sc_skip.count(node) || gdn_skip.count(node))
             continue;
         const auto fused = sc_fuse.find(node);
