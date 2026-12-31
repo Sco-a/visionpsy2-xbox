@@ -8166,6 +8166,16 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         }
         return flush();
     };
+    {
+        static bool ssm_sizes_logged = false;
+        if (!ssm_sizes_logged) {
+            ssm_sizes_logged = true;
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "[xllama] d3d12: ssm plan map=%zu skip=%zu mm=%zu\n",
+                          plan.ssm_silu.size(), plan.ssm_silu_skip.size(), mm.size());
+            log_output(msg);
+        }
+    }
     for (const ggml_tensor* node : mm) {
         if (sc_skip.count(node) || gdn_skip.count(node))
             continue;
