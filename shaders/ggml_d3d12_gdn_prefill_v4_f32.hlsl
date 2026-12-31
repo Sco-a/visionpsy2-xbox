@@ -168,21 +168,28 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
         // Cumulative gate, its exp, and beta for this chunk (thread 0, same
         // order as v2).
+        if (tid < 64u) {
+            if (tid < clen) {
+                const uint goff = head + (tok0 + tid) * Hv + seq * gateSeq;
+                gcs[tid] = G[goff];
+                betaL[tid] = Beta[goff];
+            } else {
+                gcs[tid] = 0.0f;
+                betaL[tid] = 0.0f;
+            }
+            gexp[tid] = 0.0f;
+        }
+        GroupMemoryBarrierWithGroupSync();
         if (tid == 0) {
             float acc = 0.0f;
-            for (uint i = 0; i < clen; ++i) {
-                const uint goff = head + (tok0 + i) * Hv + seq * gateSeq;
-                acc += G[goff];
+            for (uint i = 0; i < 64u; ++i) {
+                acc += gcs[i];
                 gcs[i] = acc;
-                gexp[i] = exp(acc);
-                betaL[i] = Beta[goff];
-            }
-            for (uint i = clen; i < 64u; ++i) {
-                gcs[i] = 0.0f;
-                gexp[i] = 0.0f;
-                betaL[i] = 0.0f;
             }
         }
+        GroupMemoryBarrierWithGroupSync();
+        if (tid < 64u)
+            gexp[tid] = (tid < clen) ? exp(gcs[tid]) : 0.0f;
         GroupMemoryBarrierWithGroupSync();
 
         // ---- B = M0 k^T and inter = M0 q^T fused (APACK not live yet). ----

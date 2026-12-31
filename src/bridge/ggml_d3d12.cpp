@@ -6312,7 +6312,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                         : op.elem == 25 ? kD3d12ElemThreads
                                         : op.elem == 27 ? kD3d12ElemThreads
                                         : op.elem >= 9  ? kD3d12SetRowsThreads
-                                                        : kD3d12ElemThreads;
+                                        : (op.elem == 2 || op.elem == 4 || op.elem == 7)
+                                              ? 256
+                                              : kD3d12ElemThreads;
                     const std::uint32_t per_group = op.vec4
                                                         ? static_cast<std::uint32_t>(threads * 4)
                                                         : static_cast<std::uint32_t>(threads);

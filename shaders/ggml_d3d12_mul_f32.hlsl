@@ -3,7 +3,7 @@
 // Dispatch(ceil(total/64), 1, 1). No ByteAddressBuffer, no barriers.
 
 #ifndef NUM_THREADS
-#define NUM_THREADS 64
+#define NUM_THREADS 256
 #endif
 
 cbuffer Params : register(b0) {

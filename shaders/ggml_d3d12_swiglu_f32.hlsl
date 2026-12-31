@@ -9,7 +9,7 @@
 // Dispatch(ceil(nc*rows/64), 1, 1), one thread per output.
 
 #ifndef NUM_THREADS
-#define NUM_THREADS 64
+#define NUM_THREADS 256
 #endif
 
 cbuffer Params : register(b0) {
