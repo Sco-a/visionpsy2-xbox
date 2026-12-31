@@ -1598,7 +1598,6 @@ struct Gpu {
     bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 variant
     bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
     bool plan_cache = true;     // d3d12-plan-cache.txt opt-out: cached decode plan
-    bool bundles = false;       // d3d12-bundles.txt: replay the plan via bundles
     bool f32x_gemm_q4k_r128_ready = false;
     bool f32x_gemm_q6k_ready = false;
     bool f32x_gemm_q6k_n8_ready = false, f32x_gemm_q6k_n16_ready = false;
@@ -2709,7 +2708,6 @@ bool init_gpu(Gpu& g) {
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
     g.ln_affine = !knob_opt_out("d3d12-ln-affine.txt");
     g.plan_cache = !knob_opt_out("d3d12-plan-cache.txt");
-    g.bundles = d3d12_flag_enabled(read_local_text("d3d12-bundles.txt"));
     g.attn_noflush = d3d12_flag_enabled(read_local_text("d3d12-attn-noflush.txt"));
     g.vision_norm_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-norm-cpu.txt"));
     g.vision_attn_cpu = d3d12_flag_enabled(read_local_text("d3d12-vision-attn-cpu.txt"));
@@ -5408,10 +5406,7 @@ std::vector<std::uint8_t> compute_barrier_mask(const std::vector<Op>& ops) {
 bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async_submit = false,
                 SubmittedBatch* token_out = nullptr, bool boundary_barrier = false,
                 const std::vector<std::uint8_t>* barrier_in = nullptr,
-                std::vector<std::uint8_t>* barrier_out = nullptr,
-                ID3D12GraphicsCommandList* record_list = nullptr,
-                const std::vector<ComPtr<ID3D12GraphicsCommandList>>* bundle_lists = nullptr,
-                const std::vector<std::uint8_t>* bundle_after = nullptr) {
+                std::vector<std::uint8_t>* barrier_out = nullptr) {
     (void)barrier_out;
     const auto vision_batch = [&]() {
         std::string s = "ops=" + std::to_string(ops.size());
@@ -5471,9 +5466,9 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
         return true;
     }
     auto& slot_res = g.slots[slot_idx];
-    bool ts = !record_list && slot_res.ts && slot_res.ts_rb;
-    bool dt = ts && g.dispatch_timing &&
-              ensure_dts_slot(g, slot_idx, static_cast<UINT>(ops.size() + 1));
+    const bool ts = slot_res.ts && slot_res.ts_rb;
+    const bool dt =
+        ts && g.dispatch_timing && ensure_dts_slot(g, slot_idx, static_cast<UINT>(ops.size() + 1));
     // A UAV barrier before each timestamp waits for the dispatch to finish, so
     // the interval between two timestamps belongs to one dispatch.
     D3D12_RESOURCE_BARRIER uav = {};
@@ -6800,11 +6795,6 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                  slot_res.ts_rb.Get(), 0);
         }
     };
-    if (record_list) {
-        // Record-only: the caller owns Reset/Close of the bundle list.
-        record_fn(record_list);
-        return !missing_pso;
-    }
     using clock = std::chrono::steady_clock;
     if (!async_submit && slot_res.in_flight) {
         // Direct/diagnostic entry has no token for the batch in flight; drain
@@ -6818,26 +6808,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
     const auto t0 = clock::now();
     slot_res.alloc->Reset();
     slot_res.cl->Reset(slot_res.alloc.Get(), nullptr);
-    if (bundle_lists) {
-        ID3D12GraphicsCommandList* cl = slot_res.cl.Get();
-        cl->SetComputeRootSignature(g.root.Get());
-        if (boundary_barrier)
-            cl->ResourceBarrier(1, &uav);
-        if (ts)
-            cl->EndQuery(slot_res.ts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
-        for (std::size_t k = 0; k < bundle_lists->size(); ++k) {
-            cl->ExecuteBundle((*bundle_lists)[k].Get());
-            if (bundle_after && k < bundle_after->size() && (*bundle_after)[k])
-                cl->ResourceBarrier(1, &uav);
-        }
-        if (ts) {
-            cl->EndQuery(slot_res.ts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
-            cl->ResolveQueryData(slot_res.ts.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2,
-                                 slot_res.ts_rb.Get(), 0);
-        }
-    } else {
-        record_fn(slot_res.cl.Get());
-    }
+    record_fn(slot_res.cl.Get());
     slot_res.cl->Close();
     const auto t1 = clock::now();
     if (missing_pso) {
@@ -6934,12 +6905,6 @@ struct ReplayPlan {
     std::vector<std::function<void()>> restage;
     // UAV barrier positions (one byte per op), computed when the plan is built.
     std::vector<std::uint8_t> barriers;
-    // Opt-in bundle replay: the plan cut at barrier positions, each segment
-    // recorded once into a D3D12 bundle (bundles cannot hold barriers).
-    bool bundles_ready = false;
-    std::vector<ComPtr<ID3D12CommandAllocator>> bundle_allocs;
-    std::vector<ComPtr<ID3D12GraphicsCommandList>> bundle_lists;
-    std::vector<std::uint8_t> bundle_after;
     // GDN state row ids are baked into the fused plan; check them before replay.
     std::vector<std::pair<const std::int32_t*, std::int32_t>> row_ids;
 };
@@ -6996,58 +6961,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             fn();
         g.last_gpu_ms = 0.0;
         g.last_error.clear();
-        bool bundle_ok = false;
-        if (g.bundles) {
-            if (!replay_plan.bundles_ready) {
-                replay_plan.bundle_allocs.clear();
-                replay_plan.bundle_lists.clear();
-                replay_plan.bundle_after.clear();
-                const std::size_t n = replay_plan.ops.size();
-                std::size_t start = 0;
-                bool ok = true;
-                for (std::size_t i = 1; i <= n && ok; ++i) {
-                    const bool cut =
-                        (i == n) ||
-                        (i < replay_plan.barriers.size() && replay_plan.barriers[i] != 0);
-                    if (!cut)
-                        continue;
-                    if (i == start)
-                        continue; // consecutive barrier: the previous bundle already cuts here
-                    std::vector<Op> seg(replay_plan.ops.begin() + start,
-                                        replay_plan.ops.begin() + i);
-                    ComPtr<ID3D12CommandAllocator> ba;
-                    ComPtr<ID3D12GraphicsCommandList> bl;
-                    if (FAILED(g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_BUNDLE,
-                                                                IID_PPV_ARGS(&ba))) ||
-                        FAILED(g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_BUNDLE,
-                                                           ba.Get(), nullptr, IID_PPV_ARGS(&bl))) ||
-                        FAILED(bl->Reset(ba.Get(), nullptr))) {
-                        ok = false;
-                        break;
-                    }
-                    if (!submit_ops(g, seg, 0, false, nullptr, false, nullptr, nullptr, bl.Get())) {
-                        ok = false;
-                        break;
-                    }
-                    bl->Close();
-                    replay_plan.bundle_allocs.push_back(ba);
-                    replay_plan.bundle_lists.push_back(bl);
-                    replay_plan.bundle_after.push_back(i < n &&
-                                                       i < replay_plan.barriers.size() &&
-                                                       replay_plan.barriers[i] != 0);
-                    start = i;
-                }
-                replay_plan.bundles_ready = ok && !replay_plan.bundle_lists.empty();
-                if (!replay_plan.bundles_ready)
-                    log_output("[xllama] d3d12: bundle replay unavailable; re-recording\n");
-            }
-            if (replay_plan.bundles_ready)
-                bundle_ok = submit_ops(g, replay_plan.ops, 0, false, nullptr, false,
-                                       &replay_plan.barriers, nullptr, nullptr,
-                                       &replay_plan.bundle_lists, &replay_plan.bundle_after);
-        }
-        if (bundle_ok || submit_ops(g, replay_plan.ops, 0, false, nullptr, false,
-                                    &replay_plan.barriers)) {
+        if (submit_ops(g, replay_plan.ops, 0, false, nullptr, false, &replay_plan.barriers)) {
             static bool replay_logged = false;
             if (!replay_logged) {
                 replay_logged = true;
