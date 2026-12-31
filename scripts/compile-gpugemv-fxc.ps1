@@ -302,10 +302,10 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q8_0.hlsl") `
     -Source "shaders/ggml_d3d12_get_rows_q8_0.hlsl" -Symbol "kGgmlD3d12GetRowsQ8_0Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_get_rows_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_get_rows_f32.hlsl" -Symbol "kGgmlD3d12GetRowsF32Dxil"
+    -Source "shaders/ggml_d3d12_get_rows_f32.hlsl" -Symbol "kGgmlD3d12GetRowsF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_add_bias_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_add_bias_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_add_bias_f32.hlsl" -Symbol "kGgmlD3d12AddBiasF32Dxil"
+    -Source "shaders/ggml_d3d12_add_bias_f32.hlsl" -Symbol "kGgmlD3d12AddBiasF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rope_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_rope_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_rope_f32.hlsl" -Symbol "kGgmlD3d12RopeF32Dxil" -FastMath
@@ -369,7 +369,7 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_argmax_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_argmax_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_argmax_f32.hlsl" `
-    -Symbol "kGgmlD3d12ArgmaxF32Dxil"
+    -Symbol "kGgmlD3d12ArgmaxF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "gpubw_stream.hlsl") `
     -Out (Join-Path $Generated "gpubw_stream_dxil.h") `
     -Source "shaders/gpubw_stream.hlsl" -Symbol "kGpubwStreamDxil"
@@ -707,7 +707,7 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided3d_f32.hlsl") `
     -Source "shaders/ggml_d3d12_copy_strided3d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided3dF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_copy_strided4d_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_copy_strided4d_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_copy_strided4d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided4dF32Dxil"
+    -Source "shaders/ggml_d3d12_copy_strided4d_f32.hlsl" -Symbol "kGgmlD3d12CopyStrided4dF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_cpy_f32_f16.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_cpy_f32_f16_dxil.h") `
     -Source "shaders/ggml_d3d12_cpy_f32_f16.hlsl" -Symbol "kGgmlD3d12CpyF32F16Dxil" -FastMath
@@ -828,7 +828,7 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_f16.hlsl") `
     -Source "shaders/ggml_d3d12_set_rows_f32_f16.hlsl" -Symbol "kGgmlD3d12SetRowsF32F16Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_set_rows_f32_f32.hlsl" -Symbol "kGgmlD3d12SetRowsF32F32Dxil"
+    -Source "shaders/ggml_d3d12_set_rows_f32_f32.hlsl" -Symbol "kGgmlD3d12SetRowsF32F32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_set_rows_f32_q8_0.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_set_rows_f32_q8_0_dxil.h") `
     -Source "shaders/ggml_d3d12_set_rows_f32_q8_0.hlsl" -Symbol "kGgmlD3d12SetRowsF32Q80Dxil"
