@@ -7039,7 +7039,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     hr = g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_BUNDLE,
                                                      ba.Get(), init_pso, IID_PPV_ARGS(&bl));
                     if (FAILED(hr)) { why = "list"; ok = false; break; }
-                    if (!submit_ops(g, seg, 0, false, nullptr, false, nullptr, nullptr, bl.Get())) {
+                    // Bundles may not contain ResourceBarrier: the segment
+                    // boundaries already carry the plan's barriers.
+                    const std::vector<std::uint8_t> no_barriers(seg.size(), 0);
+                    if (!submit_ops(g, seg, 0, false, nullptr, false, &no_barriers, nullptr,
+                                    bl.Get())) {
                         why = "record";
                         ok = false;
                         break;
