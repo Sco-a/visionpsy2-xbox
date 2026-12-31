@@ -1598,8 +1598,8 @@ struct Gpu {
     bool gemm_tile4x8_q80_ready = false;
     bool gemm_q80_h2 = false; // d3d12-gemm-q80-h2.txt: half2-accumulation Q8_0 GEMM
     bool gemm_q80_h2_ready = false;
-    bool gemm_q80_f16 = false; // d3d12-gemm-q80-f16.txt opt-out: F16 mirror of Q8_0 GEMM weights
-    bool gemm_q80_f16_ready = false;
+    bool gemm_f16mirror = false; // d3d12-gemm-f16mirror.txt opt-out: F16 mirror of GEMM weights
+    bool gemm_f16mirror_ready = false;
     bool gemm_epilogue = false; // d3d12-gemm-epilogue.txt: Q8 fast bias/resid/GELU epilogue
     bool gemm_q8_v2 = false;    // d3d12-gemm-q8-v2.txt: float4-LDS Q8 variant
     bool ln_affine = false;     // d3d12-ln-affine.txt: NORM+MUL(w)+ADD(b) fusion
@@ -2718,7 +2718,7 @@ bool init_gpu(Gpu& g) {
         g.gemm_vec = 0;
     g.gemm_tile4x8 = d3d12_flag_enabled(read_local_text("d3d12-gemm-tile4x8.txt"));
     g.gemm_q80_h2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q80-h2.txt"));
-    g.gemm_q80_f16 = !knob_opt_out("d3d12-gemm-q80-f16.txt");
+    g.gemm_f16mirror = !knob_opt_out("d3d12-gemm-f16mirror.txt");
     g.gemm_epilogue = !knob_opt_out("d3d12-gemm-epilogue.txt");
     g.gemm_q8_v2 = d3d12_flag_enabled(read_local_text("d3d12-gemm-q8-v2.txt"));
     g.ln_affine = !knob_opt_out("d3d12-ln-affine.txt");
@@ -3163,11 +3163,11 @@ bool init_gpu(Gpu& g) {
                 log_output(std::string("[xllama] d3d12: GEMM vec") + std::to_string(g.gemm_vec) +
                            " blob/PSO unavailable; using default GEMM for missing types\n");
         }
-        if (g.gemm_q80_f16 && g.gemm_vec == 2) {
+        if (g.gemm_f16mirror && g.gemm_vec == 2) {
             ID3D12PipelineState* p = nullptr;
-            g.gemm_q80_f16_ready = raw_f32x_pso(g, GGML_TYPE_Q8_0, 13, &p);
-            if (!g.gemm_q80_f16_ready)
-                log_output("[xllama] d3d12: GEMM q8_0 f16-mirror blob/PSO unavailable\n");
+            g.gemm_f16mirror_ready = raw_f32x_pso(g, GGML_TYPE_Q8_0, 13, &p);
+            if (!g.gemm_f16mirror_ready)
+                log_output("[xllama] d3d12: GEMM f16-mirror blob/PSO unavailable\n");
         }
         if (g.gemm_vec == 2 && g.repack_q6k) {
             ID3D12PipelineState* p = nullptr;
@@ -3221,7 +3221,7 @@ bool init_gpu(Gpu& g) {
         (g.gemm_vec_q6k_ready ? "1" : "0") + " vec_q80=" + (g.gemm_vec_q80_ready ? "1" : "0") +
         " q6k_a4=" + (g.gemm_vec_q6k_a4_ready ? "1" : "0") + " repack_q6k=" +
         (g.repack_q6k ? "1" : "0") + " tile4x8=" + (g.gemm_tile4x8_q80_ready ? "1" : "0") +
-        " q80f16=" + (g.gemm_q80_f16_ready ? "1" : "0") +
+        " f16mirror=" + (g.gemm_f16mirror_ready ? "1" : "0") +
         " gemm_epilogue=" + (g.gemm_epilogue ? "1" : "0") +
         " q6k_mmv64=" + (g.f32x_mmv_q6k_ready[0] ? "1" : "0") + " q6k_mmv128=" +
         (g.f32x_mmv_q6k_ready[1] ? "1" : "0") + " q80_gemm=" + (g.f32x_gemm_q80_ready ? "1" : "0") +
@@ -4419,44 +4419,57 @@ void weights_write(ggml_backend_buffer_t b, std::size_t dst_off, const void* dat
         done += chunk;
     }
 }
-// Pre-dequantized F16 copy of a Q8_0 GEMM weight. The tensor keeps its Q8_0
-// bytes for the narrow/MMV kernels; the mirror is only read by the F16 vec2
-// GEMM, which avoids the per-block dequant work in the inner loop.
-struct Q80Mirror {
+// Pre-dequantized F16 copy of a quantized GEMM weight. The tensor keeps its
+// packed bytes for the narrow/MMV kernels; the mirror is only read by the F16
+// vec2 GEMM, which avoids the per-block dequant work in the inner loop.
+struct F16Mirror {
     const ggml_tensor* t = nullptr;
     ComPtr<ID3D12Resource> res;
     D3D12_GPU_VIRTUAL_ADDRESS va = 0;
 };
-std::mutex& q80_mirror_mutex() {
+std::mutex& f16_mirror_mutex() {
     static std::mutex m;
     return m;
 }
-std::vector<Q80Mirror>& q80_mirror_table() {
-    static std::vector<Q80Mirror> v;
+std::vector<F16Mirror>& f16_mirror_table() {
+    static std::vector<F16Mirror> v;
     return v;
 }
-D3D12_GPU_VIRTUAL_ADDRESS q80_mirror_va(const ggml_tensor* t) {
-    std::lock_guard<std::mutex> lk(q80_mirror_mutex());
-    for (const Q80Mirror& m : q80_mirror_table())
+D3D12_GPU_VIRTUAL_ADDRESS f16_mirror_va(const ggml_tensor* t) {
+    std::lock_guard<std::mutex> lk(f16_mirror_mutex());
+    for (const F16Mirror& m : f16_mirror_table())
         if (m.t == t)
             return m.va;
     return 0;
 }
-bool q80_mirror_eligible(const ggml_tensor* t) {
-    return gpu().gemm_q80_f16 && t && t->type == GGML_TYPE_Q8_0 && t->ne[0] % 32 == 0 &&
-           ggml_nelements(t) > 0 && !(t->name[0] && std::strstr(t->name, "token_embd"));
+bool f16_mirror_eligible(const ggml_tensor* t) {
+    if (!gpu().gemm_f16mirror || !t || t->n_dims != 2 || ggml_nelements(t) <= 0)
+        return false;
+    if (t->name[0] && std::strstr(t->name, "token_embd"))
+        return false;
+    const std::int64_t k = t->ne[0];
+    if (t->type == GGML_TYPE_Q8_0)
+        return k % 32 == 0;
+    if (t->type == GGML_TYPE_Q4_K || t->type == GGML_TYPE_Q6_K)
+        return k % 256 == 0;
+    return false;
 }
-// Dequantize Q8_0 blocks into the F16 mirror through the staging ring.
-void q80_mirror_upload(const ggml_tensor* t, const void* data, std::size_t size) {
+// Dequantize the packed blocks into the F16 mirror through the staging ring.
+void f16_mirror_upload(const ggml_tensor* t, const void* data) {
     Gpu& g = gpu();
-    const std::size_t blocks = size / 34u;
-    if (blocks == 0)
+    const ggml_type_traits* tr = ggml_get_type_traits(t->type);
+    if (!tr || !tr->to_float)
+        return;
+    const std::size_t k = static_cast<std::size_t>(t->ne[0]);
+    const std::size_t rows = static_cast<std::size_t>(t->ne[1]);
+    const std::size_t row_src = static_cast<std::size_t>(t->nb[1]);
+    if (k == 0 || rows == 0)
         return;
     ComPtr<ID3D12Resource> res;
     D3D12_GPU_VIRTUAL_ADDRESS va = 0;
     {
-        std::lock_guard<std::mutex> lk(q80_mirror_mutex());
-        for (const Q80Mirror& m : q80_mirror_table())
+        std::lock_guard<std::mutex> lk(f16_mirror_mutex());
+        for (const F16Mirror& m : f16_mirror_table())
             if (m.t == t) {
                 res = m.res;
                 va = m.va;
@@ -4464,48 +4477,51 @@ void q80_mirror_upload(const ggml_tensor* t, const void* data, std::size_t size)
             }
         if (!res) {
             std::string err;
-            const std::size_t bytes = blocks * 32u * 2u + 16u;
+            const std::size_t bytes = rows * k * 2u + 16u;
             res = d3d12c::create_buffer(g.device.Get(), bytes, D3D12_HEAP_TYPE_DEFAULT,
                                         D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON,
-                                        "D3D12_Q80F16", &err);
+                                        "D3D12_F16Mirror", &err);
             if (res) {
                 va = res->GetGPUVirtualAddress();
-                Q80Mirror m;
+                F16Mirror m;
                 m.t = t;
                 m.res = res;
                 m.va = va;
-                q80_mirror_table().push_back(m);
+                f16_mirror_table().push_back(m);
             } else {
-                log_output("[xllama] d3d12: q8_0 f16 mirror allocation failed: " + err + "\n");
+                log_output("[xllama] d3d12: f16 mirror allocation failed: " + err + "\n");
             }
         }
     }
     if (!res)
         return;
-    const std::size_t per = std::max<std::size_t>(1, (8u << 20) / 64u);
-    std::vector<std::uint8_t> tmp;
-    for (std::size_t at = 0; at < blocks;) {
-        const std::size_t n = std::min(per, blocks - at);
-        tmp.resize(n * 64u);
-        auto* dst = reinterpret_cast<std::uint16_t*>(tmp.data());
-        for (std::size_t i = 0; i < n; ++i) {
-            const std::uint8_t* blk = static_cast<const std::uint8_t*>(data) + (at + i) * 34u;
-            const float d = h2f(blk[0] | (static_cast<std::uint32_t>(blk[1]) << 8));
-            for (std::size_t j = 0; j < 32u; ++j)
-                dst[i * 32u + j] = ggml_fp32_to_fp16(d * static_cast<float>(
-                    static_cast<std::int8_t>(blk[2u + j])));
+    const std::size_t chunk_elems = std::max<std::size_t>(1, (4u << 20));
+    const std::size_t rows_per = std::max<std::size_t>(1, chunk_elems / k);
+    std::vector<float> fbuf;
+    std::vector<std::uint8_t> hbuf;
+    for (std::size_t r0 = 0; r0 < rows;) {
+        const std::size_t rn = std::min(rows_per, rows - r0);
+        fbuf.resize(rn * k);
+        for (std::size_t i = 0; i < rn; ++i) {
+            const std::uint8_t* src =
+                static_cast<const std::uint8_t*>(data) + (r0 + i) * row_src;
+            tr->to_float(src, fbuf.data() + i * k, static_cast<std::int64_t>(k));
         }
+        hbuf.resize(rn * k * 2u);
+        auto* dst = reinterpret_cast<std::uint16_t*>(hbuf.data());
+        for (std::size_t i = 0; i < rn * k; ++i)
+            dst[i] = ggml_fp32_to_fp16(fbuf[i]);
         std::lock_guard<std::mutex> lock(g.mu);
-        for (std::size_t done = 0; done < tmp.size();) {
-            const std::size_t chunk = std::min<std::size_t>(tmp.size() - done, kStagingBytes);
-            std::memcpy(g.staging_ptr, tmp.data() + done, chunk);
-            const std::size_t off = at * 64u + done;
+        for (std::size_t done = 0; done < hbuf.size();) {
+            const std::size_t chunk = std::min<std::size_t>(hbuf.size() - done, kStagingBytes);
+            std::memcpy(g.staging_ptr, hbuf.data() + done, chunk);
+            const std::size_t off = r0 * k * 2u + done;
             run_now(g, [&](ID3D12GraphicsCommandList* cl) {
                 cl->CopyBufferRegion(res.Get(), off, g.staging.Get(), 0, chunk);
             });
             done += chunk;
         }
-        at += n;
+        r0 += rn;
     }
 }
 void weights_memset(ggml_backend_buffer_t b, ggml_tensor* t, uint8_t v, size_t off, size_t size) {
@@ -4513,8 +4529,8 @@ void weights_memset(ggml_backend_buffer_t b, ggml_tensor* t, uint8_t v, size_t o
 }
 void weights_set(ggml_backend_buffer_t b, ggml_tensor* t, const void* data, size_t off,
                  size_t size) {
-    if (off == 0 && size == ggml_nbytes(t) && q80_mirror_eligible(t))
-        q80_mirror_upload(t, data, size);
+    if (off == 0 && size == ggml_nbytes(t) && f16_mirror_eligible(t))
+        f16_mirror_upload(t, data);
     const bool repack = t->type == GGML_TYPE_Q6_K && gpu().repack_q6k && off == 0 &&
                         size == ggml_nbytes(t) &&
                         !(t->name[0] && std::strstr(t->name, "token_embd"));
@@ -6641,14 +6657,16 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             }
             const bool repack_q6k = gpu().repack_q6k && sw_w->type == GGML_TYPE_Q6_K &&
                                     !(sw_w->name[0] && std::strstr(sw_w->name, "token_embd"));
-            // Q8_0 GEMM on the pre-dequantized F16 mirror (Q80 mirror, vec2 shape).
-            const bool fx_q80f16 = fx_gemm && fx_cols == 64 && sw_w->type == GGML_TYPE_Q8_0 &&
-                                   g.gemm_q80_f16_ready && !q8super_shape_ok(g, node) &&
-                                   !g.gemm_q80_h2 && q80_mirror_va(sw_w) != 0;
+            // 64-column GEMM on the pre-dequantized F16 mirror.
+            const bool fx_wf16 =
+                fx_gemm && fx_cols == 64 && g.gemm_f16mirror_ready &&
+                (sw_w->type == GGML_TYPE_Q8_0 || sw_w->type == GGML_TYPE_Q4_K ||
+                 sw_w->type == GGML_TYPE_Q6_K) &&
+                !q8super_shape_ok(g, node) && !g.gemm_q80_h2 && f16_mirror_va(sw_w) != 0;
             const std::uint32_t w_row_bytes =
-                repack_q6k  ? static_cast<std::uint32_t>((sw_w->ne[0] / kD3d12Chunk) * 212)
-                : fx_q80f16 ? static_cast<std::uint32_t>(sw_w->ne[0] * 2u)
-                            : static_cast<std::uint32_t>(sw_w->nb[1]);
+                fx_wf16     ? static_cast<std::uint32_t>(sw_w->ne[0] * 2u)
+                : repack_q6k ? static_cast<std::uint32_t>((sw_w->ne[0] / kD3d12Chunk) * 212)
+                             : static_cast<std::uint32_t>(sw_w->nb[1]);
             const D3d12Dispatch d =
                 gemm ? D3d12Dispatch{} : d3d12_mm_dispatch(node->ne[0], node->ne[1], cols2);
             const ggml_tensor* out_tensor = op.epi_out ? op.epi_out : node;
@@ -6671,6 +6689,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
             bool fx_q4k_tile128 = fx_q4k && fx_cols == 64 && g.gemm_tile128 &&
                                   d3d12_gemm_q4k_tile128(sw_w->ne[1], node->ne[1]);
             bool fx_pipe = g.gemm_pipe && fx_gemm && fx_cols == 64 && !fx_q4k_tile128 &&
+                           !fx_wf16 &&
                            (sw_w->type == GGML_TYPE_Q4_K || sw_w->type == GGML_TYPE_Q6_K);
             bool fx_q8super = false;
             bool fx_tile4x8 = false;
@@ -6700,7 +6719,14 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 return;
             }
             if (fx) {
-                if (fx_pipe) {
+                if (fx_wf16) {
+                    ID3D12PipelineState* pso = nullptr;
+                    if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, 13, &pso)) {
+                        missing_pso = true;
+                        return;
+                    }
+                    cl->SetPipelineState(pso);
+                } else if (fx_pipe) {
                     ID3D12PipelineState* pso = nullptr;
                     bool selected = false;
                     if (!selected && g.gemm_vec == 2 && g.repack_q6k && sw_w->type == GGML_TYPE_Q6_K &&
@@ -6742,7 +6768,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         }
                     }
                 }
-                if (fx_pipe) {
+                if (fx_pipe || fx_wf16) {
                     // The pipeline PSO was selected above; fallback already ran on failure.
                 } else if (fx_q4k) {
                     ID3D12PipelineState* pso = nullptr;
@@ -6787,7 +6813,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                             log_output("[xllama] d3d12: gemm_q8_0_super dispatch\n");
                         }
                         cl->SetPipelineState(g.pso_gemm_q8super.Get());
-                    } else if (fx_q80f16) {
+                    } else if (fx_wf16) {
                         // 64x64 vec2 GEMM reading the pre-dequantized F16 mirror.
                         ID3D12PipelineState* pso = nullptr;
                         if (!raw_f32x_pso(g, GGML_TYPE_Q8_0, 13, &pso)) {
@@ -6865,18 +6891,20 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 cl->SetPipelineState(cols2 ? g.pso_cols2[pi][wide].Get() : g.pso[pi][wide].Get());
             cl->SetComputeRoot32BitConstants(0, 8, c, 0);
             cl->SetComputeRootShaderResourceView(
-                1, fx_q80f16 ? q80_mirror_va(sw_w) : tensor_va(sw_w));
+                1, fx_wf16 ? f16_mirror_va(sw_w) : tensor_va(sw_w));
             cl->SetComputeRootUnorderedAccessView(2, tensor_va(out_tensor));
             cl->SetComputeRootUnorderedAccessView(3,
                                                   op.staged ? xq_va + op.xq_off : tensor_va(sw_x));
             const bool epi_q8 = sw_w->type == GGML_TYPE_Q8_0 && fx_gemm && fx_cols == 64 &&
                                 !fx_q8super &&
                                 ((g.gemm_v2 && g.gemm_q80_fast_ready) || g.gemm_vec_q80_ready ||
-                                 g.gemm_tile4x8_q80_ready || fx_q80f16);
+                                 g.gemm_tile4x8_q80_ready || fx_wf16);
             const bool epi_qk =
                 (sw_w->type == GGML_TYPE_Q4_K || sw_w->type == GGML_TYPE_Q6_K) && fx_gemm &&
-                fx_cols == 64 && g.gemm_vec != 0 && g.gemm_pipe && !fx_q4k_tile128 &&
-                (sw_w->type == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready : g.gemm_vec_q6k_ready);
+                fx_cols == 64 &&
+                (fx_wf16 || (g.gemm_vec != 0 && g.gemm_pipe && !fx_q4k_tile128 &&
+                             (sw_w->type == GGML_TYPE_Q4_K ? g.gemm_vec_q4k_ready
+                                                           : g.gemm_vec_q6k_ready)));
             if (g.t1_param >= 0 && g.t2_param >= 0 && (epi_q8 || epi_qk)) {
                 // The epilogue-capable Q8/Q4_K/Q6_K vec shaders declare t1/t2;
                 // bind valid SRVs even when the flags are off.
