@@ -4918,6 +4918,7 @@ struct Op {
     std::uint32_t scale_bits = 0, bias_bits = 0;          // SCALE (elem 25): op_params {s, b}
     std::uint32_t fill_bits = 0;                          // FILL (elem 27): op_params[0] value
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
+    std::uint32_t sc_flags = 0;                           // SSM_CONV: bit0 fused SiLU
     std::uint32_t sc_flags = 0;                           // fused shortconv flags (bit0 SiLU)
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
     bool vec4 = false;       // elementwise vec4 PSO selected (Load4/Store4, 256 elems/group)
