@@ -7673,8 +7673,6 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                          !ggml_are_same_shape(silu, node) || silu->nb[0] != sizeof(float) ||
                          !silu->buffer || !is_ours(silu->buffer->buft))
                     rej = "shape";
-                else if (silu->data == node->data)
-                    rej = "same";
                 else if (span_overlap(silu, node->src[0]))
                     rej = "overlap_x";
                 else if (span_overlap(silu, node->src[1]))
