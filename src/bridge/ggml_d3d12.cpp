@@ -6937,7 +6937,6 @@ struct ReplayPlan {
     // Opt-in bundle replay: the plan cut at barrier positions, each segment
     // recorded once into a D3D12 bundle (bundles cannot hold barriers).
     bool bundles_ready = false;
-    bool bundles_tried = false;
     std::vector<ComPtr<ID3D12CommandAllocator>> bundle_allocs;
     std::vector<ComPtr<ID3D12GraphicsCommandList>> bundle_lists;
     std::vector<std::uint8_t> bundle_after;
@@ -6999,15 +6998,13 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         g.last_error.clear();
         bool bundle_ok = false;
         if (g.bundles) {
-            if (!replay_plan.bundles_ready && !replay_plan.bundles_tried) {
+            if (!replay_plan.bundles_ready) {
                 replay_plan.bundle_allocs.clear();
                 replay_plan.bundle_lists.clear();
                 replay_plan.bundle_after.clear();
                 const std::size_t n = replay_plan.ops.size();
                 std::size_t start = 0;
                 bool ok = true;
-                const char* why = "";
-                HRESULT hr = S_OK;
                 for (std::size_t i = 1; i <= n && ok; ++i) {
                     const bool cut =
                         (i == n) ||
@@ -7020,21 +7017,19 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                                         replay_plan.ops.begin() + i);
                     ComPtr<ID3D12CommandAllocator> ba;
                     ComPtr<ID3D12GraphicsCommandList> bl;
-                    hr = g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_BUNDLE,
-                                                          IID_PPV_ARGS(&ba));
-                    if (FAILED(hr)) { why = "alloc"; ok = false; break; }
-                    hr = g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_BUNDLE,
-                                                     ba.Get(), nullptr, IID_PPV_ARGS(&bl));
-                    if (FAILED(hr)) { why = "list"; ok = false; break; }
-                    hr = bl->Reset(ba.Get(), nullptr);
-                    if (FAILED(hr)) { why = "reset"; ok = false; break; }
-                    if (!submit_ops(g, seg, 0, false, nullptr, false, nullptr, nullptr, bl.Get())) {
-                        why = "record";
+                    if (FAILED(g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_BUNDLE,
+                                                                IID_PPV_ARGS(&ba))) ||
+                        FAILED(g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_BUNDLE,
+                                                           ba.Get(), nullptr, IID_PPV_ARGS(&bl))) ||
+                        FAILED(bl->Reset(ba.Get(), nullptr))) {
                         ok = false;
                         break;
                     }
-                    hr = bl->Close();
-                    if (FAILED(hr)) { why = "close"; ok = false; break; }
+                    if (!submit_ops(g, seg, 0, false, nullptr, false, nullptr, nullptr, bl.Get())) {
+                        ok = false;
+                        break;
+                    }
+                    bl->Close();
                     replay_plan.bundle_allocs.push_back(ba);
                     replay_plan.bundle_lists.push_back(bl);
                     replay_plan.bundle_after.push_back(i < n &&
@@ -7043,22 +7038,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     start = i;
                 }
                 replay_plan.bundles_ready = ok && !replay_plan.bundle_lists.empty();
-                replay_plan.bundles_tried = true;
-                if (!replay_plan.bundles_ready) {
-                    char bmsg[128];
-                    std::snprintf(bmsg, sizeof(bmsg),
-                                  "[xllama] d3d12: bundle replay unavailable (%s hr=0x%08lx "
-                                  "segments=%zu)\n",
-                                  why, static_cast<unsigned long>(hr),
-                                  replay_plan.bundle_lists.size());
-                    log_output(bmsg);
-                } else {
-                    char bmsg[96];
-                    std::snprintf(bmsg, sizeof(bmsg),
-                                  "[xllama] d3d12: bundle replay active segments=%zu\n",
-                                  replay_plan.bundle_lists.size());
-                    log_output(bmsg);
-                }
+                if (!replay_plan.bundles_ready)
+                    log_output("[xllama] d3d12: bundle replay unavailable; re-recording\n");
             }
             if (replay_plan.bundles_ready)
                 bundle_ok = submit_ops(g, replay_plan.ops, 0, false, nullptr, false,
