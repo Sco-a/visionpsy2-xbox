@@ -425,10 +425,6 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_r128_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k_f32x.hlsl -D ROWS_TILE=128" `
     -Symbol "kGgmlD3d12GemmQ4KF32xR128Dxil" -Defines @("/D", "ROWS_TILE=128") -FastMath
-Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x_vec.hlsl") `
-    -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_vec2_r32_dxil.h") `
-    -Source "shaders/ggml_d3d12_gemm_q4_k_f32x_vec.hlsl -D GEMM_VEC=2 -D ROWS_TILE=32" `
-    -Symbol "kGgmlD3d12GemmQ4KF32xVec2R32Dxil" -Defines @("/D", "GEMM_VEC=2", "/D", "ROWS_TILE=32") -FastMath
 foreach ($threads in @(64, 128)) {
     Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mmv_q6_k_f32x.hlsl") `
         -Out (Join-Path $Generated "ggml_d3d12_mmv_q6_k_f32x_t$threads`_dxil.h") `
