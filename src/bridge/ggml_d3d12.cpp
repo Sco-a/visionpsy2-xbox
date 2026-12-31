@@ -4918,6 +4918,7 @@ struct Op {
     std::uint32_t scale_bits = 0, bias_bits = 0;          // SCALE (elem 25): op_params {s, b}
     std::uint32_t fill_bits = 0;                          // FILL (elem 27): op_params[0] value
     std::uint32_t sc_d = 0, sc_e = 0, sc_t = 0, sc_s = 0; // SSM_CONV / SOFT_MAX constants
+    std::uint32_t sc_flags = 0;                           // SSM_CONV: bit0 fused SiLU
     std::uint32_t sc_flags = 0;                           // fused shortconv flags (bit0 SiLU)
     bool has_mask = false;                                // SOFT_MAX: t1 holds a mask
     bool vec4 = false;       // elementwise vec4 PSO selected (Load4/Store4, 256 elems/group)
@@ -5733,6 +5734,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                                          (op.rms_strided ? 4u : 0u) | (op.norm_scale ? 8u : 0u)));
                     // elem==1 only: c[4..7] are otherwise zero (the array
                     // is zero-initialised and elem 14 uses just c[0..3]).
+                    if (op.elem == 5)
+                        c[4] = op.sc_flags;
                     if (op.elem == 1) {
                         c[4] = op.rms_strided ? op.rms_s1 : 0u;
                         c[5] = op.rms_strided ? op.rms_s2 : 0u;
@@ -6956,6 +6959,8 @@ struct GraphFusionPlan {
     std::unordered_set<const ggml_tensor*> norm_add_skip;
     std::unordered_map<const ggml_tensor*, const ggml_tensor*> norm_scale;
     std::unordered_set<const ggml_tensor*> norm_scale_skip;
+    std::unordered_map<const ggml_tensor*, const ggml_tensor*> ssm_silu;
+    std::unordered_set<const ggml_tensor*> ssm_silu_skip;
     std::unordered_map<const ggml_tensor*, LnAffine> ln_affine;
     std::unordered_set<const ggml_tensor*> ln_affine_skip;
     std::unordered_map<const ggml_tensor*, GemmEpi> gemm_epi;
@@ -7145,6 +7150,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         auto& norm_add_skip = plan.norm_add_skip;
         auto& norm_scale = plan.norm_scale;
         auto& norm_scale_skip = plan.norm_scale_skip;
+        auto& ssm_silu = plan.ssm_silu;
+        auto& ssm_silu_skip = plan.ssm_silu_skip;
         auto& ln_affine = plan.ln_affine;
         auto& ln_affine_skip = plan.ln_affine_skip;
         auto& gemm_epi = plan.gemm_epi;
@@ -7627,6 +7634,64 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             }
         }
 
+        // SSM_CONV + SiLU: the GDN shortconv output feeds a single
+        // UNARY(SILU) consumer in the prefill graph. Fold the silu into the
+        // conv kernel store and skip the unary dispatch.
+        if (g.ssmconv_ready && g.elementwise && g.silu_ready) {
+            for (const ggml_tensor* node : mm) {
+                if (node->op != GGML_OP_SSM_CONV || !node->src[0] || !node->src[1])
+                    continue;
+                const ggml_tensor* silu = nullptr;
+                int uses = 0;
+                bool other = false;
+                for (const ggml_tensor* m : mm) {
+                    if (m == node)
+                        continue;
+                    bool refs = m->view_src == node;
+                    for (int k = 0; k < 4; ++k)
+                        if (m->src[k] == node)
+                            refs = true;
+                    if (!refs)
+                        continue;
+                    ++uses;
+                    if (!silu && m->op == GGML_OP_UNARY &&
+                        ggml_get_unary_op(m) == GGML_UNARY_OP_SILU && m->src[0] == node)
+                        silu = m;
+                    else
+                        other = true;
+                }
+                if (uses != 1 || other || !silu)
+                    continue;
+                if (silu->type != GGML_TYPE_F32 || !ggml_is_contiguous(silu) ||
+                    !ggml_are_same_shape(silu, node) || silu->nb[0] != sizeof(float) ||
+                    !silu->buffer || !is_ours(silu->buffer->buft))
+                    continue;
+                if (silu->data == node->data)
+                    continue;
+                const auto span_overlap = [](const ggml_tensor* a, const ggml_tensor* b) {
+                    const auto* p0 = static_cast<const std::uint8_t*>(a->data);
+                    const auto* p1 = p0 + ggml_nbytes(a);
+                    const auto* q0 = static_cast<const std::uint8_t*>(b->data);
+                    const auto* q1 = q0 + ggml_nbytes(b);
+                    return p0 < q1 && q0 < p1;
+                };
+                if (span_overlap(silu, node->src[0]) || span_overlap(silu, node->src[1]))
+                    continue;
+                ssm_silu.emplace(node, silu);
+                ssm_silu_skip.insert(silu);
+            }
+            if (!ssm_silu.empty()) {
+                static bool ssm_silu_logged = false;
+                if (!ssm_silu_logged) {
+                    ssm_silu_logged = true;
+                    char msg[128];
+                    std::snprintf(msg, sizeof(msg), "[xllama] d3d12: ssm_conv_silu fused=%zu\n",
+                                  ssm_silu.size());
+                    log_output(msg);
+                }
+            }
+        }
+
         // LayerNorm affine: NORM -> MUL(1-D weight) [-> ADD(1-D bias)] folded
         // into the existing layernorm shader (flags bit0/bit1). Only when each
         // output has exactly one consumer and the weight/bias are readable
@@ -7875,6 +7940,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
     const auto& norm_add_skip = plan.norm_add_skip;
     const auto& norm_scale = plan.norm_scale;
     const auto& norm_scale_skip = plan.norm_scale_skip;
+    const auto& ssm_silu = plan.ssm_silu;
+    const auto& ssm_silu_skip = plan.ssm_silu_skip;
     const auto& ln_affine = plan.ln_affine;
     const auto& ln_affine_skip = plan.ln_affine_skip;
     const auto& gemm_epi = plan.gemm_epi;
@@ -8148,6 +8215,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             continue; // emitted by the fused ADD+RMSNorm below
         if (norm_scale_skip.count(node))
             continue; // emitted by the fused RMSNorm+SCALE on the RMS_NORM node
+        if (ssm_silu_skip.count(node))
+            continue; // emitted by the fused SSM_CONV+SiLU on the SSM_CONV node
         if (ln_affine_skip.count(node))
             continue; // emitted by the fused LayerNorm affine on the NORM node
         if (gemm_epi_skip.count(node))
@@ -8840,10 +8909,15 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             if (need && !ensure_xq_slot(g, cur_slot, used + need))
                 return fail();
             const auto ns_it = norm_scale.find(node);
-            const ggml_tensor* out_node = ns_it != norm_scale.end() ? ns_it->second : node;
+            const auto ss_it = ssm_silu.find(node);
+            const ggml_tensor* out_node = ns_it != norm_scale.end() ? ns_it->second
+                                          : ss_it != ssm_silu.end() ? ss_it->second
+                                                                    : node;
             Op o{node, 0, 0, true};
-            if (ns_it != norm_scale.end())
+            if (out_node != node) {
                 o.elem_out = out_node;
+                o.hazard_write = out_node;
+            }
             if (abytes && !hazard_guard(a))
                 return fail();
             if (bbytes && !hazard_guard(b))
@@ -8929,6 +9003,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.sc_e = static_cast<std::uint32_t>(node->ne[0]);
                 o.sc_t = static_cast<std::uint32_t>(node->ne[1]);
                 o.sc_s = static_cast<std::uint32_t>(node->ne[2]);
+                if (ss_it != ssm_silu.end())
+                    o.sc_flags |= 1u; // fused silu in the conv store
             }
             if (o.elem == 1 || o.elem == 6 || o.elem == 14) {
                 float eps = 0.0f;
