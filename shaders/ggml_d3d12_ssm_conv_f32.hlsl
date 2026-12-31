@@ -15,7 +15,6 @@ cbuffer Params : register(b0) {
     uint n_embd;
     uint n_tokens;
     uint n_seqs;
-    uint flags;
 };
 
 StructuredBuffer<float> X : register(t0);
@@ -40,7 +39,5 @@ void CSMain(uint tid : SV_DispatchThreadID) {
     [loop]
     for (uint k = 0u; k < d_conv; ++k)
         sum += X[xb + k] * K[kb + k];
-    if ((flags & 1u) != 0u)
-        sum = sum / (1.0f + exp(-sum));
     Y[tid] = sum;
 }
