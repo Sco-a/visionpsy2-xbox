@@ -39,8 +39,8 @@
 #endif
 
 #define GDN_THREADS 256u
-#define GDN_TILE_STRIDE 36u
-#define GDN_UTILE_STRIDE 68u
+#define GDN_TILE_STRIDE 33u
+#define GDN_UTILE_STRIDE 65u
 
 // Groupshared pool layout (floats, 4224 total):
 //   B+MQ:   K [32][33] at 0, Q [32][33] at 1056, M0 transposed [32 a][65 j]
@@ -52,11 +52,11 @@
 //   Output: KQ packed lower at 0, U tile [32][65] at 2080 (ends 4160).
 //   Mnew:   U tile [32][65] at 0, K tile [32][65] at 2080 (ends 4160).
 #define OFF_K 0u
-#define OFF_Q 1152u
-#define OFF_M0 2304u
+#define OFF_Q 1056u
+#define OFF_M0 2112u
 #define OFF_APACK 0u
 #define OFF_T1 2080u
-#define OFF_T2 3232u
+#define OFF_T2 3136u
 #define OFF_UT 2080u
 #define OFF_C 4128u
 #define OFF_B 4384u
@@ -64,7 +64,7 @@
 #define OFF_KQ 0u
 #define OFF_UTILE 2080u
 #define OFF_MNEW_U 0u
-#define OFF_MNEW_K 2176u
+#define OFF_MNEW_K 2080u
 
 cbuffer Params : register(b0) {
     uint S;
@@ -96,10 +96,6 @@ RWByteAddressBuffer U : register(u2);
 
 groupshared float smem[4640];
 groupshared float gcs[64];
-
-float4 lds4(uint off) {
-    return *reinterpret_cast<const float4*>(&smem[off]);
-}
 groupshared float gexp[64];
 groupshared float betaL[64];
 
@@ -223,37 +219,34 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                         smem[OFF_M0 + (acol4 + 3u) * GDN_UTILE_STRIDE + jrow] = mv.w;
                     }
                     GroupMemoryBarrierWithGroupSync();
-                    const uint row0 = OFF_K + iloc0 * GDN_TILE_STRIDE;
-                    const uint row1 = OFF_K + (iloc0 + 1u) * GDN_TILE_STRIDE;
-                    const uint qrow0 = OFF_Q + iloc0 * GDN_TILE_STRIDE;
-                    const uint qrow1 = OFF_Q + (iloc0 + 1u) * GDN_TILE_STRIDE;
-                    const uint mbase = OFF_M0 + jloc;
+                    const uint row0 = iloc0 * GDN_TILE_STRIDE;
+                    const uint row1 = (iloc0 + 1u) * GDN_TILE_STRIDE;
                     [unroll]
-                    for (uint a4 = 0; a4 < 32u; a4 += 4u) {
-                        const float4 k0v = lds4(row0 + a4);
-                        const float4 k1v = lds4(row1 + a4);
-                        const float4 q0v = lds4(qrow0 + a4);
-                        const float4 q1v = lds4(qrow1 + a4);
-                        const float4 m0 = lds4(mbase + (a4 + 0u) * GDN_UTILE_STRIDE);
-                        const float4 m1 = lds4(mbase + (a4 + 1u) * GDN_UTILE_STRIDE);
-                        const float4 m2 = lds4(mbase + (a4 + 2u) * GDN_UTILE_STRIDE);
-                        const float4 m3 = lds4(mbase + (a4 + 3u) * GDN_UTILE_STRIDE);
-                        b00 += k0v.x * m0.x; b01 += k0v.x * m0.y; b02 += k0v.x * m0.z; b03 += k0v.x * m0.w;
-                        b10 += k1v.x * m0.x; b11 += k1v.x * m0.y; b12 += k1v.x * m0.z; b13 += k1v.x * m0.w;
-                        q00 += q0v.x * m0.x; q01 += q0v.x * m0.y; q02 += q0v.x * m0.z; q03 += q0v.x * m0.w;
-                        q10 += q1v.x * m0.x; q11 += q1v.x * m0.y; q12 += q1v.x * m0.z; q13 += q1v.x * m0.w;
-                        b00 += k0v.y * m1.x; b01 += k0v.y * m1.y; b02 += k0v.y * m1.z; b03 += k0v.y * m1.w;
-                        b10 += k1v.y * m1.x; b11 += k1v.y * m1.y; b12 += k1v.y * m1.z; b13 += k1v.y * m1.w;
-                        q00 += q0v.y * m1.x; q01 += q0v.y * m1.y; q02 += q0v.y * m1.z; q03 += q0v.y * m1.w;
-                        q10 += q1v.y * m1.x; q11 += q1v.y * m1.y; q12 += q1v.y * m1.z; q13 += q1v.y * m1.w;
-                        b00 += k0v.z * m2.x; b01 += k0v.z * m2.y; b02 += k0v.z * m2.z; b03 += k0v.z * m2.w;
-                        b10 += k1v.z * m2.x; b11 += k1v.z * m2.y; b12 += k1v.z * m2.z; b13 += k1v.z * m2.w;
-                        q00 += q0v.z * m2.x; q01 += q0v.z * m2.y; q02 += q0v.z * m2.z; q03 += q0v.z * m2.w;
-                        q10 += q1v.z * m2.x; q11 += q1v.z * m2.y; q12 += q1v.z * m2.z; q13 += q1v.z * m2.w;
-                        b00 += k0v.w * m3.x; b01 += k0v.w * m3.y; b02 += k0v.w * m3.z; b03 += k0v.w * m3.w;
-                        b10 += k1v.w * m3.x; b11 += k1v.w * m3.y; b12 += k1v.w * m3.z; b13 += k1v.w * m3.w;
-                        q00 += q0v.w * m3.x; q01 += q0v.w * m3.y; q02 += q0v.w * m3.z; q03 += q0v.w * m3.w;
-                        q10 += q1v.w * m3.x; q11 += q1v.w * m3.y; q12 += q1v.w * m3.z; q13 += q1v.w * m3.w;
+                    for (uint a = 0; a < 32u; ++a) {
+                        const float k0 = smem[OFF_K + row0 + a];
+                        const float k1 = smem[OFF_K + row1 + a];
+                        const float q0 = smem[OFF_Q + row0 + a];
+                        const float q1 = smem[OFF_Q + row1 + a];
+                        const float m0v = smem[OFF_M0 + a * GDN_UTILE_STRIDE + jloc + 0u];
+                        const float m1v = smem[OFF_M0 + a * GDN_UTILE_STRIDE + jloc + 1u];
+                        const float m2v = smem[OFF_M0 + a * GDN_UTILE_STRIDE + jloc + 2u];
+                        const float m3v = smem[OFF_M0 + a * GDN_UTILE_STRIDE + jloc + 3u];
+                        b00 += k0 * m0v;
+                        b01 += k0 * m1v;
+                        b02 += k0 * m2v;
+                        b03 += k0 * m3v;
+                        b10 += k1 * m0v;
+                        b11 += k1 * m1v;
+                        b12 += k1 * m2v;
+                        b13 += k1 * m3v;
+                        q00 += q0 * m0v;
+                        q01 += q0 * m1v;
+                        q02 += q0 * m2v;
+                        q03 += q0 * m3v;
+                        q10 += q1 * m0v;
+                        q11 += q1 * m1v;
+                        q12 += q1 * m2v;
+                        q13 += q1 * m3v;
                     }
                     GroupMemoryBarrierWithGroupSync();
                 }
@@ -298,20 +291,16 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     GroupMemoryBarrierWithGroupSync();
                     const uint locA = (tid >> 4) * 2u;
                     const uint locB = (tid & 15u) * 2u;
-                    const uint t1a = OFF_T1 + locA * GDN_TILE_STRIDE;
-                    const uint t1b = OFF_T1 + (locA + 1u) * GDN_TILE_STRIDE;
-                    const uint t2a = OFF_T2 + locB * GDN_TILE_STRIDE;
-                    const uint t2b = OFF_T2 + (locB + 1u) * GDN_TILE_STRIDE;
                     [unroll]
-                    for (uint s4 = 0; s4 < 32u; s4 += 4u) {
-                        const float4 x0 = lds4(t1a + s4);
-                        const float4 x1 = lds4(t1b + s4);
-                        const float4 y0 = lds4(t2a + s4);
-                        const float4 y1 = lds4(t2b + s4);
-                        a00 += x0.x * y0.x + x0.y * y0.y + x0.z * y0.z + x0.w * y0.w;
-                        a01 += x0.x * y1.x + x0.y * y1.y + x0.z * y1.z + x0.w * y1.w;
-                        a10 += x1.x * y0.x + x1.y * y0.y + x1.z * y0.z + x1.w * y0.w;
-                        a11 += x1.x * y1.x + x1.y * y1.y + x1.z * y1.z + x1.w * y1.w;
+                    for (uint s = 0; s < 32u; ++s) {
+                        const float x0 = smem[OFF_T1 + locA * GDN_TILE_STRIDE + s];
+                        const float x1 = smem[OFF_T1 + (locA + 1u) * GDN_TILE_STRIDE + s];
+                        const float y0 = smem[OFF_T2 + locB * GDN_TILE_STRIDE + s];
+                        const float y1 = smem[OFF_T2 + (locB + 1u) * GDN_TILE_STRIDE + s];
+                        a00 += x0 * y0;
+                        a01 += x0 * y1;
+                        a10 += x1 * y0;
+                        a11 += x1 * y1;
                     }
                     GroupMemoryBarrierWithGroupSync();
                 }
@@ -404,20 +393,16 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     GroupMemoryBarrierWithGroupSync();
                     const uint locA = (tid >> 4) * 2u;
                     const uint locB = (tid & 15u) * 2u;
-                    const uint t1a = OFF_T1 + locA * GDN_TILE_STRIDE;
-                    const uint t1b = OFF_T1 + (locA + 1u) * GDN_TILE_STRIDE;
-                    const uint t2a = OFF_T2 + locB * GDN_TILE_STRIDE;
-                    const uint t2b = OFF_T2 + (locB + 1u) * GDN_TILE_STRIDE;
                     [unroll]
-                    for (uint s4 = 0; s4 < 32u; s4 += 4u) {
-                        const float4 x0 = lds4(t1a + s4);
-                        const float4 x1 = lds4(t1b + s4);
-                        const float4 y0 = lds4(t2a + s4);
-                        const float4 y1 = lds4(t2b + s4);
-                        a00 += x0.x * y0.x + x0.y * y0.y + x0.z * y0.z + x0.w * y0.w;
-                        a01 += x0.x * y1.x + x0.y * y1.y + x0.z * y1.z + x0.w * y1.w;
-                        a10 += x1.x * y0.x + x1.y * y0.y + x1.z * y0.z + x1.w * y0.w;
-                        a11 += x1.x * y1.x + x1.y * y1.y + x1.z * y1.z + x1.w * y1.w;
+                    for (uint s = 0; s < 32u; ++s) {
+                        const float x0 = smem[OFF_T1 + locA * GDN_TILE_STRIDE + s];
+                        const float x1 = smem[OFF_T1 + (locA + 1u) * GDN_TILE_STRIDE + s];
+                        const float y0 = smem[OFF_T2 + locB * GDN_TILE_STRIDE + s];
+                        const float y1 = smem[OFF_T2 + (locB + 1u) * GDN_TILE_STRIDE + s];
+                        a00 += x0 * y0;
+                        a01 += x0 * y1;
+                        a10 += x1 * y0;
+                        a11 += x1 * y1;
                     }
                     GroupMemoryBarrierWithGroupSync();
                 }
@@ -502,11 +487,10 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                         const float k1 =
                             (valid1 && r <= ii1) ? smem[OFF_KQ + kbase1 + r] : 0.0f;
                         const uint uo = OFF_UTILE + s * GDN_UTILE_STRIDE + jloc;
-                        const float4 uv = lds4(uo);
-                        const float u0 = uv.x;
-                        const float u1 = uv.y;
-                        const float u2 = uv.z;
-                        const float u3 = uv.w;
+                        const float u0 = smem[uo + 0u];
+                        const float u1 = smem[uo + 1u];
+                        const float u2 = smem[uo + 2u];
+                        const float u3 = smem[uo + 3u];
                         a00 += k0 * u0;
                         a01 += k0 * u1;
                         a02 += k0 * u2;
