@@ -8237,6 +8237,21 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             continue; // emitted by the fused ADD+RMSNorm below
         if (norm_scale_skip.count(node))
             continue; // emitted by the fused RMSNorm+SCALE on the RMS_NORM node
+        {
+            static bool ssm_probe = false;
+            if (!ssm_probe && node->op == GGML_OP_UNARY &&
+                ggml_get_unary_op(node) == GGML_UNARY_OP_SILU && node->ne[0] > 1000) {
+                ssm_probe = true;
+                const auto it0 = ssm_silu_skip.begin();
+                char msg[200];
+                std::snprintf(msg, sizeof(msg),
+                              "[xllama] d3d12: ssm probe silu=%p in_set=%d first=%p size=%zu\n",
+                              static_cast<const void*>(node), ssm_silu_skip.count(node) ? 1 : 0,
+                              it0 != ssm_silu_skip.end() ? static_cast<const void*>(*it0) : nullptr,
+                              ssm_silu_skip.size());
+                log_output(msg);
+            }
+        }
         if (ssm_silu_skip.count(node)) {
             static bool ssm_skip_logged = false;
             if (!ssm_skip_logged) {
