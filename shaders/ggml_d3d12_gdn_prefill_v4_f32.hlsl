@@ -193,6 +193,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         GroupMemoryBarrierWithGroupSync();
 
         // ---- B = M0 k^T and inter = M0 q^T fused (APACK not live yet). ----
+        if (!(ksnap & 4u))
         for (uint i0 = 0; i0 < clen; i0 += 32u) {
             const uint validRows = min(32u, clen - i0);
             for (uint j0 = jB; j0 < jE; j0 += 64u) {
@@ -279,6 +280,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         GroupMemoryBarrierWithGroupSync();
 
         // ---- Gram A (K K^T, strict lower) into packed APACK. ----
+        if (!(ksnap & 8u))
         for (uint i0 = 0; i0 < clen; i0 += 32u) {
             for (uint r0 = 0; r0 <= i0 && r0 < clen; r0 += 32u) {
                 float a00 = 0.0f, a01 = 0.0f, a10 = 0.0f, a11 = 0.0f;
@@ -362,6 +364,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
 
         // ---- Gram KQ (Q K^T, lower incl. diagonal) into packed KQ. ----
+        if (!(ksnap & 16u))
         for (uint i0 = 0; i0 < clen; i0 += 32u) {
             for (uint r0 = 0; r0 <= i0 && r0 < clen; r0 += 32u) {
                 float a00 = 0.0f, a01 = 0.0f, a10 = 0.0f, a11 = 0.0f;
@@ -408,6 +411,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
 
         // ---- Output intra: add sum_{r<=i} KQ[i][r] U[r][j] to the stored
         // inter term, then scale by 1/sqrt(S). ----
+        if (!(ksnap & 32u))
         for (uint i0 = 0; i0 < clen; i0 += 32u) {
             const uint ii0 = i0 + iloc0;
             const uint ii1 = ii0 + 1u;
@@ -495,6 +499,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
 
         // Mnew coefficients (betaL is dead after Gram A; reuse it).
+        if (!(ksnap & 64u)) {
         if (tid < clen)
             betaL[tid] = exp(gcs[clen - 1u] - gcs[tid]);
         GroupMemoryBarrierWithGroupSync();
@@ -605,6 +610,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     }
                 }
             }
+        }
         }
         GroupMemoryBarrierWithGroupSync();
     }

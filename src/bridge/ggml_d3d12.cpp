@@ -2681,7 +2681,7 @@ bool init_gpu(Gpu& g) {
         if (!raw.empty()) {
             char* end = nullptr;
             const long v = std::strtol(raw.c_str(), &end, 0);
-            if (end && end != raw.c_str() && v >= 0 && v <= 3)
+            if (end && end != raw.c_str() && v >= 0 && v <= 63)
                 g.gdn_phase_mask = static_cast<std::uint32_t>(v);
         }
     }
