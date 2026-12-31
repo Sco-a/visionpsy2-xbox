@@ -59,6 +59,7 @@
 #define OFF_T2 3136u
 #define OFF_UT 2080u
 #define OFF_C 4128u
+#define OFF_B 4384u
 #define GDN_UT_STRIDE 32u
 #define OFF_KQ 0u
 #define OFF_UTILE 2080u
@@ -93,7 +94,7 @@ RWByteAddressBuffer Dst : register(u0);
 RWByteAddressBuffer State : register(u1);
 RWByteAddressBuffer U : register(u2);
 
-groupshared float smem[4416];
+groupshared float smem[4640];
 groupshared float gcs[64];
 groupshared float gexp[64];
 groupshared float betaL[64];
@@ -333,30 +334,48 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                     const uint col = tid & 31u;
                     const uint ii = i0 + row8;
                     float cval = 0.0f;
+                    float bval = 0.0f;
                     if (ii < clen) {
                         const uint aBase = ii * (ii - 1u) / 2u;
-                        for (uint r = 0; r < i0; ++r)
-                            cval += smem[OFF_APACK + aBase + r] *
-                                    smem[OFF_UT + r * GDN_UT_STRIDE + col];
+                        float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f, c3 = 0.0f;
+                        uint r = 0u;
+                        for (; r + 4u <= i0; r += 4u) {
+                            c0 += smem[OFF_APACK + aBase + r] *
+                                  smem[OFF_UT + r * GDN_UT_STRIDE + col];
+                            c1 += smem[OFF_APACK + aBase + r + 1u] *
+                                  smem[OFF_UT + (r + 1u) * GDN_UT_STRIDE + col];
+                            c2 += smem[OFF_APACK + aBase + r + 2u] *
+                                  smem[OFF_UT + (r + 2u) * GDN_UT_STRIDE + col];
+                            c3 += smem[OFF_APACK + aBase + r + 3u] *
+                                  smem[OFF_UT + (r + 3u) * GDN_UT_STRIDE + col];
+                        }
+                        for (; r < i0; ++r)
+                            c0 += smem[OFF_APACK + aBase + r] *
+                                  smem[OFF_UT + r * GDN_UT_STRIDE + col];
+                        cval = (c0 + c1) + (c2 + c3);
+                        bval = asfloat(U.Load((ubase + ii * S + j0 + col) * 4u));
                     }
                     smem[OFF_C + row8 * GDN_UT_STRIDE + col] = cval;
+                    smem[OFF_B + row8 * GDN_UT_STRIDE + col] = bval;
                     GroupMemoryBarrierWithGroupSync();
                     if (tid < 32u) {
                         for (uint rr = 0; rr < 8u; ++rr) {
                             const uint i = i0 + rr;
                             if (i < clen) {
-                                const uint off = (ubase + i * S + j0 + col) * 4u;
-                                float u = asfloat(U.Load(off)) -
+                                float u = smem[OFF_B + rr * GDN_UT_STRIDE + col] -
                                           smem[OFF_C + rr * GDN_UT_STRIDE + col];
                                 const uint aBase = i * (i - 1u) / 2u;
                                 for (uint r = i0; r < i; ++r)
                                     u -= smem[OFF_APACK + aBase + r] *
                                          smem[OFF_UT + r * GDN_UT_STRIDE + col];
                                 smem[OFF_UT + i * GDN_UT_STRIDE + col] = u;
-                                U.Store(off, asuint(u));
                             }
                         }
                     }
+                    GroupMemoryBarrierWithGroupSync();
+                    if (ii < clen)
+                        U.Store((ubase + ii * S + j0 + col) * 4u,
+                                asuint(smem[OFF_UT + ii * GDN_UT_STRIDE + col]));
                     GroupMemoryBarrierWithGroupSync();
                 }
             }
