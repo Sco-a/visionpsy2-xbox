@@ -296,7 +296,7 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q6_k.hlsl") `
 # stays bit-exact against ggml's CPU dequantizer (the selftest requires 0).
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q4_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_get_rows_q4_k_dxil.h") `
-    -Source "shaders/ggml_d3d12_get_rows_q4_k.hlsl" -Symbol "kGgmlD3d12GetRowsQ4KDxil"
+    -Source "shaders/ggml_d3d12_get_rows_q4_k.hlsl" -Symbol "kGgmlD3d12GetRowsQ4KDxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_get_rows_q8_0.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_get_rows_q8_0_dxil.h") `
     -Source "shaders/ggml_d3d12_get_rows_q8_0.hlsl" -Symbol "kGgmlD3d12GetRowsQ8_0Dxil" -FastMath
@@ -311,7 +311,7 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rope_f32.hlsl") `
     -Source "shaders/ggml_d3d12_rope_f32.hlsl" -Symbol "kGgmlD3d12RopeF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rope_vision_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_rope_vision_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_rope_vision_f32.hlsl" -Symbol "kGgmlD3d12RopeVisionF32Dxil"
+    -Source "shaders/ggml_d3d12_rope_vision_f32.hlsl" -Symbol "kGgmlD3d12RopeVisionF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_rope_mrope_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_rope_mrope_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_rope_mrope_f32.hlsl" -Symbol "kGgmlD3d12RopeMropeF32Dxil"
@@ -341,7 +341,7 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_mul_f32.hlsl") `
     -Source "shaders/ggml_d3d12_mul_f32.hlsl" -Symbol "kGgmlD3d12MulF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_ssm_conv_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_ssm_conv_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_ssm_conv_f32.hlsl" -Symbol "kGgmlD3d12SsmConvF32Dxil"
+    -Source "shaders/ggml_d3d12_ssm_conv_f32.hlsl" -Symbol "kGgmlD3d12SsmConvF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillF32Dxil"
@@ -351,18 +351,18 @@ Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v2_f32.hlsl") `
     -Dump "gdn_prefill_v2"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_decode_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_decode_f32_dxil.h") `
-    -Source "shaders/ggml_d3d12_gdn_decode_f32.hlsl" -Symbol "kGgmlD3d12GdnDecodeF32Dxil"
+    -Source "shaders/ggml_d3d12_gdn_decode_f32.hlsl" -Symbol "kGgmlD3d12GdnDecodeF32Dxil" -FastMath
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v3_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v3_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v3_f32.hlsl" -Symbol "kGgmlD3d12GdnPrefillV3F32Dxil"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v4_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v4_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl -D GDN_SPLIT_J=0" `
-    -Symbol "kGgmlD3d12GdnPrefillV4F32Dxil" -Defines @("/D", "GDN_SPLIT_J=0") -Dump "gdn_prefill_v4"
+    -Symbol "kGgmlD3d12GdnPrefillV4F32Dxil" -Defines @("/D", "GDN_SPLIT_J=0") -FastMath -Dump "gdn_prefill_v4"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gdn_prefill_v4_f32.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gdn_prefill_v4_split_f32_dxil.h") `
     -Source "shaders/ggml_d3d12_gdn_prefill_v4_f32.hlsl -D GDN_SPLIT_J=1" `
-    -Symbol "kGgmlD3d12GdnPrefillV4SplitF32Dxil" -Defines @("/D", "GDN_SPLIT_J=1") -Dump "gdn_prefill_v4_split"
+    -Symbol "kGgmlD3d12GdnPrefillV4SplitF32Dxil" -Defines @("/D", "GDN_SPLIT_J=1") -FastMath -Dump "gdn_prefill_v4_split"
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_dxil.h") `
     -Source "shaders/ggml_d3d12_gemm_q4_k.hlsl" -Symbol "kGgmlD3d12GemmQ4KDxil"
@@ -381,7 +381,7 @@ foreach ($threads in @(64, 128)) {
         -Out (Join-Path $Generated "ggml_d3d12_mmv_q4_k_f32x_t$threads`_dxil.h") `
         -Source "shaders/ggml_d3d12_mmv_q4_k_f32x.hlsl -D NUM_THREADS=$threads" `
         -Symbol "kGgmlD3d12MmvQ4KF32xT${threads}Dxil" `
-        -Defines @("/D", "NUM_THREADS=$threads")
+        -Defines @("/D", "NUM_THREADS=$threads") -FastMath
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q4_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q4_k_f32x_dxil.h") `
@@ -430,7 +430,7 @@ foreach ($threads in @(64, 128)) {
         -Out (Join-Path $Generated "ggml_d3d12_mmv_q6_k_f32x_t$threads`_dxil.h") `
         -Source "shaders/ggml_d3d12_mmv_q6_k_f32x.hlsl -D NUM_THREADS=$threads" `
         -Symbol "kGgmlD3d12MmvQ6KF32xT${threads}Dxil" `
-        -Defines @("/D", "NUM_THREADS=$threads")
+        -Defines @("/D", "NUM_THREADS=$threads") -FastMath
 }
 Compile-One -Hlsl (Join-Path $Shaders "ggml_d3d12_gemm_q6_k_f32x.hlsl") `
     -Out (Join-Path $Generated "ggml_d3d12_gemm_q6_k_f32x_dxil.h") `
