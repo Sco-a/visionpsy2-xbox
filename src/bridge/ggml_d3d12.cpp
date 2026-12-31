@@ -7659,6 +7659,14 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     else
                         other = true;
                 }
+                if (uses != 1 || other || !silu)
+                    continue;
+                if (silu->type != GGML_TYPE_F32 || !ggml_is_contiguous(silu) ||
+                    !ggml_are_same_shape(silu, node) || silu->nb[0] != sizeof(float) ||
+                    !silu->buffer || !is_ours(silu->buffer->buft))
+                    continue;
+                if (silu->data == node->data)
+                    continue;
                 const auto span_overlap = [](const ggml_tensor* a, const ggml_tensor* b) {
                     const auto* p0 = static_cast<const std::uint8_t*>(a->data);
                     const auto* p1 = p0 + ggml_nbytes(a);
@@ -7666,31 +7674,8 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     const auto* q1 = q0 + ggml_nbytes(b);
                     return p0 < q1 && q0 < p1;
                 };
-                const char* rej = nullptr;
-                if (uses != 1 || other || !silu)
-                    rej = "uses";
-                else if (silu->type != GGML_TYPE_F32 || !ggml_is_contiguous(silu) ||
-                         !ggml_are_same_shape(silu, node) || silu->nb[0] != sizeof(float) ||
-                         !silu->buffer || !is_ours(silu->buffer->buft))
-                    rej = "shape";
-                else if (silu->data == node->data)
-                    rej = "same";
-                else if (span_overlap(silu, node->src[0]))
-                    rej = "overlap_x";
-                else if (span_overlap(silu, node->src[1]))
-                    rej = "overlap_k";
-                if (rej) {
-                    static int diag = 0;
-                    if (diag < 4) {
-                        ++diag;
-                        char msg[160];
-                        std::snprintf(msg, sizeof(msg),
-                                      "[xllama] d3d12: ssm_conv_silu reject %s uses=%d other=%d\n",
-                                      rej, uses, other ? 1 : 0);
-                        log_output(msg);
-                    }
+                if (span_overlap(silu, node->src[0]) || span_overlap(silu, node->src[1]))
                     continue;
-                }
                 ssm_silu.emplace(node, silu);
                 ssm_silu_skip.insert(silu);
             }
