@@ -39,7 +39,7 @@ ByteAddressBuffer W : register(t0);
 RWByteAddressBuffer X : register(u1);
 RWStructuredBuffer<float> Y : register(u0);
 
-groupshared float red[NUM_THREADS][NUM_ROWS];
+groupshared float red[NUM_ROWS][NUM_THREADS];
 
 // Q4_0 (18 B) and Q6_K (210 B) blocks sit on 2-byte boundaries. ByteAddressBuffer
 // loads need 4-byte alignment, so read the aligned dwords and shift.
@@ -130,14 +130,14 @@ int sum4(uint b) {
 void reduce_store(float acc[NUM_ROWS], uint tid, uint row0, uint col) {
     [unroll]
     for (uint r = 0; r < NUM_ROWS; ++r)
-        red[tid][r] = acc[r];
+        red[r][tid] = acc[r];
     GroupMemoryBarrierWithGroupSync();
 #ifdef FXC_O2_SAFE
     if (tid < NUM_ROWS) {
         float sum = 0.0;
         [loop]
         for (uint i = 0; i < NUM_THREADS; ++i)
-            sum += red[i][tid];
+            sum += red[tid][i];
         if (row0 + tid < n)
             Y[col * y_stride + row0 + tid] = sum;
     }
@@ -146,11 +146,11 @@ void reduce_store(float acc[NUM_ROWS], uint tid, uint row0, uint col) {
         if (tid < stride) {
             [unroll]
             for (uint r = 0; r < NUM_ROWS; ++r)
-                red[tid][r] += red[tid + stride][r];
+                red[r][tid] += red[r][tid + stride];
         }
         GroupMemoryBarrierWithGroupSync();
     }
     if (tid < NUM_ROWS && row0 + tid < n)
-        Y[col * y_stride + row0 + tid] = red[0][tid];
+        Y[col * y_stride + row0 + tid] = red[tid][0];
 #endif
 }
