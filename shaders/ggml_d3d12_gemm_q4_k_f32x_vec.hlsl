@@ -32,6 +32,13 @@
 #if GEMM_VEC != 2 && GEMM_VEC != 4
 #error GEMM_VEC must be 2 or 4
 #endif
+#ifndef ROWS_TILE
+#define ROWS_TILE 64
+#endif
+#if ROWS_TILE != 32 && ROWS_TILE != 64
+#error ROWS_TILE must be 32 or 64
+#endif
+#define ROWS_PER_THREAD (ROWS_TILE / 16)
 
 cbuffer Params : register(b0) {
     uint n;
@@ -62,11 +69,11 @@ float gelu_tanh(float x) {
 
 #if GEMM_VEC == 2
 #define LDS_SLOTS 17u
-groupshared float2 sW[TILE][LDS_SLOTS];
+groupshared float2 sW[ROWS_TILE][LDS_SLOTS];
 groupshared float2 sX[TILE][LDS_SLOTS];
 #else
 #define LDS_SLOTS 9u
-groupshared float4 sW[TILE][LDS_SLOTS];
+groupshared float4 sW[ROWS_TILE][LDS_SLOTS];
 groupshared float4 sX[TILE][LDS_SLOTS];
 #endif
 
@@ -150,12 +157,12 @@ void store_x_raw(uint4 xa, uint4 xb4, uint row_l, uint klocal) {
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     const uint tx = tid & 15u;
     const uint ty = tid >> 4;
-    const uint row0 = gid.x * TILE;
+    const uint row0 = gid.x * ROWS_TILE;
     const uint col0 = gid.y * TILE;
 
-    float acc[4][4];
+    float acc[ROWS_PER_THREAD][4];
     [unroll]
-    for (uint ai = 0; ai < 4u; ++ai) {
+    for (uint ai = 0; ai < ROWS_PER_THREAD; ++ai) {
         [unroll]
         for (uint aj = 0; aj < 4u; ++aj)
             acc[ai][aj] = 0.0f;
@@ -173,11 +180,13 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             float m1_0 = 0.0f;
             uint q0_0 = 0u;
             uint q1_0 = 0u;
-            load_w_raw(0u, w_row, klocal, d1_0, m1_0, q0_0, q1_0);
+            if (row_l < ROWS_TILE) {
+                load_w_raw(0u, w_row, klocal, d1_0, m1_0, q0_0, q1_0);
+                store_w_deq(d1_0, m1_0, q0_0, q1_0, 0u, row_l, klocal);
+            }
             uint4 xa0;
             uint4 xb0;
             load_x_raw(x_col, xa0, xb0);
-            store_w_deq(d1_0, m1_0, q0_0, q1_0, 0u, row_l, klocal);
             store_x_raw(xa0, xb0, row_l, klocal);
         }
         GroupMemoryBarrierWithGroupSync();
@@ -189,7 +198,8 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             float m1_n = 0.0f;
             uint q0_n = 0u;
             uint q1_n = 0u;
-            load_w_raw(knext0, w_row, klocal, d1_n, m1_n, q0_n, q1_n);
+            if (row_l < ROWS_TILE)
+                load_w_raw(knext0, w_row, klocal, d1_n, m1_n, q0_n, q1_n);
             uint4 xa_n;
             uint4 xb_n;
             load_x_raw(x_col + knext0 * 4u, xa_n, xb_n);
@@ -202,7 +212,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 const float2 x2 = sX[ty + 32u][kk];
                 const float2 x3 = sX[ty + 48u][kk];
                 [unroll]
-                for (uint ar = 0u; ar < 4u; ++ar) {
+                for (uint ar = 0u; ar < ROWS_PER_THREAD; ++ar) {
                     const float2 w = sW[tx + 16u * ar][kk];
                     acc[ar][0] += w.x * x0.x;
                     acc[ar][0] += w.y * x0.y;
@@ -222,7 +232,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 const float4 x2 = sX[ty + 32u][kk];
                 const float4 x3 = sX[ty + 48u][kk];
                 [unroll]
-                for (uint ar = 0u; ar < 4u; ++ar) {
+                for (uint ar = 0u; ar < ROWS_PER_THREAD; ++ar) {
                     const float4 w = sW[tx + 16u * ar][kk];
                     acc[ar][0] += w.x * x0.x;
                     acc[ar][0] += w.y * x0.y;
@@ -246,14 +256,15 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             GroupMemoryBarrierWithGroupSync();
             if (!has_next)
                 break;
-            store_w_deq(d1_n, m1_n, q0_n, q1_n, knext0, row_l, klocal);
+            if (row_l < ROWS_TILE)
+                store_w_deq(d1_n, m1_n, q0_n, q1_n, knext0, row_l, klocal);
             store_x_raw(xa_n, xb_n, row_l, klocal);
             GroupMemoryBarrierWithGroupSync();
         }
     }
 
     [unroll]
-    for (uint sr = 0; sr < 4u; ++sr) {
+    for (uint sr = 0; sr < ROWS_PER_THREAD; ++sr) {
         [unroll]
         for (uint sc = 0; sc < 4u; ++sc) {
             const uint row = row0 + tx + 16u * sr;
