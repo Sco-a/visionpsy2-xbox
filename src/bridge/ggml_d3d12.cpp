@@ -7023,22 +7023,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                     hr = g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_BUNDLE,
                                                           IID_PPV_ARGS(&ba));
                     if (FAILED(hr)) { why = "alloc"; ok = false; break; }
-                    // Bundles cannot inherit a PSO and Reset(nullptr) fails
-                    // (E_FAIL on the console); give the list a valid initial
-                    // compute PSO. Every op records its own SetPipelineState.
-                    ID3D12PipelineState* init_pso = nullptr;
-                    for (ID3D12PipelineState* cand :
-                         {g.pso_fill.Get(), g.pso_rmsnorm.Get(), g.pso_silu.Get(),
-                          g.pso_mul.Get(), g.pso_add_bias.Get()}) {
-                        if (cand) {
-                            init_pso = cand;
-                            break;
-                        }
-                    }
-                    if (!init_pso) { why = "nopso"; ok = false; break; }
                     hr = g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_BUNDLE,
-                                                     ba.Get(), init_pso, IID_PPV_ARGS(&bl));
+                                                     ba.Get(), nullptr, IID_PPV_ARGS(&bl));
                     if (FAILED(hr)) { why = "list"; ok = false; break; }
+                    hr = bl->Reset(ba.Get(), nullptr);
+                    if (FAILED(hr)) { why = "reset"; ok = false; break; }
                     if (!submit_ops(g, seg, 0, false, nullptr, false, nullptr, nullptr, bl.Get())) {
                         why = "record";
                         ok = false;
