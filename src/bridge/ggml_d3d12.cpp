@@ -1325,6 +1325,10 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             #define XLLAMA_D3D12_HAS_GDN_DECODE_T1 1
             #include "ggml_d3d12_gdn_decode_f32_dxil.h"
         #endif
+        #if __has_include("ggml_d3d12_gdn_decode_f16state_dxil.h")
+            #define XLLAMA_D3D12_HAS_GDN_DECODE_F16STATE 1
+            #include "ggml_d3d12_gdn_decode_f16state_dxil.h"
+        #endif
         #if __has_include("ggml_d3d12_layernorm_f32_dxil.h") &&                       \
                           __has_include(                                              \
                               "ggml_d3d12_gelu_f32_dxil.h") &&                        \
@@ -1752,6 +1756,9 @@ struct Gpu {
     bool gdn_decode = false; // d3d12-gdn-decode.txt opt-out: T == 1 via the v2 PSO
     ComPtr<ID3D12PipelineState> pso_gdn_decode_t1;
     bool gdn_decode_t1 = false, gdn_decode_t1_ready = false; // d3d12-gdn-decode-t1.txt
+    ComPtr<ID3D12PipelineState> pso_gdn_decode_f16state;
+    bool gdn_decode_f16state_ready = false; // d3d12-gdn-state-f16.txt
+    bool gdn_state16 = false;               // d3d12-gdn-state-f16.txt opt-in
     // Phase-measurement mask forwarded as fa_c[6] (shader ksnap):
     // 1 = normal (default); bit1 (2) skips the v2 solve -- timing only,
     // results are wrong on purpose. Absent/invalid knob keeps 1.
@@ -2685,6 +2692,10 @@ bool init_gpu(Gpu& g) {
     g.gdn_decode_t1 = !knob_opt_out("d3d12-gdn-decode-t1.txt");
         #ifndef XLLAMA_D3D12_HAS_GDN_DECODE_T1
     g.gdn_decode_t1 = false;
+        #endif
+    g.gdn_state16 = d3d12_flag_enabled(read_local_text("d3d12-gdn-state-f16.txt"));
+        #ifndef XLLAMA_D3D12_HAS_GDN_DECODE_F16STATE
+    g.gdn_state16 = false;
         #endif
     g.gdn_split = d3d12_flag_enabled(read_local_text("d3d12-gdn-split.txt"));
     g.gdn_v4 = read_local_int_in("d3d12-gdn-v4.txt", 2, 0, 2);
@@ -4103,6 +4114,26 @@ bool init_gpu(Gpu& g) {
             #else
         g.gdn_decode_t1 = false;
             #endif
+            #ifdef XLLAMA_D3D12_HAS_GDN_DECODE_F16STATE
+        if (g.gdn_state16 && g.gdn_decode_t1 && g.gdn_decode_t1_ready && g.pso_gdn_decode_t1) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd6 = {};
+            pd6.pRootSignature = g.root.Get();
+            pd6.CS.pShaderBytecode = kGgmlD3d12GdnDecodeF16StateDxil;
+            pd6.CS.BytecodeLength = kGgmlD3d12GdnDecodeF16StateDxilSize;
+            const HRESULT ghr6 =
+                g.device->CreateComputePipelineState(&pd6, IID_PPV_ARGS(&g.pso_gdn_decode_f16state));
+            if (FAILED(ghr6)) {
+                log_output(std::string("[xllama] d3d12: gdn_decode_f16state PSO unavailable: ") +
+                           d3d12c::hr_message("CreateComputePipelineState", ghr6) +
+                           " (falling back to F32 state)\n");
+                g.pso_gdn_decode_f16state.Reset();
+            } else {
+                g.gdn_decode_f16state_ready = true;
+            }
+        }
+            #else
+        g.gdn_state16 = false;
+            #endif
         if (pso_ok) {
             // Fixed U scratch: 64 workgroups x (64 tokens x 128) floats.
             // supports_op refuses Hv * n_seqs above this; see the GDN case.
@@ -4519,6 +4550,69 @@ void f16_mirror_upload(const ggml_tensor* t, const void* data) {
         }
         r0 += rn;
     }
+}
+// F16 shadow of a fused GDN state row (decode reads/writes the shadow; the
+// F32 row is converted into it after each prefill).
+struct GdnState16 {
+    D3D12_GPU_VIRTUAL_ADDRESS row_va = 0;
+    ComPtr<ID3D12Resource> res;
+    D3D12_GPU_VIRTUAL_ADDRESS va = 0;
+    std::uint32_t elems = 0;
+};
+std::mutex& gdn_state16_mutex() {
+    static std::mutex m;
+    return m;
+}
+std::vector<GdnState16>& gdn_state16_table() {
+    static std::vector<GdnState16> v;
+    return v;
+}
+std::unordered_set<D3D12_GPU_VIRTUAL_ADDRESS>& gdn_state16_seeded() {
+    static std::unordered_set<D3D12_GPU_VIRTUAL_ADDRESS> v;
+    return v;
+}
+D3D12_GPU_VIRTUAL_ADDRESS gdn_state16_for(const ggml_tensor* row, std::uint32_t* elems_out) {
+    if (!row || !row->buffer)
+        return 0;
+    const std::uint32_t elems = static_cast<std::uint32_t>(ggml_nelements(row));
+    if (elems == 0 || elems % 8u != 0)
+        return 0;
+    const D3D12_GPU_VIRTUAL_ADDRESS row_va = tensor_va(row);
+    if (row_va == 0)
+        return 0;
+    std::lock_guard<std::mutex> lk(gdn_state16_mutex());
+    for (const GdnState16& s : gdn_state16_table())
+        if (s.row_va == row_va) {
+            if (elems_out)
+                *elems_out = s.elems;
+            return s.va;
+        }
+    Gpu& g = gpu();
+    std::string err;
+    ComPtr<ID3D12Resource> res = d3d12c::create_buffer(
+        g.device.Get(), static_cast<UINT64>(elems) * 2ull + 16ull, D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "D3D12_GdnState16", &err);
+    if (!res) {
+        log_output("[xllama] d3d12: gdn state16 allocation failed: " + err + "\n");
+        return 0;
+    }
+    GdnState16 s;
+    s.row_va = row_va;
+    s.res = res;
+    s.va = res->GetGPUVirtualAddress();
+    s.elems = elems;
+    gdn_state16_table().push_back(s);
+    if (elems_out)
+        *elems_out = elems;
+    return s.va;
+}
+void gdn_state16_mark_seeded(D3D12_GPU_VIRTUAL_ADDRESS va) {
+    std::lock_guard<std::mutex> lk(gdn_state16_mutex());
+    gdn_state16_seeded().insert(va);
+}
+bool gdn_state16_is_seeded(D3D12_GPU_VIRTUAL_ADDRESS va) {
+    std::lock_guard<std::mutex> lk(gdn_state16_mutex());
+    return gdn_state16_seeded().count(va) != 0;
 }
 void weights_memset(ggml_backend_buffer_t b, ggml_tensor* t, uint8_t v, size_t off, size_t size) {
     weights_write(b, tensor_offset(t) + off, nullptr, size, v);
@@ -4966,6 +5060,9 @@ struct Op {
     // fused_state_wr_va is elem13's write VA (the persistent slot in the
     // build_rs pattern, the same VA in the direct pattern).
     D3D12_GPU_VIRTUAL_ADDRESS fused_bx_va = 0, fused_state_va = 0, fused_state_wr_va = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS gdn_state16_va = 0; // F16 GDN state shadow
+    std::uint32_t gdn_state16_elems = 0;
+    int gdn_state16_mode = 0; // 1 decode uses the shadow, 2 seed it after prefill
     D3D12_GPU_VIRTUAL_ADDRESS fused_weight_va = 0; // fused shortconv conv weight (t1)
     // Q8_0 GEMM epilogue fusion: write the final tensor (bias/residual/GELU
     // chain) from the GEMM store instead of separate ADD/UNARY dispatches.
@@ -6039,7 +6136,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                 } else if (op.elem == 21) {
                     const int gdn_mode = g.gdn_v4_mode(op.fa_c[1], op.fa_c[4], op.fa_c[3]);
                     ID3D12PipelineState* gdn_pso = nullptr;
-                    if (op.fa_c[3] == 1u && g.gdn_decode_t1 && g.gdn_decode_t1_ready &&
+                    if (op.gdn_state16_mode == 1 && g.gdn_decode_f16state_ready &&
+                        g.pso_gdn_decode_f16state) {
+                        gdn_pso = g.pso_gdn_decode_f16state.Get();
+                    } else if (op.fa_c[3] == 1u && g.gdn_decode_t1 && g.gdn_decode_t1_ready &&
                         g.pso_gdn_decode_t1) {
                         gdn_pso = g.pso_gdn_decode_t1.Get();
                     } else if (gdn_mode == 2 && g.pso_gdn_prefill_v4_split) {
@@ -6250,7 +6350,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                     cl->SetComputeRootShaderResourceView(static_cast<UINT>(g.gdn_beta_param),
                                                          tensor_va(node->src[4]));
                     cl->SetComputeRootUnorderedAccessView(
-                        3, op.fused_state_va ? op.fused_state_va : tensor_va(node->src[5]));
+                        3, op.gdn_state16_mode == 1
+                               ? op.gdn_state16_va
+                               : (op.fused_state_va ? op.fused_state_va
+                                                    : tensor_va(node->src[5])));
                     cl->SetComputeRootUnorderedAccessView(4, g.gdn_scratch_va);
                 }
                 cl->SetComputeRootUnorderedAccessView(2,
@@ -6416,9 +6519,21 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops, int slot_idx = 0, bool async
                         const UINT qtile = op.fa_tower ? 32u : op.fa_c[4] == 256u ? 8u : 16u;
                         cl->Dispatch(op.sc_t, static_cast<UINT>((op.sc_e + qtile - 1u) / qtile), 1);
                     }
-                } else if (op.elem == 21)
+                } else if (op.elem == 21) {
                     cl->Dispatch(static_cast<UINT>(op.sc_d), static_cast<UINT>(op.sc_s), 1);
-                else if (op.elem == 12) {
+                    if (op.gdn_state16_mode == 2 && op.gdn_state16_va && g.cpy_f32_f16_ready) {
+                        const std::uint32_t elems = op.gdn_state16_elems;
+                        cl->ResourceBarrier(1, &uav);
+                        cl->SetPipelineState(g.pso_cpy_f32_f16.Get());
+                        const std::uint32_t cc[8] = {elems, 1u, 1u, 1u, elems, elems,
+                                                     elems / 2u, elems - 1u};
+                        cl->SetComputeRoot32BitConstants(0, 8, cc, 0);
+                        cl->SetComputeRootShaderResourceView(1, op.fused_state_va);
+                        cl->SetComputeRootUnorderedAccessView(2, op.gdn_state16_va);
+                        cl->Dispatch(static_cast<UINT>((elems / 2u + 255u) / 256u), 1, 1);
+                        cl->ResourceBarrier(1, &uav);
+                    }
+                } else if (op.elem == 12) {
                     if (g.shortconv_v2 && g.shortconv_v2_ready && g.pso_shortconv_fused_v2)
                         cl->Dispatch(static_cast<UINT>((op.sc_d + 255) / 256),
                                      static_cast<UINT>((op.sc_e + 3) / 4), 1);
@@ -8771,6 +8886,21 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 o.fa_c[6] |= 8u;
                 o.hazard_read0 = gsf->second.row;
                 o.hazard_write = gsf->second.row;
+                if (g.gdn_state16 && g.gdn_decode_f16state_ready && g.cpy_f32_f16_ready) {
+                    std::uint32_t se = 0;
+                    const D3D12_GPU_VIRTUAL_ADDRESS sva = gdn_state16_for(gsf->second.row, &se);
+                    if (sva) {
+                        o.gdn_state16_va = sva;
+                        o.gdn_state16_elems = se;
+                        if (v->ne[2] == 1 && gdn_t1) {
+                            if (gdn_state16_is_seeded(sva))
+                                o.gdn_state16_mode = 1;
+                        } else if (v->ne[2] != 1) {
+                            o.gdn_state16_mode = 2;
+                            gdn_state16_mark_seeded(sva);
+                        }
+                    }
+                }
             }
             done.clear(); // the GDN writes state/dst; drop cached q8 aliases
             ops.push_back(o);
