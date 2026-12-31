@@ -244,7 +244,6 @@ inline constexpr int kD3d12ElemThreads = 64;          // A2 F32 SiLU / ADD / MUL
 inline constexpr int kD3d12SsmConvThreads = 128;      // A2 F32 SSM_CONV kernel
 inline constexpr int kD3d12GdnPrefillThreads = 128;   // GDN prefill, one group per (head, seq)
 inline constexpr int kD3d12GdnPrefillV2Threads = 256; // GDN prefill v2 (d3d12-gdn-v2.txt)
-inline constexpr int kD3d12GdnPrefillV5Threads = 512; // GDN prefill v5 (512 threads)
 inline constexpr int kD3d12GemmThreads = 256;         // A2 tiled Q4_K GEMM
 inline constexpr int kD3d12GemmTile = 64;             // rows / columns per GEMM group
 // On SM 5.1 (Xbox One S), the software-pipelined Q4_K/Q6_K PSO at this
